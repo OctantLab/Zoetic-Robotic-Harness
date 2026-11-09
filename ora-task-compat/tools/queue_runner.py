@@ -1,0 +1,87 @@
+"""Experiment queue for the generic harness (v0.3).
+
+Usage: queue_runner.py <name>           # reads _ops/<name>.queue.txt, one job per line: "<task> <seed> [launch flags]"
+Files (all under the data container, _ops/): <name>.queue.txt (append while running), <name>.state.json,
+<name>.log.txt, <name>.STOP (touch to stop launching), <name>.max (optional override of parallel lanes).
+
+Differences from the v0.2 session script (which burned through a whole queue when the GPU was full):
+- lanes and GPU-memory need come from the robot profile of each job (ARX: 2 lanes, ~10.8 GiB each);
+- a job is launched only if free VRAM covers its need; the launcher itself also refuses (exit 3) and the
+  job is then put back, not consumed;
+- circuit breaker: two consecutive jobs that die within 5 minutes stop the queue;
+- every job's outcome is logged even if this runner is restarted (finished runs are found from launch-status.json).
+"""
+import json, subprocess, sys, time
+from pathlib import Path
+from ops_paths import ROOT, PY, LAUNCH, PROFILES, ops_dir
+
+name = sys.argv[1]; OPS = ops_dir()
+Q, STATE, LOG, STOP, MAXF = (OPS/f'{name}{s}' for s in ('.queue.txt', '.state.json', '.log.txt', '.STOP', '.max'))
+QUICK_DEATH_S = 300
+
+
+def log(msg):
+    with LOG.open('a') as f: f.write(time.strftime('%Y-%m-%dT%H:%M:%S ') + msg + '\n')
+    print(msg, flush=True)
+
+
+def profile_of(job):
+    parts = job.split(); robot = parts[parts.index('--robot') + 1] if '--robot' in parts else 'b601'
+    p = json.loads((PROFILES/f'{robot}.json').read_text()); models = not ('--model-backends' in parts and parts[parts.index('--model-backends') + 1] == 'disabled')
+    r = p['resources']
+    return {'robot': robot, 'need_mib': int((r['vram_gib_with_models'] if models else r['vram_gib'])*1024 + 1024),
+            'lanes': r['max_parallel_with_models'] if models else r['max_parallel']}
+
+
+def free_mib():
+    try: return int(subprocess.run(['nvidia-smi', '--query-gpu=memory.free', '--format=csv,noheader,nounits'], capture_output=True, text=True).stdout.split()[0])
+    except Exception: return 0
+
+
+def jobs():
+    return [l.strip() for l in Q.read_text().splitlines() if l.strip() and not l.startswith('#')] if Q.exists() else []
+
+
+state = json.loads(STATE.read_text()) if STATE.exists() else {'next': 0, 'requeued': [], 'running': {}, 'quick_deaths': 0}
+procs = {}
+log(f'RUNNER start queue={name} next={state["next"]} requeued={len(state["requeued"])}')
+while True:
+    # outcomes (also for jobs started by an earlier runner instance)
+    for run, info in list(state['running'].items()):
+        st = Path(run)/'launch-status.json'; p = procs.get(run)
+        try: status = json.loads(st.read_text())
+        except Exception: status = {}
+        done = status.get('state') in ('exited', 'refused') or (p is not None and p.poll() is not None)
+        if not done: continue
+        rc = status.get('returncode', p.returncode if p is not None else None); lived = time.time() - info['started']
+        if status.get('state') == 'refused':
+            state['requeued'].append(info['job']); log(f'REFUSED {info["job"]} ({status.get("reason")}) -> put back')
+        else:
+            log(f'DONE {info["job"]} rc={rc} run={run} lived_s={int(lived)}')
+            state['quick_deaths'] = state['quick_deaths'] + 1 if (rc not in (0, 2) and lived < QUICK_DEATH_S) else 0
+        state['running'].pop(run); procs.pop(run, None); STATE.write_text(json.dumps(state))
+    if state['quick_deaths'] >= 2 and not STOP.exists():
+        STOP.touch(); log('STOP circuit breaker: two consecutive jobs died within 5 minutes; fix the cause, delete the .STOP file and restart')
+    pending = state['requeued'] or jobs()[state['next']:]
+    if not STOP.exists() and pending:
+        job = pending[0]; need = profile_of(job)
+        lanes = int(MAXF.read_text().strip()) if MAXF.exists() else min([need['lanes']] + [profile_of(i['job'])['lanes'] for i in state['running'].values()])
+        if len(state['running']) < lanes and free_mib() >= need['need_mib']:
+            parts = job.split()
+            cmd = [str(PY), '-B', str(LAUNCH), '--mode', 'formal', '--task', parts[0], '--layout-id', parts[1], '--parallel', '--waive-admission', *parts[2:]]
+            p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            run = None
+            for _ in range(600):
+                line = p.stdout.readline()
+                if line.startswith('RUN '): run = line.split()[1]; break
+                if not line and p.poll() is not None: break
+            if state['requeued']: state['requeued'].pop(0)
+            else: state['next'] += 1
+            if run is None:
+                state['quick_deaths'] += 1; log(f'DONE {job} rc={p.poll()} run=None (failed before creating a run)')
+            else:
+                state['running'][run] = {'job': job, 'started': time.time()}; procs[run] = p; log(f'START {job} run={run}')
+            STATE.write_text(json.dumps(state)); time.sleep(90); continue
+    if not state['running'] and (STOP.exists() or not pending):
+        log('IDLE queue finished' if not STOP.exists() else 'STOPPED'); break
+    time.sleep(20)

@@ -55,7 +55,7 @@ class OfflineEvaluation:
         return value
 
 
-ACTION_TICK_LIMIT=500    # native ticks (20 s simulated) per action in harness v2
+ACTION_TICK_LIMIT=500    # native ticks (20 s simulated) per action with the composite tool set
 ACTION_WALL_LIMIT_S=900
 
 
@@ -63,14 +63,16 @@ class ActionChannel:
     def __init__(self,run,session):
         self.run,self.session=run,session;self.states={};self.cancelled=set();self.active=None
         self.capture=None;self.cancel_after_ticks=None
+        from composite_tools import is_composite
+        self.tick_deadline=is_composite(session.config)
         self.skill_tools=None;self.publisher=None
         original=session._run_native_control
         def run_control(**kwargs):
             if self.active in self.cancelled:return 0
             previous=kwargs['reached']
             def stop(measured):
-                # v2: deadline counted in native ticks (host-load independent); wall time only as a last resort.
-                if self.session.config.get('harness_version')=='v2':
+                # Composite tool set: deadline counted in native ticks (host-load independent); wall time only as a last resort.
+                if self.tick_deadline:
                     self.ticks_in_action=getattr(self,'ticks_in_action',0)+1
                     if self.ticks_in_action>ACTION_TICK_LIMIT or time.monotonic()-self.started>ACTION_WALL_LIMIT_S:self.cancelled.add(self.active)
                 elif time.monotonic()-self.started>120:self.cancelled.add(self.active)
@@ -150,7 +152,7 @@ class ActionChannel:
                     initial_observation=deepcopy(raw),initial_observation_root=root,
                     drive_stage=drive,build_receipt=build,
                     capture_observation=fresh,
-                    should_stop=lambda:self.active in self.cancelled or time.monotonic()-self.started>120)
+                    should_stop=lambda:self.active in self.cancelled or time.monotonic()-self.started>(ACTION_WALL_LIMIT_S if self.tick_deadline else 120))
                 save(self.run/'private-skill-receipts'/f'{identifier}.json',receipt)
             else:receipt=execute_runtime_action(self.session,action)
             feedback=public_feedback(receipt)
@@ -245,6 +247,11 @@ class Recorder:
             row['paths'][camera]=str(path.relative_to(self.run))
         with (self.run/'motion-timeline.jsonl').open('a') as f:f.write(json.dumps(row)+'\n')
         self.count+=1;self.last=time.monotonic()
+
+    def flush(self):
+        # Called once per round so a killed run keeps its physics record up to the last finished round.
+        try:self.private.flush()
+        except Exception:pass
 
     def close(self):
         self.private.close()

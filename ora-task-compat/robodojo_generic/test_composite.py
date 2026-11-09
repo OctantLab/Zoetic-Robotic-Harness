@@ -1,0 +1,182 @@
+"""CPU unit tests of composite_tools with a fake robot (no simulator). Run: python test_composite.py"""
+import uuid
+import numpy as np
+import composite_tools as ct
+import robot_profile
+
+DOWN_Q = [-.5, .5, .5, .5]  # some orientation; approach axis is set through `approach`
+
+
+class FakeSession:
+    def __init__(self, world): self.w = world; self.config = {'robot': 'arx_x5', 'toolset': 'composite'}; self.environment = type('E', (), {})()
+    def _proprioception(self):
+        return {'end_effectors': {a: {'pose_xyz_xyzw': list(self.w.pos[a]) + self.w.quat, 'gripper_finger_qpos': list(self.w.fingers[a])} for a in self.w.pos}}
+
+
+class World:
+    """Arm at pos; cannot plan beyond `reach` from origin xy; a held object rests on `contact_z` (controlled-point height)."""
+    def __init__(self):
+        from scipy.spatial.transform import Rotation
+        # approach (+X local) pointing straight down
+        self.quat = Rotation.from_matrix(np.array([[0., 1., 0.], [0., 0., -1.], [-1., 0., 0.]])).as_quat().tolist()
+        self.pos = {'left': [0., 0., 1.0], 'right': [.3, 0., 1.0]}; self.fingers = {'left': [.044, .044], 'right': [.044, .044]}
+        self.reach = .6; self.contact_z = None; self.object_width = None; self.fail_descent_below = None; self.calls = []; self.close_fails = False
+    def act(self, name, args):
+        self.calls.append((name, args)); steps = 10; status = 'reached'; code = None; state = 'completed'
+        if name in ('move_to', 'move_pose'):
+            arm, t = next(iter(args['targets'].items())); cur = np.array(self.pos[arm])
+            tgt = cur + np.array(t['translation_m']) if t.get('position_mode') == 'delta' else np.array(t['position_m'], float)
+            if np.linalg.norm(tgt[:2]) > self.reach: status, code, steps = 'planner_failed', 'ik_failed:move', 0
+            elif self.fail_descent_below is not None and tgt[2] < self.fail_descent_below: status, code, steps = 'planner_failed', 'ik_failed:local', 0
+            else:
+                if self.contact_z is not None and tgt[2] < self.contact_z: tgt[2] = self.contact_z  # reports reached (within tolerance) but lags
+                self.pos[arm] = tgt.tolist()
+        elif name == 'set_gripper':
+            for arm, v in args['targets'].items():
+                if v == 'close':
+                    if self.close_fails: state, steps = 'failed', 0
+                    else:
+                        w = self.object_width or 0.; self.fingers[arm] = [w/2, w/2]
+                        if w: status, code = 'not_reached', 'gripper_stalled_before_target'
+                elif v == 'open': self.fingers[arm] = [.044, .044]
+        res = {'action_id': 'a-' + uuid.uuid4().hex[:6], 'state': state, 'executed_physics_steps': steps}
+        if state == 'completed': res['result'] = {'action': name, 'execution_status': status, 'failure_code': code}
+        else: res['error'] = {'code': 'action_rejected_or_execution_failed'}
+        return {'tool_result': {}, 'action_result': res, 'observation_id': 'obs'}
+
+
+class FakeTools:
+    def __init__(self, world):
+        self.world = world; self.session = FakeSession(world); self.profile = robot_profile.load('arx_x5')
+        self.publisher = type('P', (), {'current': {'observation_id': 'obs'}})()
+        self.channel = type('C', (), {'hold_measured': lambda s, arms, gripper=False: world.calls.append(('hold_measured', arms))})()
+        self.reach_fail = False
+    def project(self, v): return v
+    def _invoke_inner(self, name, args):
+        if name == 'reach_map':
+            if self.reach_fail: raise ValueError('grid too large')
+            return {'points': []}
+        return self.world.act(name, args)
+
+
+def make():
+    w = World(); t = FakeTools(w); c = ct.Composite(t); t.composite = c
+    return w, t, c
+
+
+def names(w): return [n for n, _ in w.calls]
+
+
+def test_thin_object_is_never_released():
+    w, t, c = make(); w.object_width = .0019  # coin pinched across its faces
+    r = c.grasp_and_verify({'arm': 'left', 'reopen_if_empty': True})
+    assert r['grip_state'] == 'thin_or_uncertain', r
+    assert w.fingers['left'][0] < .002 and ('set_gripper', {'targets': {'left': 'open'}}) not in w.calls
+
+
+def test_empty_close_reopens_only_on_request():
+    w, t, c = make()
+    r = c.grasp_and_verify({'arm': 'left'}); assert r['grip_state'] == 'empty' and w.fingers['left'] == [0., 0.]
+    w, t, c = make()
+    r = c.grasp_and_verify({'arm': 'left', 'reopen_if_empty': True}); assert w.fingers['left'] == [.044, .044]
+
+
+def test_holding_and_lift_in_short_steps():
+    w, t, c = make(); w.object_width = .03
+    r = c.grasp_and_verify({'arm': 'left', 'lift_m': .05})
+    assert r['grip_state'] == 'holding' and abs(r['lift_achieved_m'] - .05) < 1e-6
+    assert sum(1 for s in r['stages'] if s['stage'] == 'lift') == 3  # 2 cm + 2 cm + 1 cm
+
+
+def test_place_aborts_without_opening_when_above_unreachable():
+    w, t, c = make(); w.fingers['left'] = [.015, .015]
+    r = c.place_and_release({'arm': 'left', 'target_xy': [1.5, 0.], 'support_surface_z_m': .765})
+    assert r['released'] is False and r['reason'] == 'above_not_reached' and w.fingers['left'] == [.015, .015]
+    assert c.interrupt_round and 'set_gripper' not in names(w)
+
+
+def test_place_aborts_on_descent_planning_failure():
+    w, t, c = make(); w.fingers['left'] = [.015, .015]; w.fail_descent_below = .96
+    r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
+    assert r['released'] is False and r['reason'].startswith('descent_failed') and w.fingers['left'] == [.015, .015]
+
+
+def test_place_contact_by_persistent_lag_then_open():
+    w, t, c = make(); w.fingers['left'] = [.015, .015]; tip = t.profile.fingertip
+    w.contact_z = .765 + tip + .02      # the held object touches down 2 cm above the nominal floor
+    r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
+    assert r['released'] is True and r['stop_reason'] == 'contact_measured_lag', r
+    assert abs(r['release_controlled_point_m'][2] - w.contact_z) < 1e-6
+    n = names(w); assert n.index('hold_measured') < len(n) - 1 - n[::-1].index('set_gripper')
+    assert w.fingers['left'] == [.044, .044]
+
+
+def test_place_reaches_clearance_without_contact():
+    w, t, c = make(); w.fingers['left'] = [.015, .015]
+    r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765, 'clearance_m': .004})
+    assert r['released'] is True and r['stop_reason'] == 'reached_clearance'
+    assert abs(r['release_fingertip_m'][2] - .769) < .002
+
+
+def test_place_refuses_sideways_gripper():
+    w, t, c = make(); w.quat = [0., 0., 0., 1.]  # approach along world +X
+    r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
+    assert r['released'] is False and r['reason'] == 'gripper_not_pointing_down'
+
+
+def test_short_translation_is_retried_shorter_and_keeps_result_shape():
+    w, t, c = make(); w.pos['left'] = [.55, 0., 1.]; w.reach = .6
+    out = c.move('move_to', {'targets': {'left': {'position_m': [.65, 0., 1.]}}})   # 10 cm, infeasible; 66% -> x=.616 infeasible; 40% -> .59 ok
+    assert out['auto_degraded']['applied_fraction'] == .4 and out['action_result']['result']['execution_status'] == 'reached'
+    assert abs(w.pos['left'][0] - .59) < 1e-6 and c.interrupt_round
+
+
+def test_long_infeasible_move_does_not_move():
+    w, t, c = make()
+    out = c.move('move_to', {'targets': {'left': {'position_m': [0., -.9, 1.5]}}})
+    assert out['auto_degraded']['applied_fraction'] is None and 'action_result' in out and w.pos['left'] == [0., 0., 1.0]
+    assert c.interrupt_round
+
+
+def test_gripper_noop_only_after_an_executed_command():
+    w, t, c = make(); w.close_fails = True
+    c.set_gripper({'targets': {'left': 'close'}}); out = c.set_gripper({'targets': {'left': 'close'}})
+    assert not out.get('no_op')                      # the first close never executed, so the repeat must run
+    w.close_fails = False
+    c.set_gripper({'targets': {'left': 'close'}}); out = c.set_gripper({'targets': {'left': 'close'}})
+    assert out.get('no_op')
+    c.raw('wait_ticks', {'ticks': 1}); out = c.set_gripper({'targets': {'left': 'close'}})
+    assert not out.get('no_op')
+
+
+def test_reach_map_quota_counts_only_successes():
+    w, t, c = make(); t.reach_fail = True
+    for i in range(8):
+        try: c.reach_map({'i': i})
+        except ValueError: pass
+    t.reach_fail = False
+    assert 'refused' not in c.reach_map({'i': 100})
+    for i in range(5): c.reach_map({'j': i})
+    assert c.reach_map({'k': 1}).get('refused') and c.reach_map({'j': 0}).get('cached')
+
+
+def test_carry_to_moves_in_short_steps_and_stops_at_limit():
+    w, t, c = make(); w.pos['left'] = [.0, 0., 1.]
+    r = c.carry_to({'arm': 'left', 'position_m': [.1, 0., 1.]})
+    assert r['reached'] and r['steps'] == 5 and abs(w.pos['left'][0] - .1) < 1e-6
+    r = c.carry_to({'arm': 'left', 'position_m': [.9, 0., 1.]})          # leaves the reachable disc at 0.6 m
+    assert not r['reached'] and .57 < w.pos['left'][0] <= .6 and c.interrupt_round
+
+
+def test_profile_grip_state_thresholds():
+    p = robot_profile.load('arx_x5')
+    assert p.grip_state([0., 0.])[0] == 'empty' and p.grip_state([.001, .001])[0] == 'thin_or_uncertain' and p.grip_state([.018, .018])[0] == 'holding'
+
+
+if __name__ == '__main__':
+    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]; failed = 0
+    for f in fns:
+        try: f(); print('PASS', f.__name__)
+        except Exception as e:
+            failed += 1; import traceback; print('FAIL', f.__name__); traceback.print_exc()
+    print(f'{len(fns)-failed}/{len(fns)} passed'); raise SystemExit(1 if failed else 0)

@@ -8,6 +8,17 @@ import subprocess
 import sys
 import time
 from formal_io import ROOT,HERE,save
+import robot_profile
+HARNESS_RELEASE=(ROOT/'work/HARNESS_VERSION').read_text().strip() if (ROOT/'work/HARNESS_VERSION').is_file() else 'unversioned'
+
+
+def harness_commit():
+    """Commit of the harness source repository (work/), plus whether the working tree differs from it."""
+    try:
+        git=lambda *a:subprocess.run(['git','-C',str(ROOT/'work'),*a],capture_output=True,text=True,timeout=20).stdout.strip()
+        return {'commit':git('rev-parse','HEAD'),'branch':git('branch','--show-current'),'dirty':bool(git('status','--porcelain'))}
+    except Exception as exc:
+        return {'commit':None,'error':type(exc).__name__}
 sys.path[:0]=[str(ROOT/'work'),str(ROOT/'work/ora-b601-pickup')]
 from isaac_storage import STORAGE_UUID, ensure_storage,new_run,mount_info,ipc_directory
 from runtime_dependencies import worker_environment,verify_libraries
@@ -15,14 +26,18 @@ from runtime_dependencies import worker_environment,verify_libraries
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument('--mode',choices=('qualification','models','mechanism','smoke','formal','cloth_bench','v2check'),required=True)
+    p.add_argument('--mode',choices=('qualification','models','mechanism','smoke','formal','cloth_bench','v2check','acceptance'),required=True)
     p.add_argument('--task',required=True)
     p.add_argument('--parallel',action='store_true',help='own per-run GPU lease; model loads still serialized across runs')
     p.add_argument('--waive-admission',action='store_true',help='user-authorized start without current proofs; recorded in the run')
     p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol'),default='gpt-6-astra',help='policy CLI model (effort stays high)')
-    p.add_argument('--harness',choices=('v1','v2'),default='v1',help='v2: composite grasp/place/end_turn tools, idempotent gripper, reach_map cache, IK auto-degrade, tick-based action deadline')
-    p.add_argument('--protocol-notes',action='store_true',help='give the original tasks\' procedural conventions (return home, turn/press protocol); on by default with --harness v2')
-    p.add_argument('--robot',choices=('b601','arx_x5'),default='b601',help='b601 (swapped, default) or RoboDojo native ARX X5')
+    p.add_argument('--toolset',choices=('classic','composite'),default=None,help='composite (v0.3 default): grasp_and_verify / place_and_release / end_turn, idempotent gripper, reach_map cache, bounded IK retry, tick-based action deadline. classic: the v0.2 tool surface')
+    p.add_argument('--harness',choices=('v1','v2'),default=None,help='deprecated alias: v1=classic, v2=composite')
+    p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=True,help='give the original tasks\' procedural conventions (return home, turn/press protocol); default on since v0.3')
+    p.add_argument('--no-protocol-notes',dest='protocol_notes',action='store_false',help='v0.2 behaviour: do not tell the policy the completion/turn conventions')
+    p.add_argument('--acceptance-object',help='acceptance mode: label of the object to pick and place (default: first rigid object)')
+    p.add_argument('--vram-wait-s',type=int,default=1800,help='how long to wait for the robot profile\'s GPU memory before refusing to start')
+    p.add_argument('--robot',choices=tuple(robot_profile.available()),default='b601',help='robot profile id (robots/<id>.json)')
     p.add_argument('--speed',choices=('standard','fast'),default='standard',help='policy CLI service tier (fast = Codex Fast / provider priority)')
     p.add_argument('--gripper-effort',type=float,default=30.,help='cloth_bench only: per-finger force limit N (asset 30, ARX X5 100)')
     p.add_argument('--bench-trials',type=str,help='cloth_bench only: JSON list of [arm,keypoint,depth_m,opening]')
@@ -46,7 +61,8 @@ def main():
         args.layout_id=int(selection['native_environment_seed'])
     waived=args.waive_admission and args.mode in ('smoke','formal')
     if args.mode in ('smoke','formal') and not waived:
-        from formal_cli import fingerprint
+        from formal_cli import fingerprint as _fingerprint
+        fingerprint=lambda:_fingerprint(args.robot)
         if not args.qualification:raise ValueError('current native qualification required')
         q=json.loads(args.qualification.read_text())
         if q.get('passed') is not True or q['fingerprint']!=fingerprint():raise ValueError('qualification missing/invalidated by source or binary changes')
@@ -72,15 +88,20 @@ def main():
         required_xpolicylab_revision='432f82b1758c5b1202e42a3dfe014546dbc50871',
         workspace_bounds_m={'x':[-1.5,1.5],'y':[-1.5,1.5],'z':[-.5,1.5]},
         contact_approach_route='global_precontact_then_local',b601_motion_profile='adaptive',execution_capture={'enabled':False})
+    profile=robot_profile.load(args.robot)
+    toolset=args.toolset or {'v1':'classic','v2':'composite'}.get(args.harness,'composite')
     config['robot']=args.robot
-    config['harness_version']=args.harness
-    config['protocol_notes']=bool(args.protocol_notes or args.harness=='v2')
-    if args.robot=='arx_x5':config.pop('b601_motion_profile')
+    config['toolset']=toolset
+    config['protocol_notes']=bool(args.protocol_notes)
+    if args.acceptance_object:config['acceptance_object']=args.acceptance_object
+    config['harness_release']=HARNESS_RELEASE
+    config['harness_commit']=harness_commit()
+    if profile['session']!='b601_swap':config.pop('b601_motion_profile')
     config['thin_object_tools']=bool(args.thin_object_tools)
     config['reach_map_tool']=bool(args.reach_map)
     config['grasp_journal']=bool(args.grasp_journal)
     config['privileged_scene_info']=bool(args.privileged_scene_info)
-    config['refined_finger_spheres']=not args.coarse_finger_spheres
+    config['refined_finger_spheres']=bool(profile['refined_finger_spheres']) and not args.coarse_finger_spheres
     # Isaac Sim 5.1 SingleArticulation.dof_properties converts CUDA tensors with
     # numpy and fails under GPU physics; articulated layouts use CPU physics.
     if layout.is_file():
@@ -92,7 +113,7 @@ def main():
         if args.bench_trials:config['bench_trials']=json.loads(args.bench_trials)
     save(run/'config.json',config)
     save(run/'request.json',{'mode':args.mode,'seed_mapping':{'eval_seed':0,'native_environment_seed':args.layout_id},
-        'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'harness':args.harness,'protocol_notes':bool(args.protocol_notes or args.harness=='v2'),'max_model_calls':40,'max_new_call_wall_seconds':3600,
+        'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'toolset':toolset,'protocol_notes':bool(args.protocol_notes),'harness_release':HARNESS_RELEASE,'max_model_calls':40,'max_new_call_wall_seconds':3600,
         'model_call_timeout':None,'fresh_run':True,'formal_benchmark':False})
     save(run/'storage-binding.json',{'mount':mount_info(run),'storage_uuid':STORAGE_UUID,'fallback':False})
     if args.qualification:save(run/'qualification-binding.json',json.loads(args.qualification.read_text()))
@@ -111,7 +132,7 @@ def main():
     from gpu_lease import LOCK_PATH
     lockpath=Path(f'/run/user/{os.getuid()}/ora-b601-generic-{run.name}.lock') if args.parallel else LOCK_PATH
     env['B601_GPU_LOCK_PATH']=str(lockpath)
-    if waived:save(run/'admission-waiver.json',{'waived_by_user':True,'instruction':'user 2026-11-03: skip admission and start immediately; run seeds in parallel','proofs_supplied':{k:str(v) if v else None for k,v in (('qualification',args.qualification),('models',args.models_proof),('mechanism',args.mechanism))}})
+    if waived:save(run/'admission-waiver.json',{'waived_by_user':True,'instruction':'standing user instruction (2026-11-03): skip the admission chain and start immediately; proofs marked waived','proofs_supplied':{k:str(v) if v else None for k,v in (('qualification',args.qualification),('models',args.models_proof),('mechanism',args.mechanism))}})
     save(run/'gpu-lease-mode.json',{'parallel':bool(args.parallel),'lock':str(lockpath),'model_load_lock':f'/run/user/{os.getuid()}/ora-b601-generic-model-load.lock'})
     ipc_directory(run.name)
     with lockpath.open('a+') as lock:
@@ -121,7 +142,16 @@ def main():
             ensure_storage(min_free_gib=8)
             env.update(B601_TASK_GPU_LOCK_OWNER=run.name,B601_TASK_GPU_LOCK_FD=str(lock.fileno()))
             from gpu_lease import memory
-            save(run/'gpu-admission.json',memory())
+            # GPU-memory admission (v0.3): a run that starts without room crashes itself and its neighbours.
+            res=profile['resources'];need=int((res['vram_gib_with_models'] if args.model_backends=='isolated' else res['vram_gib'])*1024+1024)
+            waited=0;gpu=memory()
+            while gpu['free_MiB']<need and waited<args.vram_wait_s:
+                time.sleep(20);waited+=20;gpu=memory()
+            save(run/'gpu-admission.json',{**gpu,'need_MiB':need,'waited_s':waited,'admitted':gpu['free_MiB']>=need,'robot':args.robot})
+            if gpu['free_MiB']<need and args.mode not in ('qualification','models'):
+                save(run/'launch-status.json',{'state':'refused','reason':'insufficient_gpu_memory','need_MiB':need,'free_MiB':gpu['free_MiB'],'finished':time.time()})
+                print('REFUSED insufficient_gpu_memory',need,gpu['free_MiB'],run,flush=True)
+                return 3
             save(run/'gpu-lease.json',{'lock':str(lockpath),'queued_at':queued,'acquired_at':time.time(),
                 'worker_inherits_lock':True,'model_processes_share_worker_lifetime_lease':True})
         save(run/'launch-status.json',{'state':'running','mode':args.mode,'pid':os.getpid(),'started':time.time()})

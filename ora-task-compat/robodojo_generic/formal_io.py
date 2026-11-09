@@ -47,7 +47,8 @@ def initialize_public(run):
     save(public/'history/index.json', [])
     save(public/'calibration/index.json', {'source':'current simulated renderer and robot links',
         'physical_independent_calibration':False, 'per_observation_calibration':True})
-    if ROBOT == 'arx_x5':
+    import robot_profile
+    if robot_profile.load(ROBOT)['public_design']['kind'] == 'x5_assets':
         return publish_x5_design(public)
     # Source is the robot-only manufacturer bundle. Resolve each mesh, then
     # rewrite every URI to a self-contained path; no host paths enter the URDF.

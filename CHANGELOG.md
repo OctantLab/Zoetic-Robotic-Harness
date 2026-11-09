@@ -1,5 +1,44 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.3.0 — 2026-11-09
+Defaults changed: `--toolset composite` and protocol notes on. `--toolset classic --no-protocol-notes`
+reproduces the v0.2 policy-facing behaviour (manuals and tool list are byte-identical for both robots; verified).
+
+### Fixes that affect results
+- **Composite tools rewritten** (`composite_tools.py`, replaces the `harness_v2.py` prototype):
+  - `grasp_and_verify` no longer releases a held thin object: it reports `grip_state`
+    (holding / thin_or_uncertain / empty) from per-robot thresholds and reopens only on request and only when fully closed.
+  - `place_and_release` never opens unless it got above the target and descended to contact or clearance; any other
+    failure returns `released=false` with the object still held. Contact = controller stall or a height lag that persists
+    after settling (not "any failed step"). Target is the fingertip by default. Release height is measured, not derived.
+  - Composites call the underlying tools directly (no retry wrapper inside composites).
+  - IK retry is limited to single-arm world translations ≤ 12 cm; a failed or shortened move skips the rest of that round.
+  - Gripper no-op only after a command that actually executed; reach_map quota counts successes only.
+  - `action_query` / `action_cancel` removed from the composite surface; notes are generated from the real tool list.
+- **Run loop** (`formal_worker.py`): a crash still reads the original evaluation; the tool calls of a model call that was
+  in flight when the 3600 s budget ended are executed (they were discarded); host/provider waits (capacity back-off,
+  voided CLI attempts, model-load lock, GPU-memory waits) are logged in `budget-credits.jsonl` and not charged to the
+  policy's time; a failed CLI start is retried once; the recorder is flushed every round; tool errors report whether
+  physics advanced.
+- **scene_truth**: functional points with a `base_link` (buttons, toaster lever, laptop hinge) are expressed in that
+  link's frame, as the original evaluator does; fixed geometry objects have poses (USD fallback).
+- **ARX X5 + SAM3 / Contact-GraspNet** now works: the grasp backend is chosen by the robot profile (X5 fused top-down
+  family for ARX, B601 oblique family for B601).
+- **GPU-memory admission** in the launcher (per-robot need from the profile; waits, then refuses with exit code 3).
+
+### Structure
+- **Version control**: `work/` is a git repository (whitelist `.gitignore`); every run records `harness_release` and
+  `harness_commit` (+dirty flag) in `config.json` and the trial report.
+- **Robot profiles** (`robot_profile.py`, `robots/*.json`): controlled frame, fingertip/pad offsets, gripper thresholds,
+  resources, public design bundle, manual sentences. Cross-checked against ORA's embodiment descriptor at start
+  (`robot-profile.json`). Manuals are templates with `{{TOKENS}}`; the string-replacement hack is gone.
+- **Toolset flag**: `--toolset classic|composite` (`--harness v1|v2` kept as an alias).
+- **Operations tools** in `ora-task-compat/tools/` (state in the data container `_ops/`, not /tmp): `queue_runner.py`
+  (profile-driven lanes, VRAM gate, re-queue on refusal, circuit breaker), `finalize_runs.sh`, `render_review_video.py`,
+  `delete_motion_frames.py`, `slim_run.py` (lossless / lean retention tiers), `run_replay.py`, `ora_viewer_export.py`.
+- **B601 adaptation checklist** rewritten from the code (`ora-b601-pickup/ADAPTATION_CHECKLIST.md`).
+- Acceptance (no LLM): `--mode acceptance`; CPU unit tests `test_composite.py` (13).
+
 ## v0.2.0 — 2026-11-09 (baseline snapshot)
 First commit. Snapshot of the harness as it stood after the seven comparison batches
 (①–⑦, 2026-11-03 … 11-07) plus the unreleased "harness v2" tool surface written on 11-08.

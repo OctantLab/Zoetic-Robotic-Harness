@@ -14,16 +14,22 @@ def initialize_imports():
         if str(p) not in sys.path:sys.path.insert(0,str(p))
 
 
-def fingerprint():
-    paths=list(HERE.glob('*.py'))+[HERE/'POLICY_MANUAL.txt',HERE/'MODEL_POLICY_MANUAL.txt',HERE/'THIN_OBJECT_MANUAL.txt',HERE/'REACH_MANUAL.txt',HERE/'GRASP_JOURNAL_MANUAL.txt',HERE/'PRIVILEGED_MANUAL.txt',HERE/'robot_refined/finger-spheres.json']
+def fingerprint(robot=None):
+    """Source/binary hashes for admission proofs. robot=None keeps the v0.2 set (everything);
+    a robot id leaves out the other robots' asset bundles so their edits do not invalidate it."""
+    paths=list(HERE.glob('*.py'))+list(HERE.glob('*.txt'))+list((HERE/'robots').glob('*.json'))+[HERE/'robot_refined/finger-spheres.json']
     for folder in ('work/ora-codex-cli/runtime','work/ora-b601-pickup'):
         paths.extend((ROOT/folder).glob('*.py'))
     paths.extend((ROOT/'ORA/ora').rglob('*.py'))
     paths.extend(p for p in (ROOT/'ORA/ora/policy/tool_surfaces').rglob('*') if p.is_file())
-    import xml.etree.ElementTree as ET
-    paths.extend(Path(m.attrib['filename']).resolve() for m in ET.parse(ROOT/'work/ora-b601-pickup/robot/robot.urdf').findall('.//mesh'))
     paths += [ROOT/'work/b601-vision-control'/n for n in ('run_access.py','executor.py')]
-    paths += [ROOT/'work/ora-b601-pickup/robot'/n for n in ('robot.urdf','b601-flat-v1.usdc','curobo.yml')]
+    if robot in (None,'b601'):
+        import xml.etree.ElementTree as ET
+        paths.extend(Path(m.attrib['filename']).resolve() for m in ET.parse(ROOT/'work/ora-b601-pickup/robot/robot.urdf').findall('.//mesh'))
+        paths += [ROOT/'work/ora-b601-pickup/robot'/n for n in ('robot.urdf','b601-flat-v1.usdc','curobo.yml')]
+    if robot in (None,'arx_x5'):
+        x5=ROOT/'ora-runtime/robodojo-runtime/assets/Assets/Robots/x5'
+        paths += [x5/n for n in ('X5A.urdf','robot_config.yml','curobo.yml')]
     paths += [Path('/usr/lib/chatgpt/resources/codex'),Path('/usr/bin/bwrap'),
               ROOT/'work/ora-codex-cli/runtime/model_catalog.json']
     return {str(p):sha(p) for p in sorted(set(paths))}
@@ -73,8 +79,9 @@ def call(run,public,prompt,*,system=None,images=(),schema=None):
         if not guard.exists():save(guard,{'cli_tree_rss_limit_bytes':CLI_RSS_LIMIT,'host_min_available_bytes':CLI_HOST_MIN_AVAILABLE,
             'previous_limit_bytes':4*1024**3,'changed':'2026-11-05 user decision A','scope':'generic harness only'})
     delays=(30,60,120,180,300,300,300,300)
-    memory_retries=0
-    for attempt in range(len(delays)+3):
+    memory_retries=0;start_retries=0
+    import budget
+    for attempt in range(len(delays)+4):
         started=_time.time()
         try:
             result=NativeCodexSession(run/'private-cli-audit',run_root=public).run(job)
@@ -87,15 +94,26 @@ def call(run,public,prompt,*,system=None,images=(),schema=None):
                 with (run/'model-memory-limit-retries.jsonl').open('a') as f:
                     f.write(_json.dumps({'retry':memory_retries,'failed_at':_time.time(),'attempt_seconds':_time.time()-started,
                         'limit':'8 GiB CLI tree RSS or host MemAvailable < 4 GiB'})+'\n')
-                job=dict(job,episode_id=uuid.uuid4().hex,system=job['system']+'\nNOTICE: your previous CLI analysis in this round exceeded the CLI memory limit (8 GiB, or host memory ran low) and was stopped; its results were discarded. Keep CLI processing within memory (for example downsample depth or process in chunks).')
+                budget.credit(_time.time()-started,'cli_attempt_voided_by_memory_guard')
+                job=dict(job,episode_id=uuid.uuid4().hex,system=job['system']+'\nNOTICE: your previous CLI analysis in this round was stopped by the CLI memory guard (CLI over 8 GiB, or host memory ran low) and its results were discarded. Keep CLI processing within memory (for example downsample depth or process in chunks).')
                 continue
             events=sorted((public/'history').glob('native-*-cli-events.jsonl'),key=lambda p:p.stat().st_mtime)
             text=events[-1].read_text(errors='replace')[-4000:] if events else ''
-            if 'at capacity' not in text or attempt>=len(delays):raise
+            if 'at capacity' not in text:
+                # A CLI start/transport failure is retried once with a fresh session; the failed attempt is not the policy's time.
+                if start_retries>=1:raise
+                start_retries+=1
+                with (run/'model-cli-failure-retries.jsonl').open('a') as f:
+                    f.write(_json.dumps({'retry':start_retries,'failed_at':_time.time(),'attempt_seconds':_time.time()-started,'error':str(exc)[:200]})+'\n')
+                budget.credit(_time.time()-started,'cli_attempt_failed_and_retried')
+                job=dict(job,episode_id=uuid.uuid4().hex)
+                continue
+            if attempt>=len(delays):raise
             with (run/'model-capacity-retries.jsonl').open('a') as f:
                 f.write(_json.dumps({'attempt':attempt+1,'failed_at':_time.time(),'attempt_seconds':_time.time()-started,
                     'wait_s':delays[min(attempt,len(delays)-1)],'model':job['model'],'effort':job['reasoning_effort'],'service_tier':job.get('service_tier'),
                     'events_file':events[-1].name,'reason':'provider reported selected model at capacity'})+'\n')
+            budget.credit(_time.time()-started+delays[min(attempt,len(delays)-1)],'provider_at_capacity_backoff')
             _time.sleep(delays[min(attempt,len(delays)-1)])
 
 
@@ -107,39 +125,26 @@ ENVELOPE={'type':'object','properties':{'report':{'type':'object','properties':
     'required':['report','tool_calls'],'additionalProperties':False}
 
 
-ARX_TEXT=(('two simulated B601-RS arms','two simulated ARX X5 arms (RoboDojo native embodiment)'),
-    ('The B601 controlled frame is gripper_end, local +X approach and local +Y jaw axis.',
-     'The ARX X5 controlled frame is link6, local +X approach and local +Y jaw axis; finger pads span 142.6-157.6 mm ahead of link6 along +X.'),
-    ('B601 distal fingertip is 7.5 mm beyond gripper_end along local +X','ARX X5 distal fingertip pad end is 157.6 mm beyond link6 along local +X'),
-    ('The B601 distal fingertip is 7.5 mm beyond gripper_end along local +X.','The ARX X5 distal fingertip pad end is 157.6 mm beyond link6 along local +X.'),
-    ('B601','ARX X5'),('gripper_end','link6'))
-
-
-def arx_manual(text):
-    for old,new in ARX_TEXT:text=text.replace(old,new)
-    return text
-
-
 def policy_call(run,publisher,tools,round_index,feedback,smoke=False):
     packet=publisher.current;public=publisher.public
     paths=[public/packet['cameras'][c]['files']['rgb']['path'].lstrip('/') for c in packet['cameras']]
     body={'round':round_index,'latest_observation':packet,'previous_tool_results':feedback,
           'available_tools':tools.definitions(),'history_index':'/history/index.json'}
-    system=(HERE/('MODEL_POLICY_MANUAL.txt' if tools.models_enabled else 'POLICY_MANUAL.txt')).read_text()+'\nTASK: '+json.loads((public/'task/mission.json').read_text())['task']
+    profile=tools.profile;manual=lambda name:profile.manual(name,tools.toolset)
+    system=manual('MODEL_POLICY_MANUAL.txt' if tools.models_enabled else 'POLICY_MANUAL.txt')+'\nTASK: '+json.loads((public/'task/mission.json').read_text())['task']
     if smoke and not tools.models_enabled:
         system+='\nThis run is an interface smoke check. Use real CLI Python to read all three full depth arrays and the robot URDF. Request observe, compute and one small empty-arm move of at most 5mm based on the current robot pose; then declare smoke completion. Do not grasp in this interface check.'
     elif smoke:
         system+='\nThis run is a model-tool integration check, not a stacking benchmark. Use real CLI Python to read all three full depth arrays and the robot URDF. Request observe, compute and one small empty-arm move of at most 5mm based on the current robot pose. Exercise vision_ground, vision_segment and grasp_plan on a visible block selected from current images. Inspect actual results and at least one published preview with your native image tool. Select a current candidate using its geometry and reported admission, and try grasp_execute; report rejection or the actual terminal result without claiming success from a command alone. If refused before motion, continue by replanning another visible block or suitable arm using only this run evidence. Do not finish after a single unreachable target while other visible targets remain untested. Stop this exploration after an admitted sequence or three distinct grasp attempts. Prefer reported reachable candidates; do not repeat another known-unreachable candidate on the same unchanged target. Never repeat unchanged rejected arguments. After an admitted sequence, request observe and attempt that old candidate again to verify stale-candidate refusal without motion. If all attempts are refused, perform the same stale-reference check and report the limitation without inventing a successful execution. Query submitted action IDs. Finish with an honest integration outcome; do not attempt to complete the stack.'
-    if tools.session.config.get('thin_object_tools'):system+='\n'+(HERE/'THIN_OBJECT_MANUAL.txt').read_text()
-    elif tools.session.config.get('reach_map_tool'):system+='\n'+(HERE/'REACH_MANUAL.txt').read_text()
-    if tools.session.config.get('privileged_scene_info'):system+='\n'+(HERE/'PRIVILEGED_MANUAL.txt').read_text()
-    if tools.session.config.get('grasp_journal'):system+='\n'+(HERE/'GRASP_JOURNAL_MANUAL.txt').read_text()
-    if tools.session.config.get('harness_version')=='v2':
-        import harness_v2;system+='\n'+harness_v2.V2_NOTES
+    if tools.session.config.get('thin_object_tools'):system+='\n'+manual('THIN_OBJECT_MANUAL.txt')
+    elif tools.session.config.get('reach_map_tool'):system+='\n'+manual('REACH_MANUAL.txt')
+    if tools.session.config.get('privileged_scene_info'):system+='\n'+manual('PRIVILEGED_MANUAL.txt')
+    if tools.session.config.get('grasp_journal'):system+='\n'+manual('GRASP_JOURNAL_MANUAL.txt')
+    if tools.toolset=='composite':
+        import composite_tools;system+='\n'+composite_tools.notes({d['name'] for d in tools.definitions()})
     if tools.session.config.get('protocol_notes'):
         import protocol_notes;note=protocol_notes.text(tools.session.config['task'])
         if note:system+='\n'+note
-    if tools.session.config.get('robot')=='arx_x5':system=arx_manual(system)
     system+='\nReturn the JSON report and your NEXT external tool calls. Arguments is JSON encoded text. Host executes external calls; do not invent results. Use CLI freely for approved data analysis and save your own code in /work.'
     result=call(run,public,json.dumps(body,ensure_ascii=False),system=system,images=paths,schema=ENVELOPE)
     save(run/'calls'/f'{round_index:03d}.json',result)

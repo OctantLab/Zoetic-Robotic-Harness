@@ -14,8 +14,8 @@ MODEL_TOOLS=frozenset(('vision_ground','vision_segment','grasp_plan','grasp_exec
 DESCRIPTIONS={
     'vision_ground':'Ground a visible object description with SAM3 in this run current camera image. Returns estimated masks, target references and previews, not semantic truth.',
     'vision_segment':'Query SAM3 masks with image pixel points in this run current RGB-D. Each point is independent. Inspect alternatives and current previews; masks are estimates.',
-    'grasp_plan':'Generate Contact-GraspNet proposals from the current target RGB-D, plus generic geometry proposals. Compile to B601 gripper_end with manufacturer limits. Inspect complete poses and previews. A candidate is not a grasp success or continuous collision certificate. Actions invalidate candidates.',
-    'grasp_execute':'Submit one current candidate through B601 clearance, IK and the current run action channel. Opens first, approaches, closes and probes lift. Query measured terminal results and verify retention visually. A stale candidate must be replanned; a failed/partial action is not success.',
+    'grasp_plan':'Generate Contact-GraspNet proposals from the current target RGB-D, plus generic geometry proposals. Compile to {{ROBOT}} {{LINK}} with manufacturer limits. Inspect complete poses and previews. A candidate is not a grasp success or continuous collision certificate. Actions invalidate candidates.',
+    'grasp_execute':'Submit one current candidate through {{ROBOT}} clearance, IK and the current run action channel. Opens first, approaches, closes and probes lift. Query measured terminal results and verify retention visually. A stale candidate must be replanned; a failed/partial action is not success.',
     'mark_point':'Back-project named pixels using the current observation depth and calibration. Returns estimated world points, not object truth.',
     'geometry_query':'Project world points or back-project pixels/regions using this run RGB-D and calibration. Results are observation-derived estimates.',
     'compute':'Pure numeric Python using supplied numbers, np and Rotation. No file, network, process or import access. At most 24 straight-line statements; returns numeric outputs.',
@@ -59,14 +59,16 @@ class TaskTools:
         bind_compute(run)
         from ora.agent.tools import robot
         from ora.agent.composition.tool_surface import resolve_tool_surface
-        self.arx=session.config.get('robot')=='arx_x5'
-        if self.arx:
-            # RoboDojo native embodiment: ORA's own tool runtime and ARX bindings.
-            from ora.agent.tools.runtime import ManipulationToolRuntime as B601Tools
-            import pinch_tools
-            pinch_tools.FINGERTIP_M=.1576  # ARX X5 distal pad end ahead of link6 (X5A.urdf + link7/8 STL)
+        import robot_profile,pinch_tools
+        from composite_tools import is_composite
+        self.profile=robot_profile.load(session.config.get('robot'))
+        self.toolset='composite' if is_composite(session.config) else 'classic'
+        pinch_tools.FINGERTIP_M=self.profile.fingertip
+        if self.profile['tool_runtime']=='ora_native':
+            # Native embodiment: ORA's own tool runtime and bindings.
+            from ora.agent.tools.runtime import ManipulationToolRuntime as RobotTools
         else:
-            from b601_tools import B601Tools
+            from b601_tools import B601Tools as RobotTools
         from ora.agent.evidence.policy_state import PolicyStateStore
         self.run,self.publisher,self.session,self.channel=run,publisher,session,channel
         self.models_enabled=session.config.get('model_backends')=='isolated'
@@ -83,10 +85,14 @@ class TaskTools:
             denied=DisabledBackend()
             if self.models_enabled:
                 from model_backends import Backend
-                segmenter=Backend(run,'sam3');proposer=Backend(run,'grasp')
-                proposer.inner.topdown_backend.base_origin=lambda arm:mounting_origin(session,arm)
+                segmenter=Backend(run,'sam3');proposer=Backend(run,'grasp',self.profile)
+                if hasattr(proposer.inner.topdown_backend,'base_origin'):
+                    proposer.inner.topdown_backend.base_origin=lambda arm:mounting_origin(session,arm)
             else:segmenter=proposer=denied
-            self.runtime=B601Tools(control_root=self.control,manual_path=HERE/('MODEL_POLICY_MANUAL.txt' if self.models_enabled else 'POLICY_MANUAL.txt'),
+            # The manual is rendered for this robot and tool set; the template files hold {{TOKENS}}.
+            self.manual_name='MODEL_POLICY_MANUAL.txt' if self.models_enabled else 'POLICY_MANUAL.txt'
+            rendered=run/'rendered-manual.txt';rendered.write_text(self.profile.manual(self.manual_name,self.toolset))
+            self.runtime=RobotTools(control_root=self.control,manual_path=rendered,
                 event_path=run/'private-tool-events.jsonl',workspace_bounds_m=session.config['workspace_bounds_m'],
                 state_root=self.store.root,tool_surface_profile=surface.profile_id,allowed_tools=tuple(allowed),
                 motion_probe_callback=session.probe_motion,align_plan_callback=session.align_plan,
@@ -102,7 +108,7 @@ class TaskTools:
             definition('action_cancel','Request cancellation of a queued or running command; completed commands remain unchanged.',
                 {'action_id':{'type':'string'}},['action_id'])]
         for d in self._definitions:
-            if d['name'] in DESCRIPTIONS:d['description']=DESCRIPTIONS[d['name']]
+            if d['name'] in DESCRIPTIONS:d['description']=self.profile.render(DESCRIPTIONS[d['name']])
             if d['name']=='vision_ground':
                 d['inputSchema']['properties']['max_candidates']['description']='Maximum estimated regions to return, from 1 to 3.'
         self._definitions=[d for d in self._definitions if d['name'] not in ('align_plan','observe')]+[
@@ -118,19 +124,18 @@ class TaskTools:
         self.reach_tool=self.thin_tools or bool(session.config.get('reach_map_tool'))
         if self.reach_tool:
             import pinch_tools
-            self._definitions+=[d for d in pinch_tools.definitions(definition) if self.thin_tools or d['name']=='reach_map']
+            self._definitions+=json.loads(self.profile.render(json.dumps(
+                [d for d in pinch_tools.definitions(definition) if self.thin_tools or d['name']=='reach_map'])))
         if session.config.get('privileged_scene_info'):
             import truth_tools
             self._definitions+=truth_tools.definitions(definition)
-        self.v2=None
-        if session.config.get('harness_version')=='v2':
-            import harness_v2
-            self.v2=harness_v2.V2(self)
-            self._definitions=[d for d in self._definitions if d['name']!='action_query']
-            self._definitions+=harness_v2.definitions(definition,bool(getattr(session.environment,'interact',False)))
-        if self.arx:
-            from formal_cli import arx_manual
-            self._definitions=json.loads(arx_manual(json.dumps(self._definitions)))
+        self.composite=None
+        if self.toolset=='composite':
+            import composite_tools
+            self.composite=composite_tools.Composite(self)
+            self._definitions=[d for d in self._definitions if d['name'] not in ('action_query','action_cancel')]
+            self._definitions+=composite_tools.definitions(definition,bool(getattr(session.environment,'interact',False)))
+        save(run/'robot-profile.json',{'profile':dict(self.profile),'ora_descriptor_check':self.profile.verify_against_ora(),'toolset':self.toolset})
         save(run/'tool-definitions.json',self._definitions)
         save(publisher.public/'task/tools.json',self._definitions)
         channel.skill_tools=self;channel.publisher=publisher
@@ -160,21 +165,13 @@ class TaskTools:
         return value
 
     def invoke(self,name,arguments):
-        if self.v2 is not None and not getattr(self,'_v2_inner',False):
-            definitions={x['name']:x for x in self._definitions}
-            if name not in definitions:raise ValueError('tool_disabled')
-            from ora.agent.composition.schema_validation import validate_schema_instance
-            validate_schema_instance(arguments,definitions[name]['inputSchema'])
-            raw=lambda a,n=name:self._invoke_inner(n,a)
-            if name=='reach_map':return self.v2.reach_map(arguments,raw)
-            if name=='set_gripper':return self.v2.set_gripper(arguments,raw)
-            if name in ('move_pose','move_to'):return self.v2.move(name,arguments,raw)
-            if name in ('grasp_and_verify','place_and_release','end_turn'):
-                return self.project(getattr(self.v2,name)(arguments))
-            if name in ('rotate_wrist','rotate_pitch','recover_pose','wait_ticks','surface_pinch','grasp_execute'):
-                out=raw(arguments);self.v2.bump();return out
-            return raw(arguments)
-        return self._invoke_inner(name,arguments)
+        """Policy-facing entry. The composite tool set adds wrappers; composites themselves call _invoke_inner."""
+        if self.composite is None:return self._invoke_inner(name,arguments)
+        from ora.agent.composition.schema_validation import validate_schema_instance
+        definitions={x['name']:x for x in self._definitions}
+        if name not in definitions:raise ValueError('tool_disabled')
+        validate_schema_instance(arguments,definitions[name]['inputSchema'])
+        return self.composite.invoke(name,arguments)
 
     def _invoke_inner(self,name,arguments):
         from ora.agent.composition.schema_validation import validate_schema_instance

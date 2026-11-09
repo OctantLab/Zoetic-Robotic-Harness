@@ -1,0 +1,51 @@
+{
+ "id": "b601",
+ "display_name": "B601-RS",
+ "embodiment": "swap",
+ "session": "b601_swap",
+ "robodojo_robot_name": "b601_rs",
+ "ora_descriptor": "ORA/ora/extensions/b601/descriptor.json",
+ "controlled_link": "gripper_end",
+ "approach_axis_local": [1, 0, 0],
+ "jaw_axis_local": [0, 1, 0],
+ "fingertip_offset_m": 0.0075,
+ "pad_centre_offset_m": -0.0075,
+ "finger_pad_span_m": null,
+ "nominal_max_aperture_m": 0.1,
+ "gripper": {
+  "effort_limit_n": 30.0,
+  "finger_joint_range_m": [0.0, 0.05],
+  "empty_close_finger_sum_m": 0.003,
+  "thin_object_finger_sum_m": 0.006,
+  "calibrated": false,
+  "note": "empty-close reading on B601 is about 1-2 mm per earlier runs; thresholds are provisional until the gripper bench is rerun"
+ },
+ "motion": {
+  "arrival_tolerance_m": 0.01,
+  "contact_lag_m": 0.004,
+  "settle_ticks": 2,
+  "max_step_m": 0.02
+ },
+ "drive": {
+  "arm_stiffness": {"joint2": 4800, "joint3": 4800, "default": 1200},
+  "arm_damping": {"joint2": 120, "joint3": 120, "default": 60},
+  "arm_effort_nm": [36, 36, 36, 14, 14, 14],
+  "source": "work/ora-b601-pickup/robot_adapter.py (authoritative; read back in every run's private-drive-diagnostics/readback.json)"
+ },
+ "wrist_camera": {"mount_position_m": [-0.06, 0.0, 0.08], "mount_focus_m": [-0.0075, 0.0, 0.0],
+  "source": "work/ora-b601-pickup/camera_adapter.py (authoritative)"},
+ "public_design": {"kind": "b601_bundle", "urdf": "work/ora-b601-pickup/robot/robot.urdf",
+  "mesh_root": "work/b601-rs-20261022/isaac-upstream/urdf/00-arm-rs_asm-v3/meshes",
+  "source_note": "manufacturer B601-RS design; not measured contact geometry"},
+ "refined_finger_spheres": true,
+ "grasp_backend": "b601_oblique",
+ "tool_runtime": "b601_tools",
+ "resources": {"vram_gib": 7.6, "vram_gib_with_models": 16.0, "max_parallel": 4, "max_parallel_with_models": 2},
+ "text": {
+  "ARMS": "B601-RS arms",
+  "ROBOT": "B601",
+  "LINK": "gripper_end",
+  "FRAME_SENTENCE": "The B601 controlled frame is gripper_end, local +X approach and local +Y jaw axis.",
+  "FINGERTIP_CLAUSE": "B601 distal fingertip is 7.5 mm beyond gripper_end along local +X"
+ }
+}

@@ -1,0 +1,44 @@
+{
+ "id": "arx_x5",
+ "display_name": "ARX X5",
+ "embodiment": "native",
+ "session": "robodojo_native",
+ "robodojo_robot_name": "x5",
+ "ora_descriptor": "ORA/ora/policy/embodiments/arx-x5/descriptor-public-geometry-v5.json",
+ "controlled_link": "link6",
+ "approach_axis_local": [1, 0, 0],
+ "jaw_axis_local": [0, 1, 0],
+ "fingertip_offset_m": 0.1576,
+ "pad_centre_offset_m": 0.1501,
+ "finger_pad_span_m": [0.1426, 0.1576],
+ "nominal_max_aperture_m": 0.0888,
+ "gripper": {
+  "effort_limit_n": 100.0,
+  "finger_joint_range_m": [0.0, 0.044],
+  "empty_close_finger_sum_m": 0.0008,
+  "thin_object_finger_sum_m": 0.005,
+  "calibrated": false,
+  "note": "closed-empty reads [0.0, 0.0] in the v0.3 acceptance runs; finger sum while holding equals object width"
+ },
+ "motion": {
+  "arrival_tolerance_m": 0.01,
+  "contact_lag_m": 0.004,
+  "settle_ticks": 1,
+  "max_step_m": 0.02
+ },
+ "drive": {"source": "RoboDojo Assets/Robots/x5/robot_config.yml (native, unmodified)"},
+ "wrist_camera": {"source": "RoboDojo native x5 camera link"},
+ "public_design": {"kind": "x5_assets", "root": "ora-runtime/robodojo-runtime/assets/Assets/Robots/x5",
+  "source_note": "RoboDojo ARX X5 asset (X5A.urdf, revision a14409d7); not measured contact geometry"},
+ "refined_finger_spheres": false,
+ "grasp_backend": "x5_topdown",
+ "tool_runtime": "ora_native",
+ "resources": {"vram_gib": 10.8, "vram_gib_with_models": 19.0, "max_parallel": 2, "max_parallel_with_models": 1},
+ "text": {
+  "ARMS": "ARX X5 arms (RoboDojo native embodiment)",
+  "ROBOT": "ARX X5",
+  "LINK": "link6",
+  "FRAME_SENTENCE": "The ARX X5 controlled frame is link6, local +X approach and local +Y jaw axis; finger pads span 142.6-157.6 mm ahead of link6 along +X.",
+  "FINGERTIP_CLAUSE": "ARX X5 distal fingertip pad end is 157.6 mm beyond link6 along local +X"
+ }
+}

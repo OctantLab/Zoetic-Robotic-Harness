@@ -14,7 +14,7 @@ from isaac_storage import require_data_path
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--run',type=Path,required=True)
-    parser.add_argument('--mode',choices=('mechanism','smoke','formal','cloth_bench','v2check'),required=True);args=parser.parse_args()
+    parser.add_argument('--mode',choices=('mechanism','smoke','formal','cloth_bench','v2check','acceptance'),required=True);args=parser.parse_args()
     run=require_data_path(args.run)
     import faulthandler
     faulthandler.enable(all_threads=True)
@@ -30,7 +30,9 @@ def main():
             denied.append({'event':event});raise RuntimeError('forbidden model checkpoint')
     sys.addaudithook(audit)
     from formal_cli import fingerprint,policy_call
-    initial_fingerprint=fingerprint();save(run/'source-fingerprint.json',initial_fingerprint)
+    robot_id=json.loads((run/'config.json').read_text()).get('robot')
+    initial_fingerprint=fingerprint(robot_id);save(run/'source-fingerprint.json',initial_fingerprint)
+    import budget;budget.bind(run)
     from ora.environment.backends.robodojo import start_gate
     cache=run/'runtime/cache/start-gate';cache.mkdir(parents=True,exist_ok=True);start_gate.root=lambda:cache
     from adapter import make_session
@@ -43,7 +45,7 @@ def main():
         channel=ActionChannel(run,session);channel.capture=recorder
         import formal_io
         formal_io.MISSION=session._task_instruction()
-        formal_io.ROBOT=session.config.get('robot','b601')
+        formal_io.ROBOT=session.config.get('robot') or 'b601'
         save(run/'task-instruction.json',{'task':session.config['task'],'instruction':formal_io.MISSION,'source':'original RoboDojo obs_manager.instruction'})
         publisher=Publisher(run,session);publisher.publish()
         os.chdir(ROOT/'ORA')
@@ -52,8 +54,8 @@ def main():
             from cloth_bench import run_bench
             cfg=json.loads((run/'config.json').read_text())
             report.update(bench=run_bench(run,session,publisher,tools,channel,recorder,cfg['bench_gripper_effort_N'],cfg.get('bench_trials')),passed=True)
-        elif args.mode=='v2check':
-            from v2_checks import scenario
+        elif args.mode in ('v2check','acceptance'):
+            from acceptance_checks import scenario
             checks=scenario(run,session,publisher,tools,channel,recorder)
             report.update(checks=checks,passed=all(v.get('passed') is True for v in checks.values()))
         elif args.mode=='mechanism':
@@ -65,40 +67,60 @@ def main():
             report.update(checks=checks,passed=all(checks.get(x,{}).get('passed') is True for x in required))
         else:
             started=time.monotonic();feedback=[];reason='model_call_budget';waits=[];executed=[];tool_checks=[]
+            BUDGET_S=3600
+            # Policy time = wall time minus logged host/provider waits (budget.py).
+            elapsed=lambda:time.monotonic()-started-budget.credited()
+            composite=getattr(tools,'composite',None)
+            def progress(state,turn):
+                save(run/'trial-status.json',{'state':state,'round':turn,'elapsed_wall_s':time.monotonic()-started,
+                    'elapsed_policy_s':elapsed(),'model_calls':len(calls),'tools_executed':len(executed)})
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 for turn in range(40):
-                    if time.monotonic()-started>=3600:reason='new_call_time_budget';break
+                    if elapsed()>=BUDGET_S:reason='new_call_time_budget';break
                     if session.is_terminal:
                         reason='native_action_budget_exhausted' if session.abort_reason=='native_action_budget_exhausted' else 'runtime_fault'
                         break
                     before=session._clock();captures=recorder.count
                     future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke')
-                    save(run/'trial-status.json',{'state':'waiting_for_cli','round':turn,'elapsed':time.monotonic()-started})
+                    progress('waiting_for_cli',turn)
                     while not future.done():session.environment.render();time.sleep(.05)
                     response=future.result();calls.append(response['message'])
                     waits.append({'round':turn,'physics_delta':session._clock()-before,'periodic_frames':recorder.count-captures})
                     if session._clock()!=before:raise RuntimeError('idle model wait advanced physics')
                     output=response['output'];feedback=[]
-                    if time.monotonic()-started>=3600:reason='budget_after_inflight_call';break
+                    # The rule forbids *starting* a call after the budget; a call that was already in flight
+                    # still has its tool calls executed (v0.2 discarded them, losing final release/home/finish).
+                    late=elapsed()>=BUDGET_S
+                    if composite is not None:composite.interrupt_round=None
                     for tool_call in output['tool_calls']:
                         name=tool_call['name'];arguments=tool_call['arguments']
                         tick_before=session._clock()
+                        if composite is not None and composite.interrupt_round and name!='finish_episode':
+                            value={'skipped':True,'reason':'not executed: '+composite.interrupt_round+'; re-plan from the measured state','physics_advanced':False}
+                            feedback.append({'name':name,'arguments':arguments,'result':value});tool_checks.append({'name':name,'returned':False,'skipped':True})
+                            continue
                         try:
                             # Malformed model JSON is a refused call, not a run fault.
                             arguments=json.loads(arguments)
                             value=tools.invoke(name,arguments)
                             tool_checks.append({'name':name,'returned':True,'success':value.get('success') is not False})
                         except Exception as exc:
-                            save(run/'private-tool-errors'/f'{turn:03d}-{len(feedback):02d}.json',{'name':name,'error':repr(exc)})
+                            delta=session._clock()-tick_before
+                            save(run/'private-tool-errors'/f'{turn:03d}-{len(feedback):02d}.json',{'name':name,'error':repr(exc),'physics_delta':delta})
                             tool_checks.append({'name':name,'returned':False,'error_code':getattr(exc,'code',type(exc).__name__),
-                                                'physics_delta':session._clock()-tick_before})
+                                                'physics_delta':delta})
                             value={'success':False,'error':'tool_refused; check published schema, approved paths and current observation',
-                                   'code':str(getattr(exc,'code','tool_refused')),'field':str(getattr(exc,'field',''))}
+                                   'code':str(getattr(exc,'code','tool_refused')),'field':str(getattr(exc,'field','')),
+                                   'physics_advanced':bool(delta),
+                                   **({'note':'the tool failed after physics advanced; observe before continuing'} if delta else {})}
                         feedback.append({'name':name,'arguments':arguments,'result':value});executed.append(name)
                     publisher.history({'round':turn,'report':output['report'],'tool_results':feedback})
                     save(run/'token-usage.json',calls)
+                    recorder.flush();progress('round_done',turn)
                     if (tools.control/'policy-finish.json').exists():reason='policy_declaration';break
+                    if late:reason='budget_after_inflight_call';break
                     if not output['tool_calls']:reason='model_stopped';break
+            report.update(elapsed_wall_s=time.monotonic()-started,elapsed_policy_s=elapsed(),budget_credit_s=budget.credited())
             report.update(model_calls=len(calls),termination=reason,idle_waits=waits,tools_executed=executed,
                 passed=(args.mode=='formal' and bool(calls) and reason in ('policy_declaration','model_stopped','model_call_budget','new_call_time_budget','budget_after_inflight_call','native_action_budget_exhausted')) or
                 (args.mode=='smoke' and all(x in executed for x in ('observe','compute','finish_episode'))
@@ -115,16 +137,25 @@ def main():
                 report['skill_execution_validated']=any(s.get('dispatched_stage_actions',0)>0 and s.get('status') in ('completed','aborted','stopped') for s in skill_receipts)
                 report['passed']=report['passed'] and report['model_tools_passed'] and report['stale_grasp_refused'] and report['skill_execution_validated']
         report['offline_evaluation']=guard.finish()
-        report['source_unchanged']=fingerprint()==initial_fingerprint
+        report['source_unchanged']=fingerprint(robot_id)==initial_fingerprint
         report['passed']=report['passed'] and report['source_unchanged'] and not denied
         code=0 if report['passed'] else 2
     except BaseException:
         report['error']=traceback.format_exc();print(report['error'],flush=True)
+        # A crash must not lose the original evaluation of whatever was achieved (v0.2 lost ~30 runs' results).
+        if guard is not None and not guard.closed:
+            try:report['offline_evaluation']=dict(guard.finish(),after_run_error=True)
+            except BaseException:report['offline_evaluation_error']=traceback.format_exc()
+        report.setdefault('termination','run_error')
     finally:
         if recorder:recorder.close()
+        cfg_now=json.loads((run/'config.json').read_text())
         report.update(fingerprint=initial_fingerprint,model_calls=len(calls),forbidden_operations=denied,
-                      raw_evidence_retained=True,formal_benchmark=False)
-        save(run/({'mechanism':'mechanism','cloth_bench':'cloth-bench','v2check':'v2check'}.get(args.mode,'trial')+'-report.json'),report)
+                      raw_evidence_retained=True,formal_benchmark=False,
+                      harness_release=cfg_now.get('harness_release'),harness_commit=cfg_now.get('harness_commit'),
+                      robot=cfg_now.get('robot'),toolset=cfg_now.get('toolset'),protocol_notes=cfg_now.get('protocol_notes'),
+                      admission_waived=(run/'admission-waiver.json').exists())
+        save(run/({'mechanism':'mechanism','cloth_bench':'cloth-bench','v2check':'acceptance','acceptance':'acceptance'}.get(args.mode,'trial')+'-report.json'),report)
         print('RESULT',json.dumps({k:v for k,v in report.items() if k not in ('fingerprint','checks','offline_evaluation')})[:2200],flush=True)
         if session:
             # Kit can hang in extension teardown after evidence is flushed.

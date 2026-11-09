@@ -1,0 +1,368 @@
+"""Composite tool set (harness v0.3; replaces the v0.2 `harness_v2` prototype).
+
+Robot-generic and task/seed-independent. Inputs are the policy's own estimates
+from this run's sensors (or scene_truth in oracle configurations); outputs are
+the robot's own measured execution feedback. Nothing here reads hidden scene
+state, except end_turn, which waits for the task's own scripted opponent to
+finish moving (an observable turn-taking event in interactive tasks).
+
+Safety rules of this module (each fixes a v0.2 prototype defect):
+- composites call the underlying tools directly, never through the retry wrapper;
+- a composite never opens the gripper unless its preceding stages did what was
+  asked (place_and_release aborts and keeps holding instead);
+- a held thin object is never released by a heuristic (auto-reopen is opt-in and
+  only when the fingers closed completely);
+- contact during a descent means a controller stall or a height lag that
+  persists after settling, not any failed step.
+"""
+import json
+import math
+from copy import deepcopy
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+REACH_PER_STATE = 6
+DEGRADE_FRACTIONS = (.66, .4)
+DEGRADE_MAX_M = .12          # only short single-arm translations are retried shorter
+ABOVE_TOLERANCE_M = .015
+FINE_DESCENT_M = .03         # final part of a placement descent uses settled 1 cm steps
+OK = ('reached', 'completed')
+PHYSICAL = ('move_pose', 'move_to', 'rotate_wrist', 'rotate_pitch', 'recover_pose', 'wait_ticks', 'set_gripper',
+            'surface_pinch', 'grasp_execute')
+COMPOSITES = ('grasp_and_verify', 'carry_to', 'place_and_release', 'end_turn')
+
+
+def is_composite(config):
+    return config.get('toolset') == 'composite' or config.get('harness_version') == 'v2'
+
+
+def notes(names):
+    """Policy-manual paragraph describing exactly the composite behaviours that are present."""
+    parts = ['Composite tool set:']
+    if 'grasp_and_verify' in names:
+        parts.append('grasp_and_verify closes, lifts in short steps, holds, and reports a grip_state from the measured fingers '
+                     '(holding / thin_or_uncertain / empty); it keeps the gripper closed unless you set reopen_if_empty.')
+    if 'carry_to' in names:
+        parts.append('carry_to moves a held object gently: a straight translation in 2 cm steps with a settle tick each, orientation '
+                     'unchanged; use it instead of one long move_to/move_pose when holding something.')
+    if 'place_and_release' in names:
+        parts.append('place_and_release moves the fingertip above a point, descends until contact or a clearance above the support '
+                     'you estimate, opens and retreats; if it cannot get above the point or the descent fails it does NOT open and '
+                     'reports released=false with the object still held.')
+    if 'end_turn' in names:
+        parts.append('end_turn returns both arms home and advances physics until the scripted opponent finishes its move.')
+    parts.append('Repeating an identical gripper command with no motion in between is a no-op.')
+    if 'reach_map' in names:
+        parts.append(f'Identical reach_map calls in an unchanged state return the cached answer; at most {REACH_PER_STATE} distinct '
+                     'reach_map calls between motions.')
+    parts.append(f'A single-arm translation of at most {int(DEGRADE_MAX_M*100)} cm that fails planning before moving is retried at '
+                 '66% and 40% of the displacement (reported as auto_degraded). After a move that failed to plan or was shortened, '
+                 'the remaining tool calls of that round are skipped so you can re-plan from the measured state. '
+                 'Action results are returned directly; action_query and action_cancel are not provided.')
+    return ' '.join(parts)
+
+
+def definitions(definition, interactive):
+    arm = {'type': 'string', 'enum': ['left', 'right']}
+    defs = [
+        definition('grasp_and_verify', 'Composite: close the named gripper at its current pose, lift straight up by lift_m in short '
+                   'steps (stops early if a step cannot be planned), hold hold_ticks, then report measured finger positions and '
+                   'grip_state: "holding" (jaws stopped clearly open), "thin_or_uncertain" (jaws nearly closed: a thin item such as a '
+                   'coin or card, or nothing) or "empty" (jaws fully closed). The gripper stays closed unless reopen_if_empty is true '
+                   'and grip_state is "empty". grip_state is not proof of a grasp; verify following from fresh RGB-D.',
+                   {'arm': arm, 'lift_m': {'type': 'number', 'minimum': .01, 'maximum': .12},
+                    'hold_ticks': {'type': 'integer', 'minimum': 0, 'maximum': 20},
+                    'reopen_if_empty': {'type': 'boolean', 'description': 'Default false.'}}, ['arm']),
+        definition('carry_to', 'Composite: gentle straight-line translation of one arm to position_m (controlled point, world metres) '
+                   'with the current orientation, in steps of at most 2 cm with a settle tick after each, for carrying a held object. '
+                   'Stops at the first step that cannot be planned or executed and reports the pose reached; the gripper is not changed.',
+                   {'arm': arm, 'position_m': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3}}, ['arm', 'position_m']),
+        definition('place_and_release', 'Composite: keep the current gripper orientation, carry gently so the fingertip (or the controlled '
+                   'point, see target_point) is above target_xy at the current height, descend until contact (controller stall, or '
+                   'measured height still lagging the command after settling) or until the held object bottom is clearance_m above '
+                   'support_surface_z_m, open the gripper, then retreat up by retreat_m. support_surface_z_m is your own estimate of '
+                   'the surface under the release point; held_below_fingertip_m is your estimate of how far the held object extends '
+                   'below the fingertips. If the arm cannot get above target_xy, the gripper does not point downward, or a descent '
+                   'step fails for a reason other than contact, nothing is released (released=false). Verify placement from fresh RGB-D.',
+                   {'arm': arm, 'target_xy': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
+                    'support_surface_z_m': {'type': 'number'},
+                    'target_point': {'type': 'string', 'enum': ['fingertip', 'controlled_point'], 'description': 'Which point is placed above target_xy. Default fingertip.'},
+                    'fingertip_offset_m': {'type': 'number', 'minimum': -.05, 'maximum': .3,
+                                           'description': 'Optional: controlled point to fingertip along the approach axis; default is this robot\'s manual value.'},
+                    'clearance_m': {'type': 'number', 'minimum': 0, 'maximum': .05},
+                    'held_below_fingertip_m': {'type': 'number', 'minimum': 0, 'maximum': .2},
+                    'retreat_m': {'type': 'number', 'minimum': .02, 'maximum': .15}},
+                   ['arm', 'target_xy', 'support_surface_z_m'])]
+    if interactive:
+        defs.append(definition('end_turn', 'Interactive tasks: return both arms to their episode-start poses, then advance physics '
+                               'until the scripted opponent/support arm finishes any move it starts (bounded). The opponent only '
+                               'moves when it is its turn under the task rules and your arms are back near their start poses.',
+                               {'max_ticks': {'type': 'integer', 'minimum': 20, 'maximum': 600}}))
+    return defs
+
+
+def parts(out):
+    res = (out or {}).get('action_result') or {}
+    return res, (res.get('result') or {})
+
+
+def status(out):
+    res, inner = parts(out)
+    return {'action_id': res.get('action_id'), 'execution_status': inner.get('execution_status') or res.get('state'),
+            'failure_code': inner.get('failure_code') or (res.get('error') or {}).get('code'),
+            'physics_steps': res.get('executed_physics_steps')}
+
+
+def planning_failure(code):
+    code = str(code or '')
+    return code.startswith('ik_failed') or 'branch_jump' in code or code.startswith('plan') or code.startswith('workspace')
+
+
+class Composite:
+    def __init__(self, tools):
+        self.t = tools; self.s = tools.session; self.p = tools.profile; self.gen = 0
+        self.reach_cache = {}; self.reach_count = 0; self.last_grip = {}
+        self.interrupt_round = None  # set when the rest of a round should not run open-loop
+
+    # -- bookkeeping ---------------------------------------------------------
+    def bump(self):
+        self.gen += 1; self.reach_cache.clear(); self.reach_count = 0
+
+    def ee(self, arm):
+        return self.s._proprioception()['end_effectors'][arm]
+
+    def raw(self, name, args):
+        """Call the underlying tool (no retry wrapper), keeping generation and gripper bookkeeping."""
+        out = self.t._invoke_inner(name, args)
+        if name in PHYSICAL: self.bump()
+        if name == 'set_gripper':
+            res, _ = parts(out)
+            if (res.get('executed_physics_steps') or 0) > 0 and res.get('state') == 'completed':
+                for arm, value in (args.get('targets') or {}).items():
+                    if value: self.last_grip[arm] = (value, self.gen)
+        return out
+
+    def stage(self, stages, label, name, args):
+        try:
+            st = status(self.raw(name, args))
+        except Exception as exc:
+            st = {'action_id': None, 'execution_status': 'refused', 'failure_code': str(getattr(exc, 'code', type(exc).__name__)),
+                  'physics_steps': 0}
+        stages.append({'stage': label, **st})
+        return st
+
+    # -- wrappers around existing tools --------------------------------------
+    def reach_map(self, args):
+        key = json.dumps(args, sort_keys=True)
+        if key in self.reach_cache:
+            return dict(self.reach_cache[key], cached=True, note='identical query in an unchanged state; cached answer')
+        if self.reach_count >= REACH_PER_STATE:
+            return {'refused': True, 'reason': f'{REACH_PER_STATE} distinct reach_map queries already made since the last motion; '
+                    'act on the existing answers or move first', 'physics_advanced': False}
+        out = self.raw('reach_map', args)
+        self.reach_count += 1; self.reach_cache[key] = deepcopy(out)
+        return out
+
+    def set_gripper(self, args):
+        targets = {k: v for k, v in (args.get('targets') or {}).items() if v}
+        fresh = {k: v for k, v in targets.items() if self.last_grip.get(k) != (v, self.gen)}
+        if targets and not fresh:
+            return {'no_op': True, 'reason': 'identical gripper command already applied with no motion since; fingers unchanged',
+                    'measured': {a: self.ee(a).get('gripper_finger_qpos') for a in targets}, 'physics_advanced': False}
+        return self.raw('set_gripper', dict(args, targets=fresh) if fresh != targets else args)
+
+    def move(self, name, args):
+        out = self.raw(name, args)
+        res, inner = parts(out); code = inner.get('failure_code')
+        if not planning_failure(code) or (res.get('executed_physics_steps') or 0) > 0:
+            return out
+        out = dict(out)
+        scaled_ok, reason = self.degradable(name, args)
+        if not scaled_ok:
+            out['auto_degraded'] = {'applied_fraction': None, 'attempts': [], 'reason': reason}
+            self.interrupt_round = f'{name} failed planning ({code}); nothing moved'
+            return out
+        tried = []
+        for f in DEGRADE_FRACTIONS:
+            again = self.raw(name, self.scale(name, args, f))
+            r2, i2 = parts(again)
+            tried.append({'fraction': f, 'execution_status': i2.get('execution_status'), 'failure_code': i2.get('failure_code')})
+            if (r2.get('executed_physics_steps') or 0) > 0:
+                again = dict(again)
+                again['auto_degraded'] = {'original_failure': code, 'attempts': tried, 'applied_fraction': f,
+                                          'note': 'the full displacement could not be planned; this shorter displacement was executed instead'}
+                self.interrupt_round = f'{name} was shortened to {int(f*100)}% of the requested displacement'
+                return again
+        out['auto_degraded'] = {'original_failure': code, 'attempts': tried, 'applied_fraction': None}
+        self.interrupt_round = f'{name} failed planning ({code}); nothing moved'
+        return out
+
+    def degradable(self, name, args):
+        targets = {a: t for a, t in (args.get('targets') or {}).items() if t}
+        if len(targets) != 1: return False, 'only single-arm moves are retried shorter'
+        arm, tgt = next(iter(targets.items()))
+        if name != 'move_to' and tgt.get('orientation_mode', 'hold_current') != 'hold_current':
+            return False, 'only pure translations are retried shorter'
+        cur = np.array(self.ee(arm)['pose_xyz_xyzw'][:3])
+        if name == 'move_to' or tgt.get('position_mode') == 'absolute':
+            dist = float(np.linalg.norm(np.array(tgt['position_m'], float) - cur))
+        elif tgt.get('position_mode') == 'delta' and tgt.get('position_frame', 'world') == 'world':
+            dist = float(np.linalg.norm(tgt['translation_m']))
+        else:
+            return False, 'only world-frame translations are retried shorter'
+        if dist > DEGRADE_MAX_M: return False, f'displacement {dist:.3f} m exceeds the {DEGRADE_MAX_M} m retry limit'
+        return True, None
+
+    def scale(self, name, args, f):
+        arm, tgt = next((a, deepcopy(t)) for a, t in args['targets'].items() if t)
+        cur = np.array(self.ee(arm)['pose_xyz_xyzw'][:3])
+        if name == 'move_to' or tgt.get('position_mode') == 'absolute':
+            tgt['position_m'] = (cur + f*(np.array(tgt['position_m'], float) - cur)).round(5).tolist()
+        else:
+            tgt['translation_m'] = (np.array(tgt['translation_m'], float)*f).round(5).tolist()
+        return dict(args, targets={arm: tgt})
+
+    def vertical(self, stages, label, arm, distance):
+        """Straight vertical move in short local steps; returns the height actually gained."""
+        z0 = self.ee(arm)['pose_xyz_xyzw'][2]; step = float(self.p['motion']['max_step_m']); left = float(distance)
+        while abs(left) > 1e-4:
+            d = math.copysign(min(step, abs(left)), left)
+            st = self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'delta', 'translation_m': [0, 0, round(d, 5)],
+                            'position_frame': 'world', 'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
+            if st['execution_status'] not in OK: break
+            left -= d
+        return self.ee(arm)['pose_xyz_xyzw'][2] - z0
+
+    def carry(self, stages, label, arm, target):
+        """Gentle straight translation: short local steps with a settle tick each. Returns the remaining distance."""
+        step = float(self.p['motion']['max_step_m']); settle = int(self.p['motion']['settle_ticks']); target = np.array(target, float)
+        for _ in range(200):
+            cur = np.array(self.ee(arm)['pose_xyz_xyzw'][:3]); delta = target - cur; dist = float(np.linalg.norm(delta))
+            if dist < 2e-3: break
+            nxt = target if dist <= step else cur + delta/dist*step
+            st = self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'absolute', 'position_m': nxt.round(5).tolist(),
+                            'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
+            if st['execution_status'] not in OK: break
+            self.raw('wait_ticks', {'ticks': settle})
+            if float(np.linalg.norm(target - np.array(self.ee(arm)['pose_xyz_xyzw'][:3]))) > dist - 1e-3: break  # no progress
+        return float(np.linalg.norm(target - np.array(self.ee(arm)['pose_xyz_xyzw'][:3])))
+
+    # -- composite tools -------------------------------------------------------
+    def carry_to(self, a):
+        arm = a['arm']; stages = []; start = self.ee(arm)['pose_xyz_xyzw'][:3]
+        left = self.carry(stages, 'carry', arm, a['position_m'])
+        ok = left <= ABOVE_TOLERANCE_M
+        if not ok: self.interrupt_round = 'carry_to stopped before its target'
+        merged = {'steps': len(stages), 'failed_step': next((s for s in stages if s['execution_status'] not in OK), None)}
+        return {'arm': arm, 'reached': ok, 'remaining_m': round(left, 4), 'start_m': [round(float(x), 4) for x in start],
+                'end_m': [round(float(x), 4) for x in self.ee(arm)['pose_xyz_xyzw'][:3]], **merged,
+                'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])],
+                'claim_boundary': 'measured arm motion only; verify from fresh RGB-D that the object is still held',
+                'observation_id': self.t.publisher.current['observation_id']}
+
+    def grasp_and_verify(self, a):
+        arm = a['arm']; lift = float(a.get('lift_m', .04)); hold = int(a.get('hold_ticks', 8)); stages = []
+        base = {'arm': arm, 'stages': stages,
+                'claim_boundary': 'grip_state comes from measured finger joints after closing and lifting; it is not proof of a grasp — '
+                                  'verify the object left its support and follows the gripper in fresh RGB-D'}
+        st = self.stage(stages, 'close', 'set_gripper', {'targets': {arm: 'close'}})
+        if st['execution_status'] in ('refused', 'failed', 'cancelled'):
+            self.interrupt_round = 'grasp_and_verify could not close the gripper'
+            return {**base, 'aborted_at': 'close', 'grip_state': None, 'observation_id': self.t.publisher.current['observation_id']}
+        gained = self.vertical(stages, 'lift', arm, lift)
+        if hold: self.stage(stages, 'hold', 'wait_ticks', {'ticks': hold})
+        fingers = [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])]
+        state, gap = self.p.grip_state(fingers)
+        if state == 'empty' and a.get('reopen_if_empty'):
+            self.stage(stages, 'reopen_empty', 'set_gripper', {'targets': {arm: 'open'}})
+        return {**base, 'lift_requested_m': lift, 'lift_achieved_m': round(gained, 4), 'finger_qpos_m': fingers, 'finger_sum_m': round(gap, 4),
+                'grip_state': state, 'holding_estimate': state != 'empty',
+                'thresholds_m': {'empty_below': self.p['gripper']['empty_close_finger_sum_m'], 'holding_from': self.p['gripper']['thin_object_finger_sum_m'],
+                                 'calibrated': self.p['gripper']['calibrated']},
+                'observation_id': self.t.publisher.current['observation_id']}
+
+    def place_and_release(self, a):
+        arm = a['arm']; tip = float(a.get('fingertip_offset_m', self.p.fingertip)); clear = float(a.get('clearance_m', .004))
+        up = float(a.get('retreat_m', .06)); below = float(a.get('held_below_fingertip_m', 0)); m = self.p['motion']; stages = []
+        pose = self.ee(arm)['pose_xyz_xyzw']; approach = Rotation.from_quat(pose[3:]).as_matrix()[:, 0]
+        target = np.array(a['target_xy'], float)
+        ctrl = target - tip*approach[:2] if a.get('target_point', 'fingertip') == 'fingertip' else target
+        base = {'arm': arm, 'stages': stages, 'controlled_point_target_xy': ctrl.round(4).tolist(),
+                'approach_axis_world': approach.round(3).tolist()}
+
+        def abort(reason, **extra):
+            self.interrupt_round = f'place_and_release aborted: {reason}'
+            return {**base, 'released': False, 'reason': reason, 'gripper_left_as_is': True, **extra,
+                    'note': 'nothing was released; the gripper command is unchanged',
+                    'observation_id': self.t.publisher.current['observation_id']}
+
+        if approach[2] > -.5:
+            return abort('gripper_not_pointing_down', approach_z=round(float(approach[2]), 3))
+        self.carry(stages, 'above', arm, [float(ctrl[0]), float(ctrl[1]), float(pose[2])])
+        err = float(np.linalg.norm(np.array(self.ee(arm)['pose_xyz_xyzw'][:2]) - ctrl))
+        if err > ABOVE_TOLERANCE_M:
+            return abort('above_not_reached', xy_error_m=round(err, 4))
+        # fingertip z = controlled z + tip * approach_z (approach_z < 0 when pointing down)
+        floor = float(a['support_surface_z_m']) + clear + below - tip*approach[2]
+        stop = None; settle = int(m['settle_ticks']); lag_limit = float(m['contact_lag_m'])
+        cz = self.ee(arm)['pose_xyz_xyzw'][2]
+        if cz - floor > .6: return abort('descent_too_long', distance_m=round(cz - floor, 3))
+        for _ in range(60):
+            cz = self.ee(arm)['pose_xyz_xyzw'][2]
+            if cz <= floor + .0015: stop = 'reached_clearance'; break
+            fine = cz - floor <= FINE_DESCENT_M + 1e-6
+            nz = max(floor, cz - .01) if fine else max(floor + FINE_DESCENT_M, cz - 2*float(m['max_step_m']))
+            st = self.stage(stages, 'descend', 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
+                            'position_m': [float(ctrl[0]), float(ctrl[1]), round(float(nz), 5)], 'orientation_mode': 'hold_current',
+                            'interaction': 'contact_approach' if fine else 'precision'}}})
+            if st['execution_status'] in OK:
+                if not fine: continue
+                self.raw('wait_ticks', {'ticks': settle})
+                lag = self.ee(arm)['pose_xyz_xyzw'][2] - nz
+                if lag > lag_limit:
+                    self.raw('wait_ticks', {'ticks': settle})
+                    lag = self.ee(arm)['pose_xyz_xyzw'][2] - nz
+                stages[-1]['settled_lag_m'] = round(float(lag), 4)
+                if lag > lag_limit: stop = 'contact_measured_lag'; break
+            elif 'stall' in str(st['failure_code']) or 'contact' in str(st['failure_code']):
+                stop = 'contact_controller_stalled'; break
+            else:
+                return abort('descent_failed:' + str(st['failure_code']), reached_z_m=round(float(self.ee(arm)['pose_xyz_xyzw'][2]), 4))
+        if stop is None: return abort('descent_step_cap')
+        if stop.startswith('contact'):
+            # Stop pushing: re-command the measured arm pose before opening.
+            try: self.t.channel.hold_measured([arm], gripper=False)
+            except Exception: pass
+        release = np.array(self.ee(arm)['pose_xyz_xyzw'][:3], float)
+        st = self.stage(stages, 'open', 'set_gripper', {'targets': {arm: 'open'}})
+        self.vertical(stages, 'retreat', arm, up)
+        return {**base, 'released': st['execution_status'] not in ('refused', 'failed', 'cancelled'), 'stop_reason': stop,
+                'release_controlled_point_m': release.round(4).tolist(), 'release_fingertip_m': (release + tip*approach).round(4).tolist(),
+                'descent_floor_z_m': round(floor, 4),
+                'claim_boundary': 'stages executed; verify the object stays placed in fresh RGB-D',
+                'observation_id': self.t.publisher.current['observation_id']}
+
+    def end_turn(self, a):
+        env = self.s.environment; max_ticks = int(a.get('max_ticks', 400)); stages = []
+        turns = lambda: int(getattr(env, 'query_support_times', [0])[0])
+        queue = lambda: len(getattr(env, 'support_arm_action', [[]])[0])
+        t0 = turns()
+        self.stage(stages, 'home', 'recover_pose', {'targets': {'left': 'home', 'right': 'home'}})
+        used = 0; started = turns() > t0
+        while used < max_ticks:
+            if not queue() and (started or used >= 60): break
+            n = min(20, max_ticks - used)
+            self.raw('wait_ticks', {'ticks': n}); used += n
+            started = started or turns() > t0
+        return {'stages': stages, 'ticks_advanced': used, 'opponent_moved': started, 'opponent_queue_empty': queue() == 0,
+                'note': 'the opponent moves only when the task rules make it its turn (see task protocol); observe the board next',
+                'observation_id': self.t.publisher.current['observation_id']}
+
+    # -- dispatch ----------------------------------------------------------------
+    def invoke(self, name, arguments):
+        if name == 'reach_map': return self.reach_map(arguments)
+        if name == 'set_gripper': return self.set_gripper(arguments)
+        if name in ('move_pose', 'move_to'): return self.move(name, arguments)
+        if name in COMPOSITES: return self.t.project(getattr(self, name)(arguments))
+        return self.raw(name, arguments)

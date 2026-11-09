@@ -1,6 +1,6 @@
 Additional generic tool: reach_map answers, from robot kinematics only, which gripper
 orientation families reach each grid point with the fingertip at a given height (the
-B601 distal fingertip is 7.5 mm beyond gripper_end along local +X). Use it before
+{{FINGERTIP_CLAUSE}}). Use it before
 planning low, far or awkward targets instead of repeated trial move_pose requests.
 Optional orientations_xyzw lets you test specific orientations (for example the
 pose needed to re-orient a held item) over a grid before commanding them.

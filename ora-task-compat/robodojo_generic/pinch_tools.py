@@ -31,7 +31,7 @@ def definitions(definition):
                    {'arm': arm, 'x_range_m': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
                     'y_range_m': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
                     'fingertip_z_m': {'type': 'number'}, 'step_m': {'type': 'number', 'minimum': .02, 'maximum': .2},
-                    'orientations_xyzw': {'type': 'array', 'maxItems': 8, 'description': 'Optional: also test these gripper_end orientations (e.g. for re-orienting a held item); each is reported as custom_<index>.',
+                    'orientations_xyzw': {'type': 'array', 'maxItems': 8, 'description': 'Optional: also test these {{LINK}} orientations (e.g. for re-orienting a held item); each is reported as custom_<index>.',
                                           'items': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4}}},
                    ['arm', 'x_range_m', 'y_range_m', 'fingertip_z_m', 'step_m']),
         definition('surface_pinch', 'Pinch a thin or flat item lying on a support surface (cloth, paper, cable). You supply '

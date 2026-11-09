@@ -2,7 +2,7 @@ Additional generic tools and manipulation notes (not specific to any task or sce
 - reach_map answers, from robot kinematics only, which gripper orientation families
   reach each grid point with the fingertip at a given height. Use it before
   planning low or far targets instead of trial-and-error move_pose requests.
-- The B601 distal fingertip is 7.5 mm beyond gripper_end along local +X.
+- The {{FINGERTIP_CLAUSE}}.
 - Thin flat items (cloth, sheets, paper) cannot be pinched with the fingertips
   resting on top of them: the jaws must close with the fingertips at or slightly
   below the item's mid-plane, i.e. touching the support. surface_pinch performs

@@ -26,8 +26,11 @@ class Transport:
     def post(self,url,*,json):
         import fcntl
         from gpu_lease import MODEL_LOAD_LOCK
+        import budget
+        queued=time.monotonic()
         with REQUEST_LOCK, MODEL_LOAD_LOCK.open('a') as shared:
             fcntl.flock(shared,fcntl.LOCK_EX)
+            budget.credit(time.monotonic()-queued,'model_load_lock_queue',family=self.family)
             return self._post(url,json=json)
 
     def _post(self,url,*,json):
@@ -47,6 +50,7 @@ class Transport:
         while free<need and waited<180:
             _time.sleep(10);waited+=10;before=memory();free=before['free_MiB']
         if waited:
+            import budget;budget.credit(waited,'gpu_memory_wait',family=self.family)
             with (self.run/'model-memory-waits.jsonl').open('a') as log:log.write(_json.dumps({'family':self.family,'waited_s':waited,'free_MiB':free,'need_MiB':need})+'\n')
         if free<need:raise RuntimeError('insufficient free GPU memory for isolated model request')
         request=self.run/'model-requests'/uuid.uuid4().hex;request.mkdir(parents=True,mode=0o700)
@@ -99,9 +103,14 @@ class Transport:
 
 class Backend:
     """Expose exactly the numerical API; construction never loads a GPU model."""
-    def __init__(self,run,family):
+    def __init__(self,run,family,profile=None):
         from ora.agent.tools.grasp import Sam3ApiSegmenter,ContactGraspNetApiProposer
+        kind=(profile or {}).get('grasp_backend','b601_oblique')
         if family=='sam3':self.inner=Sam3ApiSegmenter()
+        elif family=='grasp' and kind=='x5_topdown':
+            # Native ARX X5: the same fused family ORA's own runtime builds (learned CGN + X5 public-RGB-D top-down).
+            from ora.agent.tools import x5_topdown
+            self.inner=ContactGraspNetApiProposer(hover_offset_m=float(x5_topdown.PROFILE['pregrasp_standoff_m']))
         elif family=='grasp':
             from b601_tools import B601_TOPDOWN_PROFILE,B601_COMPILER_IDENTITIES
             standoff=float(B601_TOPDOWN_PROFILE['pregrasp_standoff_m'])
@@ -112,7 +121,11 @@ class Backend:
             self.inner=ContactGraspNetApiProposer(hover_offset_m=standoff)
         else:raise ValueError('unknown model family')
         self.inner._client.close();object.__setattr__(self.inner,'_client',Transport(run,family))
-        if family=='grasp':
+        if family=='grasp' and kind=='x5_topdown':
+            from ora.agent.tools.grasp import AlohaHybridGraspProposer
+            from ora.agent.tools import x5_topdown
+            self.inner=AlohaHybridGraspProposer(contact_backend=self.inner,backend_id=x5_topdown.HYBRID_BACKEND_ID)
+        elif family=='grasp':
             # Supplying a backend bypasses the ToolRuntime's default hybrid
             # construction. Restore sensor-only geometric proposals and extend
             # their approach orientations; the learned CGN request remains

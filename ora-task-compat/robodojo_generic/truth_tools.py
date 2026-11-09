@@ -42,10 +42,21 @@ def _is_vec(v):
     return isinstance(v, list) and len(v) in (3, 7) and all(isinstance(x, (int, float)) for x in v)
 
 
-def _world_points(node, pos, quat_wxyz, scale, path='', out=None):
-    """Transform metadata positions and 7-element frames ([x,y,z,qw,qx,qy,qz]) to world."""
+def _world_points(node, pos, quat_wxyz, scale, path='', out=None, link_pose=None):
+    """Transform metadata positions and 7-element frames ([x,y,z,qw,qx,qy,qz]) to world.
+
+    An entry that names a `base_link` is expressed in that link's frame (as the original
+    LayoutManager.get_functional_points does), so hinge/button/lever points follow joint motion.
+    """
     out = [] if out is None else out
     if isinstance(node, dict):
+        base = node.get('base_link')
+        if base and link_pose is not None:
+            moved = link_pose(base)
+            if moved is not None:
+                pos, quat_wxyz = moved; path = f'{path}@{base}'
+            else:
+                path = f'{path}@{base}(link pose unavailable; object root used)'
         for k, v in node.items():
             p = f'{path}/{k}'
             named = any(t in k.lower() for t in ('position', 'point', 'center', 'pos', 'frame', 'pose'))
@@ -54,10 +65,10 @@ def _world_points(node, pos, quat_wxyz, scale, path='', out=None):
             elif named and isinstance(v, list) and v and all(_is_vec(x) for x in v):
                 out.extend(_pose_entry(f'{p}[{i}]', x, pos, quat_wxyz, scale) for i, x in enumerate(v[:16]))
             else:
-                _world_points(v, pos, quat_wxyz, scale, p, out)
+                _world_points(v, pos, quat_wxyz, scale, p, out, link_pose)
     elif isinstance(node, list):
         for i, v in enumerate(node[:64]):
-            _world_points(v, pos, quat_wxyz, scale, f'{path}[{i}]', out)
+            _world_points(v, pos, quat_wxyz, scale, f'{path}[{i}]', out, link_pose)
     return out
 
 
@@ -101,7 +112,16 @@ def scene_truth(session, args):
             text = json.dumps(func, default=str)
             row['functional_metadata'] = func if len(text) <= MAX_META_CHARS else {'truncated': text[:MAX_META_CHARS]}
             if 'position_m' in row:
-                row['functional_points_world'] = _world_points(func, row['position_m'], row['orientation_wxyz'], rec.get('scale') or [1, 1, 1])[:40]
+                def link_pose(name, _inst=inst):
+                    try:
+                        obj = lm.get_scene_object(0, _inst)
+                        lp = np.asarray(_arr(obj.get_link_pose(name)), float)
+                        origin = np.asarray(_arr(lm.scene_manager.env_origins[0]), float)[:3]
+                        return (lp[:3] - origin).tolist(), lp[3:7].tolist()
+                    except Exception:
+                        return None
+                row['functional_points_world'] = _world_points(func, row['position_m'], row['orientation_wxyz'], rec.get('scale') or [1, 1, 1],
+                                                               link_pose=link_pose)[:60]
             if row.get('type') == 'articulation':
                 obj = lm.get_scene_object(0, inst)
                 for getter in ('get_joint_positions', 'get_joints_state'):

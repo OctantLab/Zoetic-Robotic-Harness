@@ -9,11 +9,11 @@ from pathlib import Path as _Path
 HERE=_Path(__file__).resolve().parent
 
 
-def install(*,correct_table_proxy=False,support_base_contact=False,robot='b601'):
+def install(*,correct_table_proxy=False,support_base_contact=False,native_robot=False):
     global _installed
     if _installed:return
     _installed=True
-    if robot=='arx_x5':
+    if native_robot:
         # RoboDojo's native ARX X5 stays loaded: the B601 swap is skipped and
         # only the robot-independent generic fixes below are installed.
         import robot_adapter
@@ -199,7 +199,10 @@ def make_session(config,output_root):
     config=dict(config)
     config.setdefault('correct_table_proxy',True)
     config.setdefault('support_base_contact',bool(config['correct_table_proxy']))
-    arx=config.get('robot','b601')=='arx_x5'
+    import robot_profile
+    profile=robot_profile.load(config.get('robot'))
+    # Native embodiments keep RoboDojo's own robot; 'b601_swap' installs the B601 replacement layer.
+    arx=profile['session']=='robodojo_native'
     if not arx:
         import prepare_visual_physics_assets as assets
         report=json.loads(assets.ROBOT.with_suffix('.json').read_text())
@@ -209,7 +212,7 @@ def make_session(config,output_root):
     # B601 refined finger spheres are fitted to B601 meshes; ARX keeps its own RoboDojo spheres.
     REFINED_FINGERS['enabled']=bool(config.get('refined_finger_spheres',False)) and not arx
     install(correct_table_proxy=bool(config.get('correct_table_proxy',False)),
-            support_base_contact=bool(config.get('support_base_contact',False)),robot='arx_x5' if arx else 'b601')
+            support_base_contact=bool(config.get('support_base_contact',False)),native_robot=arx)
     if arx:
         from ora.environment.backends.robodojo.session import RobodojoSession
         from bootstrap import build_environment
