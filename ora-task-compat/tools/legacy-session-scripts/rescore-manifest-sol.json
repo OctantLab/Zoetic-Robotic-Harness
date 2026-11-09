@@ -1,0 +1,114 @@
+{
+ "7_sol_sam3": [
+  {
+   "task": "arrange_largest_number",
+   "seed": 1,
+   "run": "formal-6ae18fc3"
+  },
+  {
+   "task": "arrange_largest_number",
+   "seed": 29,
+   "run": "formal-21a95c0c"
+  },
+  {
+   "task": "play_tic_tac_toe",
+   "seed": 23,
+   "run": "formal-9bea953f"
+  },
+  {
+   "task": "play_tic_tac_toe",
+   "seed": 72,
+   "run": "formal-592eb3f6"
+  },
+  {
+   "task": "press_by_number",
+   "seed": 63,
+   "run": "formal-00f021b8"
+  },
+  {
+   "task": "deposit_coin",
+   "seed": 22,
+   "run": "formal-182f6272"
+  },
+  {
+   "task": "deposit_coin",
+   "seed": 33,
+   "run": "formal-cd1b40dd"
+  },
+  {
+   "task": "plug_in_charger",
+   "seed": 38,
+   "run": "formal-0a96f4fb"
+  },
+  {
+   "task": "plug_in_charger",
+   "seed": 41,
+   "run": "formal-640cd957"
+  },
+  {
+   "task": "insert_tubes",
+   "seed": 47,
+   "run": "formal-e90b9a80"
+  },
+  {
+   "task": "insert_tubes",
+   "seed": 40,
+   "run": "formal-beb34480"
+  },
+  {
+   "task": "push_T",
+   "seed": 36,
+   "run": "formal-66698b46"
+  },
+  {
+   "task": "push_T",
+   "seed": 9,
+   "run": "formal-c9a15340"
+  },
+  {
+   "task": "play_Xylophone",
+   "seed": 10,
+   "run": "formal-d8cbc784"
+  },
+  {
+   "task": "play_Xylophone",
+   "seed": 11,
+   "run": "formal-7ecbd013"
+  },
+  {
+   "task": "sweep_blocks",
+   "seed": 27,
+   "run": "formal-ea6279e2"
+  },
+  {
+   "task": "sweep_blocks",
+   "seed": 40,
+   "run": "formal-b9827a3a"
+  },
+  {
+   "task": "store_laptop_and_headphones",
+   "seed": 36,
+   "run": "formal-d408212c"
+  },
+  {
+   "task": "store_laptop_and_headphones",
+   "seed": 2,
+   "run": "formal-d44e6d0f"
+  },
+  {
+   "task": "make_toast",
+   "seed": 15,
+   "run": "formal-d2601d46"
+  },
+  {
+   "task": "organize_table",
+   "seed": 45,
+   "run": "formal-cd256e43"
+  },
+  {
+   "task": "organize_table",
+   "seed": 15,
+   "run": "formal-b6b125d0"
+  }
+ ]
+}

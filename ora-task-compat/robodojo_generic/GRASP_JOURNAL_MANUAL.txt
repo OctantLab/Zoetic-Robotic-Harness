@@ -1,0 +1,7 @@
+Grasp journal (required): keep /memory/grasp-journal.md for this run. Before each
+grasp or contact attempt, append the object or scene part, what you observed about
+its geometry and surroundings (from your own RGB-D analysis), the approach direction,
+gripper orientation, opening width and contact height you chose, and why. After the
+attempt, append the measured outcome and what you would change. Summarise your
+general grasping method and how it differs between object types at the end of the
+run. These are your own notes; they are not graded and do not prove success.

@@ -1,0 +1,151 @@
+"""Generic thin-object tools: robot-kinematics reach map and surface pinch.
+
+Task- and seed-independent. Inputs come from the policy (its own estimates
+from this run's RGB-D); outputs are the robot's own IK answers and measured
+execution feedback. No scene truth, object identity or success is reported.
+"""
+import uuid
+import numpy as np
+from scipy.spatial.transform import Rotation
+from formal_io import sha
+
+# Manufacturer finger mesh: distal fingertip 7.5 mm beyond gripper_end along +X.
+FINGERTIP_M = .0075
+# gripper_end +X pointing down (world -Z), jaw axis +Y horizontal.
+_DOWN = np.array([[0., 1., 0.], [0., 0., -1.], [-1., 0., 0.]])
+YAWS = (0, 90, 180, 270)
+TILTS = (0, 20, 35)
+MAX_POINTS = 25
+MAX_SOLVES = 150
+PER_POINT_HITS = 3
+
+
+def definitions(definition):
+    xyz = {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3}
+    arm = {'type': 'string', 'enum': ['left', 'right']}
+    return [
+        definition('reach_map', 'Read-only. Robot IK over a horizontal grid for one arm. For each point, lists which '
+                   'gripper orientation families (vertical approach at 4 jaw yaws; approach tilted 20 or 35 deg outward, away from '
+                   'the arm base) are IK-admitted with the fingertip at the given height. Uses only robot kinematics; no scene, '
+                   'collision or grasp certificate. At most 25 points; stops after 3 admitted families per point and 150 IK solves per call (reported as truncated).',
+                   {'arm': arm, 'x_range_m': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
+                    'y_range_m': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
+                    'fingertip_z_m': {'type': 'number'}, 'step_m': {'type': 'number', 'minimum': .02, 'maximum': .2},
+                    'orientations_xyzw': {'type': 'array', 'maxItems': 8, 'description': 'Optional: also test these gripper_end orientations (e.g. for re-orienting a held item); each is reported as custom_<index>.',
+                                          'items': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4}}},
+                   ['arm', 'x_range_m', 'y_range_m', 'fingertip_z_m', 'step_m']),
+        definition('surface_pinch', 'Pinch a thin or flat item lying on a support surface (cloth, paper, cable). You supply '
+                   'your own estimate of the item top-surface point. The tool opens, moves 5 cm above, descends until the '
+                   'fingertips are press_m below that estimate (touching the support is permitted for the fingertips only), '
+                   'closes, lifts lift_m straight up and returns measured feedback per stage. If orientation_xyzw is omitted '
+                   'the first IK-admitted family from reach_map is used. Finger closure is not a grasp: verify lift-off and '
+                   'following in fresh observations. Arm-body clearance is not certified.',
+                   {'arm': arm, 'surface_point_m': xyz,
+                    'press_m': {'type': 'number', 'minimum': 0, 'maximum': .015},
+                    'lift_m': {'type': 'number', 'minimum': .02, 'maximum': .15},
+                    'orientation_xyzw': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4}},
+                   ['arm', 'surface_point_m'])]
+
+
+def families(base_xy, point_xy):
+    """(label, quaternion xyzw) for each orientation family at a point."""
+    toward = np.asarray(base_xy, float) - np.asarray(point_xy, float)
+    toward = toward / (np.linalg.norm(toward) + 1e-9)
+    out = []
+    for tilt in TILTS:
+        for yaw in (YAWS if tilt == 0 else (0, 90)):
+            R = Rotation.from_euler('z', yaw, degrees=True).as_matrix() @ _DOWN
+            if tilt:
+                # Lean the approach (+X) outward, away from the arm base, by `tilt`.
+                down = np.array([0., 0., -1.]); d = np.cos(np.radians(tilt)) * down + np.sin(np.radians(tilt)) * np.r_[-toward, 0.]
+                axis = np.cross(down, d); axis = axis / (np.linalg.norm(axis) + 1e-9)
+                R = Rotation.from_rotvec(np.radians(tilt) * axis).as_matrix() @ R
+            out.append((f'tilt{tilt}_yaw{yaw}', Rotation.from_matrix(R).as_quat().tolist()))
+    return out
+
+
+def ee_for_tip(tip, quat):
+    return np.asarray(tip, float) - FINGERTIP_M * Rotation.from_quat(quat).as_matrix()[:, 0]
+
+
+def reach_map(session, base_origin, args):
+    from ora.environment.backends.robodojo.ik import solve_ik
+    xs = np.arange(min(args['x_range_m']), max(args['x_range_m']) + 1e-9, args['step_m'])
+    ys = np.arange(min(args['y_range_m']), max(args['y_range_m']) + 1e-9, args['step_m'])
+    if len(xs) * len(ys) > MAX_POINTS: raise ValueError(f'grid has {len(xs)*len(ys)} points; at most {MAX_POINTS}')
+    base = base_origin(args['arm']) or [0., 0., 0.]
+    rows = []; solves = 0; truncated = False
+    for x in xs:
+        for y in ys:
+            tip = [float(x), float(y), float(args['fingertip_z_m'])]; ok = []
+            if solves >= MAX_SOLVES:
+                truncated = True; rows.append({'fingertip_m': tip, 'admitted': None, 'not_tested': True}); continue
+            custom = [(f'custom_{i}', list(np.asarray(q, float) / np.linalg.norm(q))) for i, q in enumerate(args.get('orientations_xyzw') or [])]
+            for label, q in custom + families(base[:2], tip[:2]):
+                if len(ok) >= PER_POINT_HITS or solves >= MAX_SOLVES: break
+                solves += 1
+                if solve_ik(session, args['arm'], [*ee_for_tip(tip, q), *q])['ik_status'] == 'Success':
+                    ok.append({'family': label, 'orientation_xyzw': q})
+            rows.append({'fingertip_m': tip, 'admitted': ok})
+    return {'arm': args['arm'], 'source': 'robot IK only', 'fingertip_offset_m': FINGERTIP_M, 'points': rows,
+            'ik_solves': solves, 'truncated': truncated, 'per_point_stop_after_admitted': PER_POINT_HITS,
+            'collision_certified': False}
+
+
+def surface_pinch(session, base_origin, publisher, refresh, channel, args):
+    from ora.environment.backends.robodojo.ik import solve_ik
+    arm = args['arm']; press = float(args.get('press_m', .006)); lift = float(args.get('lift_m', .06))
+    top = np.asarray(args['surface_point_m'], float); tip = top - [0, 0, press]
+    base = base_origin(arm) or [0., 0., 0.]
+    if 'orientation_xyzw' in args:
+        q = list(np.asarray(args['orientation_xyzw'], float) / np.linalg.norm(args['orientation_xyzw'])); chosen = 'supplied'
+    else:
+        q = chosen = None
+        for label, cand in families(base[:2], tip[:2]):
+            low = ee_for_tip(tip, cand)
+            if all(solve_ik(session, arm, [*p, *cand])['ik_status'] == 'Success' for p in (low, low + [0, 0, .05], low + [0, 0, lift])):
+                q, chosen = cand, label; break
+        if q is None:
+            return {'executed': False, 'reason': 'no orientation family IK-admitted at approach, contact and lift poses',
+                    'physics_advanced': False}
+    low = ee_for_tip(tip, q); stages = []
+
+    def act(kind, arguments):
+        publisher.publish(); refresh(); raw, source = publisher.raw
+        cmd = {'schema': 'ora-motion-action.v3', 'action_id': 'act-' + uuid.uuid4().hex, 'action': kind, 'arguments': arguments,
+               'observation_id': raw['observation_id'], 'bound_observation_sha256': sha(source/'observation.json')}
+        result = channel.execute(cmd); publisher.publish(result); refresh()
+        return result
+
+    def move(p, interaction):
+        return act('move_pose', {'targets': {arm: {'position_m': [float(v) for v in p], 'orientation_xyzw': q}},
+                                 'interactions': {arm: interaction}})
+
+    # contact_approach admits only short local moves (one IK solve within the
+    # local joint-jump bound), so the final approach is split into short steps.
+    plan = [('open', lambda: act('set_gripper', {'targets': {arm: 'open'}})),
+            ('above', lambda: move(low + [0, 0, .05], 'precision')),
+            ('near', lambda: move(low + [0, 0, .015], 'precision'))]
+    for k, dz in enumerate((.008, .0)):
+        plan.append((f'press_{k}', lambda dz=dz: move(low + [0, 0, dz], 'contact_approach')))
+    plan += [('close', lambda: act('set_gripper', {'targets': {arm: 'close'}})),
+             ('lift', lambda: move(low + [0, 0, lift], 'free_space'))]
+    for name, step in plan:
+        result = step(); inner = result.get('result', result) if isinstance(result, dict) else {}
+        status = inner.get('execution_status')
+        after = (inner.get('after') or {}).get(arm, {})
+        stages.append({'stage': name, 'action_id': result.get('action_id'), 'execution_status': status,
+                       'failure_code': inner.get('failure_code'),
+                       'measured_pose_xyz_xyzw': after.get('pose_xyz_xyzw'),
+                       'finger_qpos_m': after.get('gripper_finger_qpos'),
+                       'gripper_opening_normalized': after.get('gripper')})
+        if status not in ('reached', 'completed') and not name.startswith('press_'): break
+        if status not in ('reached', 'completed'):
+            # A short contact step that stops early (support contact) still allows
+            # closing from where the fingers actually are; it is reported as-is.
+            if name == 'press_0': continue
+    return {'executed': True, 'orientation_family': chosen, 'orientation_xyzw': q,
+            'commanded_fingertip_m': tip.tolist(), 'commanded_gripper_end_m': low.tolist(), 'stages': stages,
+            'completed_all_stages': len(stages) == len(plan) and stages[-1]['execution_status'] in ('reached', 'completed'),
+            'observation_id': publisher.current['observation_id'],
+            'note': 'Measured feedback only. Verify lift-off and following from fresh RGB-D; closure is not a grasp.'}

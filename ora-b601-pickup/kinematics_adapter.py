@@ -1,0 +1,39 @@
+"""B601 robot-only planning checks. Never imports task geometry or past runs."""
+from pathlib import Path
+import xml.etree.ElementTree as ET
+import numpy as np
+from self_collision_guard import B601SelfCollisionModel
+
+def bind_collision_screens(session):
+    """Use exactly the same locked finger pose as the CuRobo IK model.
+
+    Upstream NumPy path screening otherwise assumes every unlisted joint is
+    zero, whereas CuRobo locks B601 fingers at 50mm. This binds the same robot
+    geometry to both screens. Fingers remain a frozen-open planning envelope,
+    not a live tactile/contact or swept-finger collision certificate.
+    """
+    models={}
+    for arm,robot in session.robots.items():
+        planner=session.environment.robot_manager.ik_solver[robot.robot_name]
+        k=planner.robot_cfg['robot_cfg']['kinematics']
+        tree=ET.fromstring(Path(k['urdf_path']).read_text())
+        for name,value in k.get('lock_joints',{}).items():
+            j=tree.find(f"joint[@name='{name}']")
+            if j is None or j.get('type')!='prismatic':
+                raise ValueError('B601 locked-joint binding requires a source prismatic joint')
+            # Joint translation is along the joint frame axis, rotated by its
+            # existing origin rpy before adding to the parent-frame origin.
+            from scipy.spatial.transform import Rotation
+            o=j.find('origin');xyz=np.fromstring(o.get('xyz','0 0 0'),sep=' ')
+            rpy=np.fromstring(o.get('rpy','0 0 0'),sep=' ')
+            axis=np.fromstring(j.find('axis').get('xyz'),sep=' ')
+            xyz+=Rotation.from_euler('xyz',rpy).apply(axis*float(value))
+            o.set('xyz',' '.join(map(str,xyz)));j.set('type','fixed')
+        text=ET.tostring(tree,encoding='unicode')
+        models[arm]=B601SelfCollisionModel.from_solver_kinematics(k,urdf_text=text,active_joint_names=robot.arm_joints_name).configure_source_mesh_guard(text)
+    session._self_collision_models=models
+    session._inter_arm_screen=None
+    return {'finger_geometry':'CuRobo frozen-open lock_joints matched by path screen',
+            'locked_joints':dict(k.get('lock_joints',{})),
+            'additional_self_screen':'link3/link5 source collision convex-hull face-axis guard, 0.5mm margin',
+            'claim_boundary':'robot spheres plus conservative source mesh guard; not a scene or contact certificate'}

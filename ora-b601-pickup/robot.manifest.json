@@ -1,0 +1,34 @@
+{
+ "note": "B601 robot bundle lives in the Test data container (symlink work/ora-b601-pickup/robot); hashes recorded for version pinning",
+ "resolved": ".isaac-test-data/work/ora-b601-pickup/robot",
+ "files": {
+  "_MIGRATION.json": {
+   "sha256": "3c7b3b801f5799d74197139b49c256556a9e8ce6990f1b28b722c9f497d70a84",
+   "bytes": 403
+  },
+  "b601-flat-v1.json": {
+   "sha256": "0ffc0e43ea43098c248255ea4dbd23e7d0f7f1fbf4d7f9cbbf4fcddaf198fabb",
+   "bytes": 4248
+  },
+  "b601-flat-v1.usdc": {
+   "sha256": "a8f845c3abc2b1b4704371bed3b4a7d3286156bb9728d45ca5cee94d494a3e45",
+   "bytes": 19881516
+  },
+  "curobo.yml": {
+   "sha256": "9400ddfa0f8f3851c96b5b78665e74c7e9f7efce0def86b3a28ddb44a3386911",
+   "bytes": 92852
+  },
+  "geometry-audit.json": {
+   "sha256": "d92220bf072693f3a995cd3546a03f62bd2f32b3dec59b0f1aa3bc828df170e8",
+   "bytes": 3337
+  },
+  "public-geometry-provenance.json": {
+   "sha256": "a4caa374f9cf1c2d13aa59a8f5a67bb286f2d93023abda14f718bb3bbf836fbf",
+   "bytes": 1146
+  },
+  "robot.urdf": {
+   "sha256": "c30c735417a37d8fdf0f5190bbe7a68741730b7ebb90ca0ec2c1e95fcd2d48be",
+   "bytes": 17149
+  }
+ }
+}

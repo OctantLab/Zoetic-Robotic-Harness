@@ -1,0 +1,142 @@
+diff --git a/ora/contracts/gripper_feedback.py b/ora/contracts/gripper_feedback.py
+index ecccd8d..1c14478 100644
+--- a/ora/contracts/gripper_feedback.py
++++ b/ora/contracts/gripper_feedback.py
+@@ -103,6 +103,40 @@ def validate_gripper_feedback(value: Any) -> dict[str, Any]:
+ 
+ def validate_controller_feedback(value: Any) -> dict[str, Any]:
+     """Allowlist a source-bound controller description without new defaults."""
++    if isinstance(value, Mapping) and value.get('schema')=='ora.b601-controller-feedback.v1':
++        base_keys={'schema','position_tolerance_m','orientation_tolerance_rad','gripper_tolerance_normalized',
++                   'arrival_comparison','native_actions_per_command','gripper_drive_limit'}
++        extra={'embodiment_id','profile','gravity_enabled','arm_effort_limits_Nm','physics_dt_s',
++               'control_period_s','full_scene_collision_check','physical_grasp_calibration_verified'}
++        adaptive=value.get('profile')=='adaptive'
++        expected=base_keys|extra|({'arm_motion_window','stall_rule'} if adaptive else set())
++        if set(value)!=expected or value.get('profile') not in ('original','adaptive'):
++            raise ValueError('B601 controller feedback fields differ')
++        base={k:value[k] for k in base_keys}
++        base.update(schema='ora.controller-feedback.v1',native_actions_per_command=20)
++        validate_controller_feedback(base)
++        if (value['embodiment_id']!='b601_rs' or value['gravity_enabled'] is not True
++                or value['physics_dt_s']!=.004 or value['control_period_s']!=.04
++                or value['full_scene_collision_check'] is not False
++                or value['physical_grasp_calibration_verified'] is not False
++                or value['arm_effort_limits_Nm']!={f'joint{i}':36. if i<=3 else 14. for i in range(1,7)}):
++            raise ValueError('B601 controller binding differs')
++        if adaptive:
++            window=value['arm_motion_window'];stall=value['stall_rule']
++            if (value['native_actions_per_command'] is not None
++                or not isinstance(window,Mapping) or set(window)!={'native_tick_range','simulation_seconds_range','formula','scope','nominal_timing_not_calibrated'}
++                or window['native_tick_range']!=[20,75] or window['simulation_seconds_range']!=[.8,3.]
++                or window['nominal_timing_not_calibrated'] is not True
++                or not isinstance(window['formula'],str) or not isinstance(window['scope'],str)
++                or not isinstance(stall,Mapping) or set(stall)!={'candidate','additional_check_window_s','continue_if_any_error_reduction_at_least','otherwise','not_a_collision_classifier'}
++                or stall['additional_check_window_s']!=.12 or stall['not_a_collision_classifier'] is not True
++                or not isinstance(stall['candidate'],str) or not isinstance(stall['otherwise'],str)
++                or stall['continue_if_any_error_reduction_at_least']!={'joint_L2_rad':.001,'tcp_distance_m':.0003,'orientation_rad':.003}):
++                raise ValueError('B601 adaptive rule differs')
++        elif value['native_actions_per_command']!=20:
++            raise ValueError('B601 original window differs')
++        from copy import deepcopy
++        return deepcopy(dict(value))
+     keys = {"schema", "position_tolerance_m", "orientation_tolerance_rad",
+             "gripper_tolerance_normalized", "arrival_comparison",
+             "native_actions_per_command", "gripper_drive_limit"}
+diff --git a/ora/environment/backends/robodojo/camera_capture.py b/ora/environment/backends/robodojo/camera_capture.py
+index c34c9b2..0e18dc0 100644
+--- a/ora/environment/backends/robodojo/camera_capture.py
++++ b/ora/environment/backends/robodojo/camera_capture.py
+@@ -76,6 +76,10 @@ def synchronize_render_products(*, manager: Any, render: Any, physics_clock: Any
+     record = {"schema": "ora.robodojo-render-synchronization.v1",
+               "physics_step": initial_step, "simulation_time_s": expected_time,
+               "matched": False, "samples": []}
++    geometry_gate = getattr(manager, "_robot_geometry_gate", None)
++    if geometry_gate is not None:
++        max_renders = int(getattr(manager, "_robot_geometry_max_renders", max_renders))
++    consecutive = 0
+     if simulation_time_offset_s is not None:
+         record["simulation_time_offset_s"] = offset
+     try:
+@@ -99,10 +103,15 @@ def synchronize_render_products(*, manager: Any, render: Any, physics_clock: Any
+                           and abs(row["simulation_time_s"] - offset - expected_time) <= 1e-6 for row in cameras)
+             same_frame = len({tuple(row["reference_time"]) for row in cameras}) == 1
+             aligned = all(row["optical_pose_max_abs_error"] <= 1e-4 for row in cameras)
++            geometry = geometry_gate() if geometry_gate is not None else None
++            if geometry is not None:
++                record["samples"][-1]["robot_geometry"] = geometry
++            passes = current and same_frame and aligned and (geometry is None or geometry["passed"])
++            consecutive = consecutive + 1 if passes else 0
+             # The pinned headless SDK can stamp the current time while its
+             # scene transforms still belong to the previous render. Flush that
+             # first frame even when all camera mounts happened to stay still.
+-            if index >= 1 and current and same_frame and aligned:
++            if index >= 1 and passes and (geometry is None or consecutive >= 2):
+                 record["matched"] = True
+                 return record
+         raise TimeoutError("camera render products did not reach the current physics frame")
+diff --git a/ora/environment/backends/robodojo/motion_stall.py b/ora/environment/backends/robodojo/motion_stall.py
+index 83cf9dd..054c6d5 100644
+--- a/ora/environment/backends/robodojo/motion_stall.py
++++ b/ora/environment/backends/robodojo/motion_stall.py
+@@ -160,8 +160,13 @@ def drive_until_settled(
+     """Drive one synchronized joint segment until every arm arrived or stalled, or the budget ends."""
+     session = execution.session
+     start = session._proprioception()["end_effectors"]
+-    stall = NativeActionStallMonitor({arm: start[arm]["arm_joint_qpos"] for arm in joint_targets},
+-                                     joint_targets, budget=budget)
++    # Optional robot-specific integration. The original ARX binding is unchanged.
++    adjust = getattr(session, "adjust_motion_segment_budget", None)
++    if adjust is not None:
++        budget = adjust(execution, segment, joint_targets, budget)
++    factory = getattr(session, "motion_monitor_factory", NativeActionStallMonitor)
++    stall = factory({arm: start[arm]["arm_joint_qpos"] for arm in joint_targets},
++                    joint_targets, budget=budget)
+     # The native loop re-sends this one command every native action; a stalled
+     # arm's entry is replaced so it holds where it stopped while others move on.
+     control = {execution.arm_key(arm): {"position": [float(value) for value in joints]}
+@@ -170,6 +175,9 @@ def drive_until_settled(
+     def settled(current: Mapping[str, Any]) -> bool:
+         # Called exactly once after every native action.
+         stall.sample({arm: current[arm]["arm_joint_qpos"] for arm in joint_targets})
++        observe_pose = getattr(stall, "observe_pose_progress", None)
++        if observe_pose is not None:
++            observe_pose(current)
+         for arm in joint_targets:
+             if arm not in stall.latched and not arrived[arm](current[arm]) and stall.frozen(arm):
+                 control[execution.arm_key(arm)] = {"position": stall.latch(arm, current[arm])}
+diff --git a/ora/environment/backends/robodojo/observation.py b/ora/environment/backends/robodojo/observation.py
+index e3a5393..b07f4e0 100644
+--- a/ora/environment/backends/robodojo/observation.py
++++ b/ora/environment/backends/robodojo/observation.py
+@@ -66,7 +66,7 @@ class RobodojoObservationMixin:
+ 
+         self._require_started()
+         before = self._clock()
+-        raw = self.environment.get_obs()
++        raw = getattr(self, "_read_observation_sensors", self.environment.get_obs)()
+         after = self._clock()
+         clock_record = {"observation_sequence": self.observation_sequence, "before_physics_steps": before,
+                         "after_physics_steps": after, "read_only": before == after}
+@@ -126,7 +126,7 @@ class RobodojoObservationMixin:
+             "task": self.task, "sequence": self.observation_sequence, "round_index": self.round_index,
+             "encoding": "metric_rgbd_v1", "captured_unix_s": time.time(), "main_camera": "head",
+             "cameras": cameras, "proprioception": proprioception,
+-            "controller_feedback": public_feedback_contract(),
++            "controller_feedback": getattr(self, "public_feedback_contract", public_feedback_contract)(),
+             "previous_execution_receipt": self.last_receipt, "forbidden_modalities_absent": FORBIDDEN_ABSENT,
+         }
+         if getattr(self, "robot_geometry_verification", None) is not None:
+diff --git a/ora/environment/backends/robodojo/session.py b/ora/environment/backends/robodojo/session.py
+index 6a8cda6..1974871 100644
+--- a/ora/environment/backends/robodojo/session.py
++++ b/ora/environment/backends/robodojo/session.py
+@@ -472,6 +472,8 @@ class RobodojoSession(RobodojoRoundMixin, RobodojoObservationMixin, RobodojoExec
+ 
+     def _persist_receipt(self, receipt: dict[str, Any], *, tracking: list[dict[str, Any]], journal: Path) -> dict[str, Any]:
+         add_receipt_feedback(receipt)
++        if hasattr(self, "public_feedback_contract"):
++            receipt["controller_feedback"] = self.public_feedback_contract()
+         private = self.output_root / "controller" / f"action-{self.action_sequence:04d}.json"
+         write_json(private, {"schema": CONTROL_TRACE_SCHEMA, "action_id": receipt["action_id"],
+                              "samples": tracking, "physics_journal": {"path": journal.relative_to(self.output_root).as_posix(), "sha256": file_hash(journal)}})

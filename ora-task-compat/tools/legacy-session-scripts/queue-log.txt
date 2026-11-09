@@ -1,0 +1,46 @@
+2026-11-03T09:11:19 START play_tic_tac_toe 23
+2026-11-03T10:11:51 START press_by_number 63
+2026-11-03T10:13:21 DONE play_tic_tac_toe 23 rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/play_tic_tac_toe/formal-24b3171b
+2026-11-03T10:13:21 DONE press_by_number 63 rc=1 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/press_by_number/formal-f07e3f48
+2026-11-03T10:13:21 START arrange_largest_number 29 --reach-map
+2026-11-03T10:14:51 START press_by_number 63
+2026-11-03T10:50:22 DONE press_by_number 63 rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/press_by_number/formal-af86be44
+2026-11-03T10:50:22 START deposit_coin 22
+2026-11-03T11:03:13 DONE arrange_largest_number 29 --reach-map rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/arrange_largest_number/formal-0cd81fe8
+2026-11-03T11:03:13 START plug_in_charger 38
+2026-11-03T11:51:44 DONE deposit_coin 22 rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/deposit_coin/formal-4d75df61
+2026-11-03T11:51:45 START deposit_coin 33 --reach-map
+2026-11-03T11:59:55 DONE plug_in_charger 38 rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/plug_in_charger/formal-ca46099a
+2026-11-03T11:59:55 START insert_tubes 47
+2026-11-03T12:54:27 DONE deposit_coin 33 --reach-map rc=0 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/deposit_coin/formal-7feaa9be
+2026-11-03T12:54:27 START push_T 36
+2026-11-03T13:01:17 DONE insert_tubes 47 rc=0 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/insert_tubes/formal-56f2c0d1
+2026-11-03T13:01:17 START play_Xylophone 10
+2026-11-03T13:39:29 DONE push_T 36 rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/push_T/formal-69cea0d8
+2026-11-03T13:39:29 START sweep_blocks 27
+2026-11-03T13:52:05 RUNNER (re)start max=3 started=11
+2026-11-03T13:52:05 START store_laptop_and_headphones 36
+2026-11-03T14:17:56 START make_toast 15
+2026-11-03T14:19:26 START organize_table 45
+2026-11-03T14:28:17 DONE store_laptop_and_headphones 36 rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/store_laptop_and_headphones/formal-3e76a135
+2026-11-03T14:28:17 START play_tic_tac_toe 72 --reach-map
+2026-11-03T14:50:27 DONE make_toast 15 rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/make_toast/formal-1372d0b6
+2026-11-03T14:50:27 START plug_in_charger 41 --reach-map
+2026-11-03T15:21:59 DONE plug_in_charger 41 --reach-map rc=247 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/plug_in_charger/formal-5700e14f
+2026-11-03T15:23:19 DONE organize_table 45 rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/organize_table/formal-4ce213ee
+2026-11-03T15:23:19 START plug_in_charger 41 --reach-map
+2026-11-03T15:29:49 DONE play_tic_tac_toe 72 --reach-map rc=0 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/play_tic_tac_toe/formal-3e049073
+2026-11-03T15:29:49 START insert_tubes 40 --reach-map
+2026-11-03T16:26:21 DONE plug_in_charger 41 --reach-map rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/plug_in_charger/formal-41ce7a9a
+2026-11-03T16:26:21 START push_T 9 --reach-map
+2026-11-03T16:32:51 DONE insert_tubes 40 --reach-map rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/insert_tubes/formal-39a17b07
+2026-11-03T16:32:51 START play_Xylophone 11 --reach-map
+2026-11-03T17:09:02 DONE push_T 9 --reach-map rc=2 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/push_T/formal-cce1c559
+2026-11-03T17:09:03 START sweep_blocks 40 --reach-map
+2026-11-03T17:16:33 DONE play_Xylophone 11 --reach-map rc=0 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/play_Xylophone/formal-215c13e6
+2026-11-03T17:16:33 START store_laptop_and_headphones 2 --reach-map
+2026-11-03T18:01:05 DONE store_laptop_and_headphones 2 --reach-map rc=0 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/store_laptop_and_headphones/formal-27edfdc7
+2026-11-03T18:01:05 START organize_table 15 --reach-map
+2026-11-03T18:16:55 DONE sweep_blocks 40 --reach-map rc=0 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/sweep_blocks/formal-0a1aaf2c
+2026-11-03T18:47:55 DONE organize_table 15 --reach-map rc=0 run=/srv/zrh/.isaac-test-data/work/ora-task-compat/generic/organize_table/formal-abc96476
+2026-11-03T18:49:15 STOPPED

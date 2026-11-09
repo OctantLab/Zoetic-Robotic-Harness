@@ -1,0 +1,136 @@
+"""Fresh Test-backed task runs; one seed and an exclusive GPU lifetime."""
+from pathlib import Path
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+from formal_io import ROOT,HERE,save
+sys.path[:0]=[str(ROOT/'work'),str(ROOT/'work/ora-b601-pickup')]
+from isaac_storage import STORAGE_UUID, ensure_storage,new_run,mount_info,ipc_directory
+from runtime_dependencies import worker_environment,verify_libraries
+
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--mode',choices=('qualification','models','mechanism','smoke','formal','cloth_bench','v2check'),required=True)
+    p.add_argument('--task',required=True)
+    p.add_argument('--parallel',action='store_true',help='own per-run GPU lease; model loads still serialized across runs')
+    p.add_argument('--waive-admission',action='store_true',help='user-authorized start without current proofs; recorded in the run')
+    p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol'),default='gpt-6-astra',help='policy CLI model (effort stays high)')
+    p.add_argument('--harness',choices=('v1','v2'),default='v1',help='v2: composite grasp/place/end_turn tools, idempotent gripper, reach_map cache, IK auto-degrade, tick-based action deadline')
+    p.add_argument('--protocol-notes',action='store_true',help='give the original tasks\' procedural conventions (return home, turn/press protocol); on by default with --harness v2')
+    p.add_argument('--robot',choices=('b601','arx_x5'),default='b601',help='b601 (swapped, default) or RoboDojo native ARX X5')
+    p.add_argument('--speed',choices=('standard','fast'),default='standard',help='policy CLI service tier (fast = Codex Fast / provider priority)')
+    p.add_argument('--gripper-effort',type=float,default=30.,help='cloth_bench only: per-finger force limit N (asset 30, ARX X5 100)')
+    p.add_argument('--bench-trials',type=str,help='cloth_bench only: JSON list of [arm,keypoint,depth_m,opening]')
+    p.add_argument('--coarse-finger-spheres',action='store_true',help='use the original 30 mm AABB finger spheres instead of the refined mesh fit')
+    p.add_argument('--privileged-scene-info',action='store_true',help='ORACLE: expose live simulator ground truth via scene_truth (user-requested exception to isolation rules)')
+    p.add_argument('--grasp-journal',action='store_true',help='require the policy to keep /memory/grasp-journal.md')
+    p.add_argument('--reach-map',action='store_true',help='add only the generic robot-kinematics reach_map tool')
+    p.add_argument('--thin-object-tools',action='store_true',help='add generic reach_map and surface_pinch tools')
+    p.add_argument('--model-backends',choices=('disabled','isolated'),default='isolated')
+    p.add_argument('--layout-id',type=int,default=21)
+    p.add_argument('--seed-selection',type=Path)
+    p.add_argument('--qualification',type=Path)
+    p.add_argument('--mechanism',type=Path)
+    p.add_argument('--models-proof',type=Path)
+    args=p.parse_args()
+    ensure_storage(min_free_gib=8)
+    selection=None
+    if args.seed_selection:
+        selection=json.loads(args.seed_selection.read_text())
+        if selection.get('task')!=args.task:raise ValueError('seed selection belongs to another task')
+        args.layout_id=int(selection['native_environment_seed'])
+    waived=args.waive_admission and args.mode in ('smoke','formal')
+    if args.mode in ('smoke','formal') and not waived:
+        from formal_cli import fingerprint
+        if not args.qualification:raise ValueError('current native qualification required')
+        q=json.loads(args.qualification.read_text())
+        if q.get('passed') is not True or q['fingerprint']!=fingerprint():raise ValueError('qualification missing/invalidated by source or binary changes')
+    if args.mode=='formal' and not waived:
+        if not args.mechanism:raise ValueError('current mechanism acceptance required')
+        q=json.loads(args.mechanism.read_text())
+        if q.get('passed') is not True or q['fingerprint']!=fingerprint():raise ValueError('mechanism acceptance missing/stale')
+    if args.model_backends=='isolated' and args.mode in ('smoke','formal') and not waived:
+        if not args.models_proof:raise ValueError('current model/boundary proof required')
+        q=json.loads(args.models_proof.read_text())
+        if q.get('passed') is not True or q['fingerprint']!=fingerprint():raise ValueError('model proof missing/stale')
+    layout=ROOT/f'ora-runtime/robodojo-runtime/assets/Assets/Eval_Layout/RoboDojo/arx_x5/0/{args.task}_{args.layout_id}.json'
+    if args.mode not in ('qualification','models') and not layout.is_file():raise ValueError('layout unavailable')
+    run=new_run(f'ora-task-compat/generic/{args.task}',args.mode)
+    runtime=run/'runtime';runtime.mkdir(exist_ok=True)
+    (runtime/'graphics-compat').symlink_to(ROOT/'ora-runtime/robodojo-runtime/graphics-compat',target_is_directory=True)
+    config=dict(task=args.task,action_codec='motion_action_v3',layout_id=args.layout_id,model_backends=args.model_backends,
+        correct_table_proxy=True,support_base_contact=True,runtime_directory=str(runtime),output_root=str(run),
+        robodojo_root=str(ROOT/'ora-runtime/robodojo-runtime/source/RoboDojo'),asset_root=str(ROOT/'ora-runtime/robodojo-runtime/assets/Assets'),
+        physics_device='cuda:0',renderer_gpu=0,accept_eula=True,headless=True,
+        required_revision='ee67a1468510da7624a089164402359f2afc72c8',required_asset_revision='a14409d7fae673c00499e01fd88b4457df6351b1',
+        required_isaaclab_revision='afca7b09d60d8beb9c1cb28b43066499940b969b',required_curobo_revision='d17b54ce32cba095c0b000c4c58777075d11de0e',
+        required_xpolicylab_revision='432f82b1758c5b1202e42a3dfe014546dbc50871',
+        workspace_bounds_m={'x':[-1.5,1.5],'y':[-1.5,1.5],'z':[-.5,1.5]},
+        contact_approach_route='global_precontact_then_local',b601_motion_profile='adaptive',execution_capture={'enabled':False})
+    config['robot']=args.robot
+    config['harness_version']=args.harness
+    config['protocol_notes']=bool(args.protocol_notes or args.harness=='v2')
+    if args.robot=='arx_x5':config.pop('b601_motion_profile')
+    config['thin_object_tools']=bool(args.thin_object_tools)
+    config['reach_map_tool']=bool(args.reach_map)
+    config['grasp_journal']=bool(args.grasp_journal)
+    config['privileged_scene_info']=bool(args.privileged_scene_info)
+    config['refined_finger_spheres']=not args.coarse_finger_spheres
+    # Isaac Sim 5.1 SingleArticulation.dof_properties converts CUDA tensors with
+    # numpy and fails under GPU physics; articulated layouts use CPU physics.
+    if layout.is_file():
+        sections=json.loads(layout.read_text())
+        if sections.get('Articulation') and not sections.get('Garment') and not sections.get('Fluid'):
+            config['physics_device']='cpu';config['physics_device_reason']='layout has articulations (GPU dof_properties numpy conversion fails)'
+    if args.mode=='cloth_bench':
+        config['bench_gripper_effort_N']=args.gripper_effort
+        if args.bench_trials:config['bench_trials']=json.loads(args.bench_trials)
+    save(run/'config.json',config)
+    save(run/'request.json',{'mode':args.mode,'seed_mapping':{'eval_seed':0,'native_environment_seed':args.layout_id},
+        'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'harness':args.harness,'protocol_notes':bool(args.protocol_notes or args.harness=='v2'),'max_model_calls':40,'max_new_call_wall_seconds':3600,
+        'model_call_timeout':None,'fresh_run':True,'formal_benchmark':False})
+    save(run/'storage-binding.json',{'mount':mount_info(run),'storage_uuid':STORAGE_UUID,'fallback':False})
+    if args.qualification:save(run/'qualification-binding.json',json.loads(args.qualification.read_text()))
+    if args.models_proof:save(run/'models-binding.json',json.loads(args.models_proof.read_text()))
+    if selection:save(run/'seed-selection.json',selection)
+    print('RUN',run,flush=True)
+    raw=subprocess.check_output(['bash','-c','source "$1" && env -0', 'zrh-env', str(ROOT / 'claude-work/runtime/no-wrapper-environment.sh')])
+    env=worker_environment(dict(item.decode().split('=',1) for item in raw.split(b'\0') if item))
+    env.update(PYTHONDONTWRITEBYTECODE='1',OPENBLAS_NUM_THREADS='1',CUDA_VISIBLE_DEVICES='0',
+        PYTHONPATH=os.pathsep.join([str(HERE),str(ROOT/'work/ora-b601-pickup'),str(ROOT/'ORA'),str(ROOT/'work')]),
+        ISAAC_EXPERIMENT_RUN_ROOT=str(run),TORCH_EXTENSIONS_DIR=str(runtime/'cache/torch-extensions'),
+        TMPDIR=str(runtime/'tmp'))
+    (runtime/'tmp').mkdir(exist_ok=True)
+    python=ROOT/'ora-runtime/robodojo-runtime/env/bin/python'
+    save(run/'native-library-preflight.json',verify_libraries(python,env))
+    from gpu_lease import LOCK_PATH
+    lockpath=Path(f'/run/user/{os.getuid()}/ora-b601-generic-{run.name}.lock') if args.parallel else LOCK_PATH
+    env['B601_GPU_LOCK_PATH']=str(lockpath)
+    if waived:save(run/'admission-waiver.json',{'waived_by_user':True,'instruction':'user 2026-11-03: skip admission and start immediately; run seeds in parallel','proofs_supplied':{k:str(v) if v else None for k,v in (('qualification',args.qualification),('models',args.models_proof),('mechanism',args.mechanism))}})
+    save(run/'gpu-lease-mode.json',{'parallel':bool(args.parallel),'lock':str(lockpath),'model_load_lock':f'/run/user/{os.getuid()}/ora-b601-generic-model-load.lock'})
+    ipc_directory(run.name)
+    with lockpath.open('a+') as lock:
+        if args.mode!='qualification':
+            queued=time.time()
+            print('WAIT_GPU_LOCK',flush=True);fcntl.flock(lock,fcntl.LOCK_EX)
+            ensure_storage(min_free_gib=8)
+            env.update(B601_TASK_GPU_LOCK_OWNER=run.name,B601_TASK_GPU_LOCK_FD=str(lock.fileno()))
+            from gpu_lease import memory
+            save(run/'gpu-admission.json',memory())
+            save(run/'gpu-lease.json',{'lock':str(lockpath),'queued_at':queued,'acquired_at':time.time(),
+                'worker_inherits_lock':True,'model_processes_share_worker_lifetime_lease':True})
+        save(run/'launch-status.json',{'state':'running','mode':args.mode,'pid':os.getpid(),'started':time.time()})
+        script={'qualification':'qualify_formal.py','models':'qualify_models.py'}.get(args.mode,'formal_worker.py')
+        with (run/'worker.log').open('w') as log:
+            code=subprocess.call([str(python),'-B',str(HERE/script),'--run',str(run),'--mode',args.mode],env=env,stdout=log,stderr=subprocess.STDOUT,pass_fds=(lock.fileno(),) if args.mode!='qualification' else ())
+        save(run/'launch-status.json',{'state':'exited','returncode':code,'finished':time.time()})
+    print('EXIT',code,run,flush=True)
+    return code
+
+
+if __name__=='__main__':raise SystemExit(main())

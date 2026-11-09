@@ -1,0 +1,44 @@
+arrange_largest_number 1 --reach-map --model gpt-6.1-terra
+arrange_largest_number 29 --reach-map --model gpt-6.1-terra
+play_tic_tac_toe 23 --reach-map --model gpt-6.1-terra
+play_tic_tac_toe 72 --reach-map --model gpt-6.1-terra
+press_by_number 63 --reach-map --model gpt-6.1-terra
+deposit_coin 22 --reach-map --model gpt-6.1-terra
+deposit_coin 33 --reach-map --model gpt-6.1-terra
+plug_in_charger 38 --reach-map --model gpt-6.1-terra
+plug_in_charger 41 --reach-map --model gpt-6.1-terra
+insert_tubes 47 --reach-map --model gpt-6.1-terra
+insert_tubes 40 --reach-map --model gpt-6.1-terra
+push_T 36 --reach-map --model gpt-6.1-terra
+push_T 9 --reach-map --model gpt-6.1-terra
+play_Xylophone 10 --reach-map --model gpt-6.1-terra
+play_Xylophone 11 --reach-map --model gpt-6.1-terra
+sweep_blocks 27 --reach-map --model gpt-6.1-terra
+sweep_blocks 40 --reach-map --model gpt-6.1-terra
+store_laptop_and_headphones 36 --reach-map --model gpt-6.1-terra
+store_laptop_and_headphones 2 --reach-map --model gpt-6.1-terra
+make_toast 15 --reach-map --model gpt-6.1-terra
+organize_table 45 --reach-map --model gpt-6.1-terra
+organize_table 15 --reach-map --model gpt-6.1-terra
+arrange_largest_number 1 --reach-map
+arrange_largest_number 29 --reach-map
+play_tic_tac_toe 23 --reach-map
+play_tic_tac_toe 72 --reach-map
+press_by_number 63 --reach-map
+deposit_coin 22 --reach-map
+deposit_coin 33 --reach-map
+deposit_coin 22 --reach-map
+deposit_coin 33 --reach-map
+plug_in_charger 38 --reach-map
+plug_in_charger 41 --reach-map
+insert_tubes 47 --reach-map
+insert_tubes 40 --reach-map
+push_T 36 --reach-map
+push_T 9 --reach-map
+play_Xylophone 10 --reach-map
+sweep_blocks 27 --reach-map
+store_laptop_and_headphones 36 --reach-map
+make_toast 15 --reach-map
+organize_table 45 --reach-map
+play_tic_tac_toe 23 --reach-map
+play_tic_tac_toe 23 --reach-map
