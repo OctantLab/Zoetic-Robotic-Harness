@@ -39,6 +39,16 @@ reproduces the v0.2 policy-facing behaviour (manuals and tool list are byte-iden
 - **B601 adaptation checklist** rewritten from the code (`ora-b601-pickup/ADAPTATION_CHECKLIST.md`).
 - Acceptance (no LLM): `--mode acceptance`; CPU unit tests `test_composite.py` (13).
 
+### Acceptance evidence (no LLM, 2026-11-09)
+- CPU unit tests: `test_composite.py` 14/14.
+- ARX X5 `arrange_largest_number` s29 with SAM3 + Contact-GraspNet isolated: all checks pass; both arms get grasp candidates
+  from the X5 fused backend; pick-and-place 8.8 mm (`generic/arrange_largest_number/acceptance-55a59c64`).
+- ARX X5 `play_tic_tac_toe` s23: ring placed 0.2 mm from the cell centre with the gentle carry; end_turn makes the opponent move
+  (285 mm) (`generic/play_tic_tac_toe/acceptance-5d9f03d2`). The same script with one long move_to dropped the ring in transit.
+- B601 `plug_in_charger` s41: all checks pass with a 20° tilted reach-map orientation; empty-close reads 1.2 mm
+  (`generic/plug_in_charger/acceptance-915aeedd`).
+- Not yet exercised with an LLM policy: every v0.3 change. First formal batch should start with a 2–3 run pilot.
+
 ## v0.2.0 — 2026-11-09 (baseline snapshot)
 First commit. Snapshot of the harness as it stood after the seven comparison batches
 (①–⑦, 2026-11-03 … 11-07) plus the unreleased "harness v2" tool surface written on 11-08.

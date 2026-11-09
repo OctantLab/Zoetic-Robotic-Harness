@@ -72,18 +72,24 @@ TOOL_ZH = {
     "move_pose": "移动到指定位姿", "move_to": "移动到指定位置", "set_gripper": "夹爪开合", "rotate_wrist": "转动手腕",
     "wait_ticks": "原地等待", "wait": "原地等待", "scene_truth": "读取场景真值", "reach_map": "查询能否够到",
     "geometry_query": "从图像量位置", "action_query": "查询动作结果", "observe": "重新拍照观察",
-    "finish_episode": "宣告结束", "report_issue": "报告问题", "segment": "图像分割", "grasp_candidates": "抓取候选",
+    "finish_episode": "宣告结束", "report_issue": "报告问题", "vision_ground": "按文字找物体（SAM3）",
+    "vision_segment": "按点分割物体（SAM3）", "grasp_plan": "生成抓取方案（抓取模型）", "grasp_execute": "执行抓取方案",
+    "align_plan": "生成对准方案", "recover_pose": "手臂退回之前或初始姿态", "rotate_pitch": "俯仰转动", "mark_point": "在图像上标点",
 }
 STATUS_ZH = {
     "reached": "已到位", "completed": "已完成", "success": "成功", "succeeded": "成功", "not_reached": "未到位",
     "planner_failed": "规划失败", "plan_rejected": "规划被拒", "cancelled": "已取消", "canceled": "已取消",
-    "failed": "失败", "timeout": "超时", "refused": "被拒绝", "rejected": "被拒绝", "running": "执行中",
+    "failed": "失败", "aborted": "已中止", "timeout": "超时", "refused": "被拒绝", "rejected": "被拒绝", "running": "执行中",
     "queued": "排队中", "submitted": "已提交",
 }
 FAIL_ZH = {
     "gripper_stalled_before_target": "夹爪没到目标开度就停住了",
-    "ik_failed:move": "算不出能到达这个位姿的关节角",
-    "ik_failed:local": "局部求解失败，算不出关节角",
+    "gripper_not_reached": "夹爪没到目标开度",
+    "ik_failed": "算不出能到达这个位姿的关节角",
+    "ik_branch_jump": "这样走关节会突然大幅跳变",
+    "inter_arm_collision": "两只手臂会相撞",
+    "recovery_inter_arm_collision_path": "退回路线上两只手臂会相撞",
+    "mixed_interactions": "两只手臂的接触方式不能混用",
     "local_ik_branch_jump": "这样走关节会突然大幅跳变",
     "native_action_budget_exhausted": "给定的步数用完了还没走到",
     "controller_stalled": "手臂停住不动了（被挡住或推不动）",
@@ -98,7 +104,21 @@ TERMINATION_ZH = {
 }
 OK_STATUS = {"reached", "completed", "success", "succeeded", "done", "ok"}
 ARM_ZH = {"left": "左臂", "right": "右臂"}
-INTERACTION_ZH = {"free_space": "空中移动", "contact_approach": "贴近接触", "precision": "精细慢速"}
+INTERACTION_ZH = {"free_space": "空中移动", "contact_approach": "贴近接触", "precision": "精细操作"}
+STAGE_ZH = {"move": "移动段", "local": "贴近段", "precontact": "接触前段"}
+
+
+def fail_zh(code):
+    """Plain wording for a failure code; codes look like `ik_failed:move` (reason:stage)."""
+    if not code:
+        return ""
+    code = str(code)
+    if code in FAIL_ZH:
+        return FAIL_ZH[code]
+    base, _, stage = code.partition(":")
+    if base in FAIL_ZH:
+        return FAIL_ZH[base] + (f"（{STAGE_ZH[stage]}）" if stage in STAGE_ZH else "")
+    return ""
 REPORT_FIELDS = ("judgement", "next_action", "observation", "uncertainty", "needed_information", "verification",
                  "previous_result")
 
@@ -568,8 +588,19 @@ def args_text(name, a):
             if a.get("target_ref"):
                 s += f"（模型标注的对象：{a['target_ref']}）"
             return s
-        if name == "rotate_wrist" and isinstance(t, dict):
-            return "；".join(f"{ARM_ZH.get(arm, arm).replace('臂', '腕')} 转动量 {v}" for arm, v in t.items())
+        if name in ("rotate_wrist", "rotate_pitch") and isinstance(t, dict):
+            return "；".join(f"{ARM_ZH.get(arm, arm)}{'手腕' if name == 'rotate_wrist' else '俯仰'}转 {v}°" for arm, v in t.items())
+        if name == "recover_pose" and isinstance(t, dict):
+            word = {"home": "回初始姿态", "previous": "回上一个姿态"}
+            return "；".join(f"{ARM_ZH.get(arm, arm)} {word.get(v, v)}" for arm, v in t.items())
+        if name == "vision_ground":
+            return f"{a.get('camera', '?')} 相机里找：{clip(a.get('text'), 120)}"
+        if name in ("vision_segment", "mark_point"):
+            return f"{a.get('camera') or a.get('view') or '?'} 相机上的 {len(a.get('points_uv') or [])} 个像素点"
+        if name == "grasp_plan":
+            return f"{ARM_ZH.get(a.get('arm'), str(a.get('arm')))}，目标 …{str(a.get('target_ref', ''))[-6:]}"
+        if name == "grasp_execute":
+            return f"方案 …{str(a.get('candidate_id', ''))[-6:]}。理由：{clip(a.get('rationale'), 400)}"
         if name == "wait_ticks":
             return f"等 {a.get('ticks')} 个控制周期"
         if name == "observe":
@@ -633,6 +664,13 @@ def result_text(name, res):
             return ("已接受（不代表任务成功）" if res.get("accepted") else "未被接受"), not res.get("accepted")
         if name == "report_issue":
             return "已记录", False
+        if res.get("success") is False:
+            why = res.get("reason") or res.get("message") or res.get("status") or ""
+            return "没有成功" + (f"：{clip(why, 160)}" if why else ""), True
+        if isinstance(res.get("candidates"), list):
+            return f"给出 {len(res['candidates'])} 个候选", False
+        if isinstance(res.get("status"), str):
+            return f"状态：{res['status']}", False
     except (TypeError, AttributeError):
         pass
     return "", False
@@ -731,7 +769,7 @@ def build_rounds(run: Path, effects: dict, notes: list):
                     act = {"id": aid, "r": n, "name": name, "zh": TOOL_ZH.get(name, ""), "args": row["args"],
                            "cls": classify(ar.get("state"), inner.get("execution_status"), failure),
                            "raw": str(status) if status else "", "st": STATUS_ZH.get(status, str(status) if status else "结果未知"),
-                           "fail": failure or "", "failZh": FAIL_ZH.get(failure, "") if failure else "",
+                           "fail": str(failure) if failure else "", "failZh": fail_zh(failure),
                            "steps": inner.get("physics_steps") if num(inner.get("physics_steps")) is not None else ar.get("executed_physics_steps"),
                            "wall": round(ar["wall_seconds"], 1) if num(ar.get("wall_seconds")) is not None else None}
                     arms = inner.get("target_arms") if isinstance(inner.get("target_arms"), list) else []
@@ -1816,7 +1854,7 @@ function drawChart() {
     var v = valAt(s[S.metric], tt);
     el.textContent = v == null ? '无数据' : (Math.round(v * 10) / 10).toFixed(1) + ' 毫米';
   });
-  $('keyhint').textContent = (S.hover != null ? '鼠标所指时刻 ' : '当前时刻 ') + fmt(tt) + ' 的数值。实线是物体，虚线是夹爪控制点；点按钮可显示或隐藏。' + (D.phys.note || '');
+  $('keyhint').textContent = (CH.msg && Date.now() < CH.msgUntil ? CH.msg + ' ' : '') + (S.hover != null ? '鼠标所指时刻 ' : '当前时刻 ') + fmt(tt) + ' 的数值。实线是物体，虚线是夹爪控制点；点按钮可显示或隐藏。' + (D.phys.note || '');
 }
 function refreshChart() { if (D.phys) { buildBase(); drawChart(); } }
 safe('高度曲线', function () {
@@ -1860,7 +1898,7 @@ safe('高度曲线', function () {
         if (CH.vis[s.key]) { CH.vis[s.key] = false; if (s.kind === 'object') { free.push(CH.slots[s.key]); free.sort(); delete CH.slots[s.key]; } }
         else {
           if (s.kind === 'object') {
-            if (!free.length) { $('keyhint').textContent = '最多同时显示 6 个物体，请先取消一个再选。'; return; }
+            if (!free.length) { CH.msg = '最多同时显示 6 个物体，请先取消一个再选。'; CH.msgUntil = Date.now() + 5000; drawChart(); return; }
             CH.slots[s.key] = free.shift();
           }
           CH.vis[s.key] = true;
