@@ -1,0 +1,42 @@
+{
+ "robot": "b601",
+ "scope": "simulated B601-RS in Isaac Sim 5.1 through the harness tool channel (composite tool set, harness 0.3.0 + calibration-bench branch); not the physical robot",
+ "date": "2026-11-09",
+ "bench": "robodojo_generic/calibration_bench.py with calibration_gauges.py (dedicated gauge blocks: 10 mm base + 50 mm fin, widths 2-75 mm, 20-400 g, friction 0.3-0.8)",
+ "runs": {"gpu_physics_push_T_36": ["calibration-d57116d2", "calibration-2d278f7b", "calibration-a513d77b", "calibration-fa75e3e2", "calibration-a15df0b8", "calibration-e5d3964d", "calibration-9edbfd26", "calibration-198fd615"],
+          "cpu_physics_press_by_number_63": ["calibration-c65989e7"]},
+ "pose_used": "pinch at x=+-0.39 m, y=-0.147/-0.057 m with the approach axis tilted 35 deg from vertical (vertical approach failed planning at every probed point)",
+ "gripper": {
+  "empty_close_finger_sum_mm": {"gpu_settled": [1.200, 1.218], "cpu_settled": [0.018, 0.100], "immediately_after_close_action": [1.88, 2.91], "n": 56, "note": "settled = 5 control ticks after the close action"},
+  "finger_sum_vs_width_mm": {"2": 3.2, "3": 4.2, "5": 6.2, "10": 11.2, "20": [21.1, 21.3], "40": [41.2, 41.6], "60": [64.9, 65.7], "75": [80.3, 81.4]},
+  "relation": "finger_sum = width + 1.2 mm for 2-40 mm (both arms, GPU and CPU physics, 3 presentations each incl. +-4 mm offset and +-6 deg yaw); over-reads by 5-6 mm at 60-75 mm",
+  "all_gauges_lifted": "72/72 width trials",
+  "open_finger_sum_mm": [97.0, 100.0]
+ },
+ "hold_and_carry": {
+  "gauges": "20 mm fin; 20/40/100/200/400 g at friction 0.8; 100 g at friction 0.5 and 0.3",
+  "dropped": 0,
+  "slip_mm_18cm_round_trip": {"carry_to_2cm_steps": {"<=100g": [0.0, 0.44], "200g": [0.41, 0.70], "400g": [1.62, 2.02]},
+                               "single_move_to": {"<=100g": [0.0, 1.82], "200g": [0.14, 2.45], "400g": [0.85, 10.62]},
+                               "three_round_trips_move_to": {"<=100g": [0.0, 5.45], "200g": [0.72, 3.42], "400g": [7.76, 13.08]}},
+  "time_18cm_round_trip": {"carry_to_sim_s": 1.5, "move_to_sim_s": 0.56}
+ },
+ "motion": {
+  "error_mm_after_settle_ticks_0_1_2_3_median": [7.3, 3.1, 1.9, 1.5],
+  "steady_state_z_error_mm": [-1.9, -0.2],
+  "payload_sag": "no measurable difference between 100 g and 400 g on a 10 cm lateral move (z error -1.3 mm both)",
+  "grasp_and_verify_lift_shortfall": "requested 50 mm -> 42.7 mm, requested 80 mm -> 61 mm (2 cm delta steps start from the lagging measured pose)",
+  "upward_reach_at_pinch_pose": "with the 35 deg tilted orientation, moves to more than about 14 cm above the pinch height fail planning (ik_failed); the composite retry then executes 40-66 % of the displacement"
+ },
+ "contact": {
+  "free_air_abs_lag_mm_after_settle_ticks_0_1_2_3_max": [3.6, 1.7, 1.6, 1.3],
+  "lowest_plannable_fingertip_above_table": "closed gripper at the pinch pose: a 10 mm command is executed, 5 mm and lower are refused (ik_failed:local); measured fingertip height then 8.5 mm (right) and 11.6 mm (left)",
+  "place_and_release_with_wrong_support_estimate": {"0 mm": "4/4 released upright", "-10 mm": "4/4 released upright", "+10 mm": "4/4 released upright (dropped from 10 mm)",
+     "-20 mm": "right arm 2/2 reached the commanded height (fingertip 12.5 mm above the table) and released upright; the gauge had to slide in the fingers (inferred, not measured); left arm 2/2 aborted at the same height without releasing (descent_failed:ik_failed:local)"},
+  "contact_by_position_lag": "never triggered (threshold 4 mm); lag changed by about +1.1 to +2.8 mm when the held gauge pressed on the table"
+ },
+ "repeatability": {"pick_carry_place_9cm": "12/12 released upright", "xy_error_mm": [2.1, 3.84], "cycle_sim_s": 3.8},
+ "camera_back_projection": {"method": "depth points above the table near the true gauge pose (offline, kept observations)", "head_gauge_xy_error_mm": [2.5, 4.5], "head_gauge_top_height_error_mm": 0.5,
+     "table_height_error_mm": {"head": 0.53, "left_wrist": -0.47, "right_wrist": -0.47}, "note": "wrist cameras did not see the gauge from the home pose; the in-run colour segmentation was wrong (matched the table) and is not used"},
+ "not_covered": ["ARX X5 (cancelled by the user 2026-11-09)", "physical robot", "objects that are not rigid parallel-sided", "perception/grasp model accuracy", "other pinch poses and heights"]
+}

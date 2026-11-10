@@ -26,7 +26,7 @@ from runtime_dependencies import worker_environment,verify_libraries
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument('--mode',choices=('qualification','models','mechanism','smoke','formal','cloth_bench','v2check','acceptance'),required=True)
+    p.add_argument('--mode',choices=('qualification','models','mechanism','smoke','formal','cloth_bench','v2check','acceptance','calibration'),required=True)
     p.add_argument('--task',required=True)
     p.add_argument('--parallel',action='store_true',help='own per-run GPU lease; model loads still serialized across runs')
     p.add_argument('--waive-admission',action='store_true',help='user-authorized start without current proofs; recorded in the run')
@@ -35,6 +35,8 @@ def main():
     p.add_argument('--harness',choices=('v1','v2'),default=None,help='deprecated alias: v1=classic, v2=composite')
     p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=True,help='give the original tasks\' procedural conventions (return home, turn/press protocol); default on since v0.3')
     p.add_argument('--no-protocol-notes',dest='protocol_notes',action='store_false',help='v0.2 behaviour: do not tell the policy the completion/turn conventions')
+    p.add_argument('--calibration-plans',default='empty_close',help='calibration mode: comma list of empty_close,width_scan,hold_carry,contact_descent,tracking,repeat_cycle,camera_check')
+    p.add_argument('--calibration-arms',default='left,right',help='calibration mode: comma list of arms')
     p.add_argument('--acceptance-object',help='acceptance mode: label of the object to pick and place (default: first rigid object)')
     p.add_argument('--vram-wait-s',type=int,default=1800,help='how long to wait for the robot profile\'s GPU memory before refusing to start')
     p.add_argument('--robot',choices=tuple(robot_profile.available()),default='b601',help='robot profile id (robots/<id>.json)')
@@ -108,6 +110,14 @@ def main():
         sections=json.loads(layout.read_text())
         if sections.get('Articulation') and not sections.get('Garment') and not sections.get('Fluid'):
             config['physics_device']='cpu';config['physics_device_reason']='layout has articulations (GPU dof_properties numpy conversion fails)'
+    if args.mode=='calibration':
+        # Host-only robot calibration bench: dedicated gauge blocks, no models, no policy.
+        from calibration_gauges import gauge_set
+        if args.model_backends!='disabled':raise ValueError('calibration mode runs without perception/grasp models (--model-backends disabled)')
+        config.update(calibration_gauges=gauge_set(),calibration_plans=args.calibration_plans.split(','),calibration_arms=args.calibration_arms.split(','),
+                      reach_map_tool=True,toolset='composite',
+                      # verified pinch sites are reused between bench runs of the same robot and scene (each run still re-probes them)
+                      calibration_site_cache=str(run.parent.parent.parent/'_ops'/f'calib-site-{args.robot}-{args.task}-{args.layout_id}'))
     if args.mode=='cloth_bench':
         config['bench_gripper_effort_N']=args.gripper_effort
         if args.bench_trials:config['bench_trials']=json.loads(args.bench_trials)

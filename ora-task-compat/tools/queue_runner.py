@@ -68,7 +68,11 @@ while True:
         lanes = int(MAXF.read_text().strip()) if MAXF.exists() else min([need['lanes']] + [profile_of(i['job'])['lanes'] for i in state['running'].values()])
         if len(state['running']) < lanes and free_mib() >= need['need_mib']:
             parts = job.split()
-            cmd = [str(PY), '-B', str(LAUNCH), '--mode', 'formal', '--task', parts[0], '--layout-id', parts[1], '--parallel', '--waive-admission', *parts[2:]]
+            # A job may name its own mode ("--mode calibration ..."); the default is a formal policy run with the admission chain waived.
+            mode = parts[parts.index('--mode') + 1] if '--mode' in parts else 'formal'
+            if '--mode' in parts: i = parts.index('--mode'); parts = parts[:i] + parts[i + 2:]
+            cmd = [str(PY), '-B', str(LAUNCH), '--mode', mode, '--task', parts[0], '--layout-id', parts[1], '--parallel',
+                   *(['--waive-admission'] if mode in ('formal', 'smoke') else []), *parts[2:]]
             p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             run = None
             for _ in range(600):

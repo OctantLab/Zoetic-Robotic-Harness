@@ -14,7 +14,7 @@ from isaac_storage import require_data_path
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--run',type=Path,required=True)
-    parser.add_argument('--mode',choices=('mechanism','smoke','formal','cloth_bench','v2check','acceptance'),required=True);args=parser.parse_args()
+    parser.add_argument('--mode',choices=('mechanism','smoke','formal','cloth_bench','v2check','acceptance','calibration'),required=True);args=parser.parse_args()
     run=require_data_path(args.run)
     import faulthandler
     faulthandler.enable(all_threads=True)
@@ -54,6 +54,11 @@ def main():
             from cloth_bench import run_bench
             cfg=json.loads((run/'config.json').read_text())
             report.update(bench=run_bench(run,session,publisher,tools,channel,recorder,cfg['bench_gripper_effort_N'],cfg.get('bench_trials')),passed=True)
+        elif args.mode=='calibration':
+            from calibration_bench import run_calibration
+            cfg=json.loads((run/'config.json').read_text())
+            result=run_calibration(run,session,publisher,tools,channel,recorder,cfg)
+            report.update(calibration_plans=cfg['calibration_plans'],plan_errors={k:v['result'].get('error') for k,v in result.items() if k!='_meta' and isinstance(v.get('result'),dict) and v['result'].get('error')},meta=result.get('_meta'),passed=True)
         elif args.mode in ('v2check','acceptance'):
             from acceptance_checks import scenario
             checks=scenario(run,session,publisher,tools,channel,recorder)
@@ -155,7 +160,7 @@ def main():
                       harness_release=cfg_now.get('harness_release'),harness_commit=cfg_now.get('harness_commit'),
                       robot=cfg_now.get('robot'),toolset=cfg_now.get('toolset'),protocol_notes=cfg_now.get('protocol_notes'),
                       admission_waived=(run/'admission-waiver.json').exists())
-        save(run/({'mechanism':'mechanism','cloth_bench':'cloth-bench','v2check':'acceptance','acceptance':'acceptance'}.get(args.mode,'trial')+'-report.json'),report)
+        save(run/({'mechanism':'mechanism','cloth_bench':'cloth-bench','v2check':'acceptance','acceptance':'acceptance','calibration':'calibration'}.get(args.mode,'trial')+'-report.json'),report)
         print('RESULT',json.dumps({k:v for k,v in report.items() if k not in ('fingerprint','checks','offline_evaluation')})[:2200],flush=True)
         if session:
             # Kit can hang in extension teardown after evidence is flushed.

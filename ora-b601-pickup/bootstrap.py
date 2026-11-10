@@ -255,6 +255,12 @@ def build_environment(config: Mapping[str, Any]) -> tuple[Any, Any, dict[str, An
         install(composed)
         task_class = getattr(importlib.import_module(f"task.RoboDojo.tasks.{task}"), task)
         cls = type("HarnessRoboDojoTask", (EvaluationLifecycle, task_class), {})
+        if config.get('calibration_gauges'):
+            # Calibration bench: dedicated gauge blocks on a parking shelf away from the scene (host instrumentation only).
+            from calibration_gauges import extend_task as extend_with_gauges
+            cls = extend_with_gauges(cls, config['calibration_gauges'])
+            manifest['calibration_gauges'] = {'count': len(config['calibration_gauges']), 'policy_visible': False,
+                'original_scene_modified': True, 'official_benchmark': False}
         if config.get('production_vial_seed') is not None:
             from production_vials import extend_task, ASSET
             cls = extend_task(cls, seed=int(config['production_vial_seed']), output_root=config['output_root'])
