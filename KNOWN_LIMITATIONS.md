@@ -42,7 +42,7 @@
 ## From the v0.3.2 work (2026-11-10)
 
 - GPU PhysX misses finger/table contact for the left B601 arm. Root cause inside PhysX not found; worked around with CPU PhysX. Garment
-  and fluid layouts keep GPU physics and therefore keep the defect. ARX X5 has not been checked for the same defect.
+  and fluid layouts keep GPU physics and therefore keep the defect. ARX X5 has the same defect (calibration-5b4a2f25, GPU: left arm reached -7.8 mm below the table, right arm stalled at +0.3 mm); its profile still uses GPU physics, so the ARX oracle batch of 2026-11-06 ran with a left arm that the table could not stop. Not yet fixed or re-verified on CPU for ARX.
 - The reported fingertip height reads 3-4 mm below the surface when the closed fingers rest on a table (the fingertip offset in the profile
   is longer than the collision geometry by that amount). Not corrected.
 - Still software limits, not robot limits (see CHANGELOG v0.3.1/v0.3.2 and the 2026-11-10 inventory): coarse palm/link collision spheres
