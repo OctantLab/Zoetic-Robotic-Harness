@@ -392,8 +392,8 @@ class Bench:
                 row['enabled'] = UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get()
                 row['approximation'] = UsdPhysics.MeshCollisionAPI(prim).GetApproximationAttr().Get() if prim.HasAPI(UsdPhysics.MeshCollisionAPI) else None
                 pc = PhysxSchema.PhysxCollisionAPI(prim)
-                row['contact_offset'] = pc.GetContactOffsetAttr().Get(); row['rest_offset'] = pc.GetRestOffsetAttr().Get()
-                b = cache.ComputeWorldBound(prim).ComputeAlignedRange(); row['world_min'] = [round(float(x), 4) for x in b.GetMin()]; row['world_max'] = [round(float(x), 4) for x in b.GetMax()]
+                row['contact_offset'] = str(pc.GetContactOffsetAttr().Get()); row['rest_offset'] = str(pc.GetRestOffsetAttr().Get())
+                b = cache.ComputeWorldBound(prim).ComputeAlignedRange(); row['world_min'] = [str(round(float(x), 4)) for x in b.GetMin()]; row['world_max'] = [str(round(float(x), 4)) for x in b.GetMax()]
                 row['purpose'] = UsdGeom.Imageable(prim).ComputePurpose()
             except Exception as exc: row['error'] = repr(exc)
             return row
