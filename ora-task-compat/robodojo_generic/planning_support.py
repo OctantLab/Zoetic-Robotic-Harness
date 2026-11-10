@@ -7,6 +7,9 @@ this exception. No PhysX collision, drive or object setting is changed.
 """
 RAW_FORWARD=None
 _installed=False
+# Optional finger/table pair (v0.3.2): against the table-only world the finger spheres are checked with this radius instead of
+# their oversized 7.9 mm fit, so fingertips can be planned down to the support. None keeps the original radii.
+FINGER_TABLE={'radius_m':None,'links':('gripper_left','gripper_right'),'report':{}}
 
 
 def install():
@@ -25,6 +28,10 @@ def install():
         # six-axis root model by its active joint contract, not retained links.
         if params.base_link=='base_link' and list(params.joint_names)==[f'joint{i}' for i in range(1,7)]:
             descriptor._stack_fixed_base_index=params.link_name_to_idx_map['base_link']
+            if FINGER_TABLE['radius_m'] is not None:
+                found={n:int(params.link_name_to_idx_map[n]) for n in FINGER_TABLE['links'] if n in params.link_name_to_idx_map}
+                descriptor._stack_finger_indices=sorted(found.values())
+                FINGER_TABLE['report'].update(links_found=found,links_missing=[n for n in FINGER_TABLE['links'] if n not in found])
         return descriptor
     KinematicsParams.get_robot_collision_geometry=geometry
     # Public solver FK clones its state. Preserve this routing tag across
@@ -35,6 +42,8 @@ def install():
             result=_original(descriptor)
             if hasattr(descriptor,'_stack_fixed_base_index'):
                 result._stack_fixed_base_index=descriptor._stack_fixed_base_index
+            if hasattr(descriptor,'_stack_finger_indices'):
+                result._stack_finger_indices=descriptor._stack_finger_indices
             return result
         setattr(RobotCollisionGeometry,method,copied)
     RAW_FORWARD=SceneCollisionCost.forward
@@ -53,6 +62,14 @@ def install():
         mask=(descriptor.link_sphere_idx_map==index).view(1,1,-1,1)
         spheres=state.robot_spheres
         radii=torch.where(mask,torch.full_like(spheres[...,3:],-100.),spheres[...,3:])
+        fingers=getattr(descriptor,'_stack_finger_indices',None)
+        if fingers and FINGER_TABLE['radius_m'] is not None:
+            fmask=torch.zeros_like(mask)
+            for i in fingers:fmask=fmask|(descriptor.link_sphere_idx_map==i).view(1,1,-1,1)
+            small=torch.full_like(radii,float(FINGER_TABLE['radius_m']))
+            radii=torch.where(fmask&(radii>small),small,radii)
+            if 'finger_spheres' not in FINGER_TABLE['report']:
+                FINGER_TABLE['report'].update(finger_spheres=int(fmask.sum().item()),radius_m=float(FINGER_TABLE['radius_m']))
         temporary=replace(state,robot_spheres=torch.cat((spheres[...,:3],radii),dim=-1))
         return RAW_FORWARD(cost,temporary,*args,**kwargs)
     SceneCollisionCost.forward=forward

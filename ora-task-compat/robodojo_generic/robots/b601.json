@@ -39,6 +39,10 @@
    0.04
   ]
  },
+ "planning": {
+  "finger_table_radius_m": -100.0,
+  "note": "v0.3.2 (user 2026-11-09: no margin): the finger collision spheres are not checked against the table at all (negative radius = pair disabled), so fingertips can be planned onto the support; physics still stops them. Every other link and pair is unchanged"
+ },
  "motion": {
   "arrival_tolerance_m": 0.01,
   "contact_lag_m": 0.004,

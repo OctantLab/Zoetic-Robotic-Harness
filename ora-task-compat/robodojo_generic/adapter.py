@@ -211,6 +211,9 @@ def make_session(config,output_root):
         assets.prepare=lambda:(assets.ROBOT,assets.VIAL)
     # B601 refined finger spheres are fitted to B601 meshes; ARX keeps its own RoboDojo spheres.
     REFINED_FINGERS['enabled']=bool(config.get('refined_finger_spheres',False)) and not arx
+    if not arx and profile.get('planning',{}).get('finger_table_radius_m') is not None and not config.get('no_finger_table_contact'):
+        import planning_support
+        planning_support.FINGER_TABLE['radius_m']=float(profile['planning']['finger_table_radius_m'])
     install(correct_table_proxy=bool(config.get('correct_table_proxy',False)),
             support_base_contact=bool(config.get('support_base_contact',False)),native_robot=arx)
     if arx:
@@ -282,7 +285,8 @@ def make_session(config,output_root):
             from ora.environment.backends.robodojo.common import write_json,file_hash
             write_json(self.output_root/'physx-cooking-settings.json',COOKING_SETTINGS)
             write_json(self.output_root/'finger-sphere-calibration.json',{'enabled':REFINED_FINGERS.get('enabled',False),'applied':REFINED_FINGERS.get('applied'),
-                'source':'robot_refined/finger-spheres.json (manufacturer finger STL, 8 mm surface voxel circumspheres)'})
+                'source':'robot_refined/finger-spheres.json (manufacturer finger STL, 8 mm surface voxel circumspheres)',
+                'finger_table_pair':dict(__import__('sys').modules['planning_support'].FINGER_TABLE['report']) if 'planning_support' in __import__('sys').modules else None})
             if arx:
                 facts={a:{'robot_name':r.robot_name,'ee_link':r.ee_link_name,'arm_joints':list(r.arm_joints_name)} for a,r in self.robots.items()}
                 assert all(v['ee_link']=='link6' and 'b601' not in v['robot_name'].lower() for v in facts.values()),facts
