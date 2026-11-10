@@ -36,6 +36,7 @@ def main():
     p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=True,help='give the original tasks\' procedural conventions (return home, turn/press protocol); default on since v0.3')
     p.add_argument('--no-protocol-notes',dest='protocol_notes',action='store_false',help='v0.2 behaviour: do not tell the policy the completion/turn conventions')
     p.add_argument('--calibration-plans',default='empty_close',help='calibration mode: comma list of empty_close,width_scan,hold_carry,contact_descent,tracking,repeat_cycle,camera_check')
+    p.add_argument('--no-depth',action='store_true',help='RGB-only run: no depth image is published and the depth-reading tools are withdrawn; needs --model-backends disabled')
     p.add_argument('--physics-device',choices=('cuda:0','cpu'),default=None,help='host diagnostic: force the PhysX device (default: cuda:0, cpu for articulated layouts)')
     p.add_argument('--calibration-arms',default='left,right',help='calibration mode: comma list of arms')
     p.add_argument('--acceptance-object',help='acceptance mode: label of the object to pick and place (default: first rigid object)')
@@ -104,6 +105,8 @@ def main():
     config['reach_map_tool']=bool(args.reach_map)
     config['grasp_journal']=bool(args.grasp_journal)
     config['privileged_scene_info']=bool(args.privileged_scene_info)
+    if args.no_depth and args.model_backends!='disabled':raise ValueError('--no-depth needs --model-backends disabled (SAM3 and the grasp model read depth)')
+    config['depth_camera']=not args.no_depth
     config['refined_finger_spheres']=bool(profile['refined_finger_spheres']) and not args.coarse_finger_spheres
     # Isaac Sim 5.1 SingleArticulation.dof_properties converts CUDA tensors with
     # numpy and fails under GPU physics; articulated layouts use CPU physics.

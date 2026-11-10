@@ -1,0 +1,6 @@
+DEPTH CAMERA OFF: in this run no depth image exists. The earlier sentences about
+RGB-D and depth NPZ files do not apply: each camera gives rgb.jpg and
+calibration.json only, and the tools that read depth (mark_point, geometry_query,
+align_plan) are not available. Distances and heights have to come from what you
+can work out yourself: the RGB views of three calibrated cameras, the robot's
+own measured poses, and what your actions show on contact.

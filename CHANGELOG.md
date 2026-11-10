@@ -19,7 +19,32 @@ Added
 
 Not changed
 - `--robot arx_x5` (no margin in its profile: same executor behaviour, so the false reading is possible there), `--toolset classic`.
-- Unit tests 17/17; not yet exercised in simulation.
+- Unit tests 17/17.
+
+
+### v0.3.2 additions — 2026-11-10 (finger/table margin removed, CPU PhysX for B601, RGB-only switch)
+
+Changed (B601 only)
+- Planning: the finger collision spheres are no longer checked against the table (`robots/b601.json` `planning.finger_table_radius_m`,
+  user decision "no margin"). Before, every fingertip target lower than about 1 cm above the table was refused (`ik_failed:local`).
+  All other links and pairs are unchanged. `finger-sphere-calibration.json` records the pair (`finger_table_pair`).
+- Physics device: B601 runs use CPU PhysX (`robots/b601.json` `physics.device`). With GPU PhysX the left arm's fingers passed through the
+  table with no contact (finger contact point 17 mm below the surface, status `reached`), the right arm was stopped; stage settings of the
+  two robots are identical and the result does not depend on test order (calibration-a221b409, -32c944a4, -d85e42bc). With CPU PhysX both
+  arms stop at the surface (calibration-a9c25995, -db6b442c). Wall time is the same (150 s vs 146 s for the same plan).
+  Garment and fluid layouts still need GPU physics; such runs record that finger/table contact is not reliable.
+- `calibration_notes` (policy-visible): the sentence about the 1 cm floor is replaced by the measured press-on-table behaviour.
+- Removed dead profile keys `motion.arrival_tolerance_m`, `motion.min_fingertip_above_support_m` (no code read them).
+
+Added
+- `--no-depth` (needs `--model-backends disabled`): RGB-only run. No `depth.npz` is published, the packet lists depth under
+  `missing_sensors`, the tools `mark_point`, `geometry_query`, `align_plan` are withdrawn, `NO_DEPTH_MANUAL.txt` is appended to the system
+  text. The host still records depth privately.
+- `--physics-device` (host diagnostic), bench plans `table_contact`, `table_sweep`, `robot_diff` (host diagnostics, no policy).
+
+Validation (no LLM, CPU PhysX, with the changes above): width scan 2-75 mm 48/48 lifted and `holding` (both arms), empty close 40/40
+`empty`, pick-and-place 12/12 (xy error 2.3-3.5 mm), wrong-support placement 16/16 released, table press stops at -3.1..-4.0 mm reported
+fingertip height on both arms. Numbers equal the GPU calibration of 2026-11-09 within 0.1 mm, so no threshold changed.
 
 ## v0.3.1 — 2026-11-09 (B601 calibration release)
 

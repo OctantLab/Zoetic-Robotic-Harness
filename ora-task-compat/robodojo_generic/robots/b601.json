@@ -48,11 +48,9 @@
   "note": "v0.3.2 (user 2026-11-09: no margin): the finger collision spheres are not checked against the table at all (negative radius = pair disabled), so fingertips can be planned onto the support; physics still stops them. Every other link and pair is unchanged"
  },
  "motion": {
-  "arrival_tolerance_m": 0.01,
   "contact_lag_m": 0.004,
   "settle_ticks": 2,
   "max_step_m": 0.02,
-  "min_fingertip_above_support_m": 0.01,
   "note": "calibration 2026-11-09: error about 7 mm at action end, 1.9 mm after 2 settle ticks; contact_lag_m was never reached in the bench (not validated)"
  },
  "drive": {
@@ -119,7 +117,7 @@
  "calibration_notes": [
   "Measured characteristics of this simulated B601 (rigid parallel-sided test pieces 2-75 mm wide, 20-400 g):",
   "after a close has settled, finger_sum_m is the width between the jaws plus about 1.2 mm for widths of 2-40 mm (wider objects read 5-6 mm high), and an empty close reads about 1.2 mm or less; grasp_and_verify reports this as object_width_estimate.",
-  "With the gripper closed, at the pinch pose that was tested, the motion planner refused fingertip heights lower than about 1 cm above the supporting surface, so do not expect move_pose alone to pinch from above an object that is lower than that.",
+  "The motion planner does not keep the fingers away from the supporting surface: fingertip targets down to the surface are accepted, and only physical contact stops the fingers. A closed gripper pressed onto a bare table stopped when its reported fingertip height read 3-4 mm below the surface height; commands 5-10 mm below the surface still ended as reached with that reading, and a command 20 mm below ended not_reached (controller_stalled).",
   "These are sensor statistics, not proof of a grasp."
  ]
 }

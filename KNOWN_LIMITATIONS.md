@@ -38,3 +38,14 @@
 - Before v0.3.2, `grasp_and_verify` could report `holding` after a stalled close whose object escaped (see CHANGELOG v0.3.2). ARX X5 still has no margin for this check.
 - Digit tiles in arrange_largest_number are about 13 mm thick and lie flat; with the fingertip floor about 1 cm above the table most pinch attempts close on nothing.
 
+
+## From the v0.3.2 work (2026-11-10)
+
+- GPU PhysX misses finger/table contact for the left B601 arm. Root cause inside PhysX not found; worked around with CPU PhysX. Garment
+  and fluid layouts keep GPU physics and therefore keep the defect. ARX X5 has not been checked for the same defect.
+- The reported fingertip height reads 3-4 mm below the surface when the closed fingers rest on a table (the fingertip offset in the profile
+  is longer than the collision geometry by that amount). Not corrected.
+- Still software limits, not robot limits (see CHANGELOG v0.3.1/v0.3.2 and the 2026-11-10 inventory): coarse palm/link collision spheres
+  (22-25 mm) checked against the table, fingers modelled fully open in planning, local joint-jump limit 1.0 rad, pitch-joint wrap rule
+  copied from ARX, 50 mm / 15 deg servo envelope, `place_and_release` needs a downward gripper.
+- `--no-depth` withdraws `geometry_query` entirely, including its world-to-pixel projection that does not need depth.

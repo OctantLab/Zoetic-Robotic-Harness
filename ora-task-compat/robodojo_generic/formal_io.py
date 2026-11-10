@@ -172,8 +172,10 @@ class Publisher:
             d=dest/camera;d.mkdir()
             meta=raw['cameras'][camera]['files']
             with Image.open(source/meta['rgb_lossless_png']['path']) as im:im.convert('RGB').save(d/'rgb.jpg',quality=75)
-            depth=np.load(source/meta['depth_numpy_m_f32']['path'],allow_pickle=False)
-            write_depth(d/'depth.npz',depth)
+            with_depth=self.session.config.get('depth_camera') is not False
+            if with_depth:
+                depth=np.load(source/meta['depth_numpy_m_f32']['path'],allow_pickle=False)
+                write_depth(d/'depth.npz',depth)
             cal=json.loads((source/meta['calibration']['path']).read_text())
             public_cal={k:cal[k] for k in ('intrinsic_cv','extrinsic_cv','cam2world_cv','depth_kind',
                          'depth_unit','depth_array_order','policy_quaternion_order') if k in cal}
@@ -181,9 +183,10 @@ class Publisher:
                               physical_independent_calibration=False,image_size=[640,480])
             save(d/'calibration.json',public_cal)
             record['cameras'][camera]={'native_size':[640,480],'rgb_encoding':'JPEG quality 75',
-                'depth_encoding':'lossless NPZ DEFLATE level 1, depth key, float32 optical Z metres',
+                'depth_encoding':'lossless NPZ DEFLATE level 1, depth key, float32 optical Z metres' if with_depth else 'missing: depth camera is off in this run',
                 'files':{name:{'path':'/observations/'+oid+'/'+camera+'/'+filename,'sha256':sha(d/filename)}
-                         for name,filename in (('rgb','rgb.jpg'),('depth','depth.npz'),('calibration','calibration.json'))}}
+                         for name,filename in (('rgb','rgb.jpg'),('depth','depth.npz'),('calibration','calibration.json')) if with_depth or name!='depth'}}
+            if not with_depth:record['missing_sensors']['depth']='unavailable: depth camera is off in this run'
         save(dest/'packet.json',record)
         save(self.public/'observations/latest.json',{'observation_id':oid,'packet':'/observations/'+oid+'/packet.json'})
         self.raw_names[raw['observation_id']]=oid

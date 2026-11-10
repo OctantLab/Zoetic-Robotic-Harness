@@ -139,6 +139,7 @@ def policy_call(run,publisher,tools,round_index,feedback,smoke=False):
     if tools.session.config.get('thin_object_tools'):system+='\n'+manual('THIN_OBJECT_MANUAL.txt')
     elif tools.session.config.get('reach_map_tool'):system+='\n'+manual('REACH_MANUAL.txt')
     if tools.session.config.get('privileged_scene_info'):system+='\n'+manual('PRIVILEGED_MANUAL.txt')
+    if tools.session.config.get('depth_camera') is False:system+='\n'+manual('NO_DEPTH_MANUAL.txt')
     if tools.session.config.get('grasp_journal'):system+='\n'+manual('GRASP_JOURNAL_MANUAL.txt')
     if tools.toolset=='composite':
         import composite_tools;system+='\n'+composite_tools.notes({d['name'] for d in tools.definitions()})
