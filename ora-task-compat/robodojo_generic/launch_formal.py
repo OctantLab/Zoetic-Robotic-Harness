@@ -111,6 +111,15 @@ def main():
         sections=json.loads(layout.read_text())
         if sections.get('Articulation') and not sections.get('Garment') and not sections.get('Fluid'):
             config['physics_device']='cpu';config['physics_device_reason']='layout has articulations (GPU dof_properties numpy conversion fails)'
+    # Robot profile may require CPU PhysX (B601: GPU contact generation misses finger/table contacts for the left arm,
+    # measured 2026-11-10). Garment and fluid layouts need GPU physics and keep it; that gap is recorded in the run config.
+    want=(profile.get('physics') or {}).get('device')
+    if want=='cpu' and config.get('physics_device')!='cpu':
+        needs_gpu=False
+        if layout.is_file():
+            sections=json.loads(layout.read_text());needs_gpu=bool(sections.get('Garment') or sections.get('Fluid'))
+        if needs_gpu:config['physics_device_reason']='layout needs GPU physics (garment/fluid); robot profile asks for cpu: finger/table contact is NOT reliable in this run'
+        else:config['physics_device']='cpu';config['physics_device_reason']='robot profile physics.device=cpu'
     if args.physics_device:config['physics_device']=args.physics_device;config['physics_device_reason']='forced by --physics-device'
     if args.mode=='calibration':
         # Host-only robot calibration bench: dedicated gauge blocks, no models, no policy.

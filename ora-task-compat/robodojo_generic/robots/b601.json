@@ -39,6 +39,10 @@
    0.04
   ]
  },
+ "physics": {
+  "device": "cpu",
+  "note": "Simulated B601 only. With GPU PhysX the left arm's fingers pass through the table without any contact (17 mm below the surface, no stall) while the right arm is stopped; identical stage settings, order-independent. With CPU PhysX both arms are stopped at the surface. Runs calibration-a221b409, -32c944a4, -d85e42bc (GPU) and -a9c25995 (CPU), 2026-11-10."
+ },
  "planning": {
   "finger_table_radius_m": -100.0,
   "note": "v0.3.2 (user 2026-11-09: no margin): the finger collision spheres are not checked against the table at all (negative radius = pair disabled), so fingertips can be planned onto the support; physics still stops them. Every other link and pair is unchanged"
