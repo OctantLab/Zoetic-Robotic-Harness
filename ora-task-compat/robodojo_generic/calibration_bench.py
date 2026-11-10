@@ -444,8 +444,8 @@ class Bench:
         out = {}
         for arm in arms:
             A, _ = self.site(arm); rows = []; base = A['ctrl'][2] - PINCH_Z; self.grip(arm, 'close')
-            for dx in (-.09, -.06, -.03, -.015, 0., .015, .03, .06, .09):
-                for dy in (0., .05):
+            for dx in self.cfg.get('table_sweep_dx', (-.03, 0., .03)):
+                for dy in (0.,):
                     def one():
                         x, y = float(A['ctrl'][0] + dx), float(A['ctrl'][1] + dy)
                         a = self.move(arm, [x, y, base + .06], A['q']); b = self.move(arm, [x, y, base + .005], None, 'contact_approach')
@@ -458,6 +458,41 @@ class Bench:
                     self.trial(rows, one, arm)
             self.grip(arm, 'open'); out[arm] = rows
         return out
+
+    def plan_robot_diff(self, arms):
+        """Host diagnostic: authored physics differences between the two robot instances, joints touching the table, articulation roots."""
+        import omni.usd
+        from pxr import Usd, UsdPhysics
+        stage = omni.usd.get_context().get_stage(); per = {}; joints = []; roots = []
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+            path = str(prim.GetPath())
+            if prim.IsA(UsdPhysics.Joint):
+                j = UsdPhysics.Joint(prim); b0 = [str(t) for t in j.GetBody0Rel().GetTargets()]; b1 = [str(t) for t in j.GetBody1Rel().GetTargets()]
+                if 'Table' in str(b0 + b1) or not b0 or not b1 or 'base_link' in str(b0 + b1):
+                    joints.append({'path': path, 'type': prim.GetTypeName(), 'body0': b0, 'body1': b1, 'collisionEnabled': str(j.GetCollisionEnabledAttr().Get()),
+                                   'excludeFromArticulation': str(j.GetExcludeFromArticulationAttr().Get()), 'enabled': str(j.GetJointEnabledAttr().Get())})
+            if prim.HasAPI(UsdPhysics.ArticulationRootAPI): roots.append({'path': path, 'attrs': {a.GetName(): str(a.Get()) for a in prim.GetAttributes() if a.HasAuthoredValue() and 'phys' in a.GetName().lower()}})
+            for r in ('robot0', 'robot1'):
+                tag = f'/World/envs/env_0/{r}'
+                if path == tag or path.startswith(tag + '/'):
+                    rel = path[len(tag):]; d = per.setdefault(r, {})
+                    d[rel] = {'apis': sorted(str(x) for x in prim.GetAppliedSchemas()), 'type': prim.GetTypeName(), 'instance': prim.IsInstance(), 'proxy': prim.IsInstanceProxy(),
+                              'attrs': {a.GetName(): str(a.Get())[:80] for a in prim.GetAttributes() if a.HasAuthoredValue() and ('phys' in a.GetName().lower() or 'collision' in a.GetName().lower())},
+                              'rels': {x.GetName(): [str(t).replace(tag, '<robot>') for t in x.GetTargets()] for x in prim.GetRelationships() if 'phys' in x.GetName().lower() or 'collision' in x.GetName().lower()}}
+        a, b = per.get('robot0', {}), per.get('robot1', {}); diff = []
+        for rel in sorted(set(a) | set(b)):
+            if rel not in a or rel not in b: diff.append({'only_in': 'robot0' if rel in a else 'robot1', 'prim': rel}); continue
+            for key in ('apis', 'type', 'instance', 'proxy', 'rels'):
+                if a[rel][key] != b[rel][key]: diff.append({'prim': rel, key: [a[rel][key], b[rel][key]]})
+            for name in sorted(set(a[rel]['attrs']) | set(b[rel]['attrs'])):
+                if a[rel]['attrs'].get(name) != b[rel]['attrs'].get(name) and 'xformOp' not in name: diff.append({'prim': rel, 'attr': name, 'robot0': a[rel]['attrs'].get(name), 'robot1': b[rel]['attrs'].get(name)})
+        table = []
+        p = stage.GetPrimAtPath('/World/envs/env_0/Table/material_0122/material_0122_0_5')
+        while p and str(p.GetPath()) != '/':
+            table.append({'path': str(p.GetPath()), 'apis': sorted(str(x) for x in p.GetAppliedSchemas()), 'attrs': {x.GetName(): str(x.Get())[:80] for x in p.GetAttributes() if x.HasAuthoredValue() and 'phys' in x.GetName().lower()}})
+            p = p.GetParent()
+        out = {'prims': [len(a), len(b)], 'diff_count': len(diff), 'diff': diff[:80], 'joints': joints, 'articulation_roots': roots, 'table_chain': table}
+        save(self.run/'robot-diff.json', out); return out
 
     def plan_tracking(self, arms):
         out = {}
