@@ -36,6 +36,7 @@ def main():
     p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=True,help='give the original tasks\' procedural conventions (return home, turn/press protocol); default on since v0.3')
     p.add_argument('--no-protocol-notes',dest='protocol_notes',action='store_false',help='v0.2 behaviour: do not tell the policy the completion/turn conventions')
     p.add_argument('--calibration-plans',default='empty_close',help='calibration mode: comma list of empty_close,width_scan,hold_carry,contact_descent,tracking,repeat_cycle,camera_check')
+    p.add_argument('--physics-device',choices=('cuda:0','cpu'),default=None,help='host diagnostic: force the PhysX device (default: cuda:0, cpu for articulated layouts)')
     p.add_argument('--calibration-arms',default='left,right',help='calibration mode: comma list of arms')
     p.add_argument('--acceptance-object',help='acceptance mode: label of the object to pick and place (default: first rigid object)')
     p.add_argument('--vram-wait-s',type=int,default=1800,help='how long to wait for the robot profile\'s GPU memory before refusing to start')
@@ -110,6 +111,7 @@ def main():
         sections=json.loads(layout.read_text())
         if sections.get('Articulation') and not sections.get('Garment') and not sections.get('Fluid'):
             config['physics_device']='cpu';config['physics_device_reason']='layout has articulations (GPU dof_properties numpy conversion fails)'
+    if args.physics_device:config['physics_device']=args.physics_device;config['physics_device_reason']='forced by --physics-device'
     if args.mode=='calibration':
         # Host-only robot calibration bench: dedicated gauge blocks, no models, no policy.
         from calibration_gauges import gauge_set
