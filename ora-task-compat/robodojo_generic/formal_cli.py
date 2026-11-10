@@ -142,6 +142,8 @@ def policy_call(run,publisher,tools,round_index,feedback,smoke=False):
     if tools.session.config.get('grasp_journal'):system+='\n'+manual('GRASP_JOURNAL_MANUAL.txt')
     if tools.toolset=='composite':
         import composite_tools;system+='\n'+composite_tools.notes({d['name'] for d in tools.definitions()})
+        # Measured characteristics of this robot (sensor statistics and their validity range only; v0.3.1).
+        if tools.profile.get('calibration_notes'):system+='\n'+' '.join(tools.profile['calibration_notes'])
     if tools.session.config.get('protocol_notes'):
         import protocol_notes;note=protocol_notes.text(tools.session.config['task'])
         if note:system+='\n'+note

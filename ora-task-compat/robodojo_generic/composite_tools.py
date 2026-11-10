@@ -224,15 +224,20 @@ class Composite:
         return dict(args, targets={arm: tgt})
 
     def vertical(self, stages, label, arm, distance):
-        """Straight vertical move in short local steps; returns the height actually gained."""
-        z0 = self.ee(arm)['pose_xyz_xyzw'][2]; step = float(self.p['motion']['max_step_m']); left = float(distance)
-        while abs(left) > 1e-4:
-            d = math.copysign(min(step, abs(left)), left)
-            st = self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'delta', 'translation_m': [0, 0, round(d, 5)],
-                            'position_frame': 'world', 'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
+        """Straight vertical move in short steps to absolute heights from the starting pose; returns the height gained so far.
+
+        v0.3.1: each step targets start height + cumulative distance. v0.3.0 used delta steps from the measured pose,
+        which lags the command at the end of an action, so a lift lost several mm per step (calibration 2026-11-09).
+        """
+        p0 = [float(x) for x in self.ee(arm)['pose_xyz_xyzw'][:3]]; step = float(self.p['motion']['max_step_m']); done = 0.; total = float(distance)
+        while abs(total - done) > 1e-4:
+            d = math.copysign(min(step, abs(total - done)), total)
+            st = self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
+                            'position_m': [round(p0[0], 5), round(p0[1], 5), round(p0[2] + done + d, 5)],
+                            'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
             if st['execution_status'] not in OK: break
-            left -= d
-        return self.ee(arm)['pose_xyz_xyzw'][2] - z0
+            done += d
+        return self.ee(arm)['pose_xyz_xyzw'][2] - p0[2]
 
     def carry(self, stages, label, arm, target):
         """Gentle straight translation: short local steps with a settle tick each. Returns the remaining distance."""
@@ -270,14 +275,24 @@ class Composite:
         if st['execution_status'] in ('refused', 'failed', 'cancelled'):
             self.interrupt_round = 'grasp_and_verify could not close the gripper'
             return {**base, 'aborted_at': 'close', 'grip_state': None, 'observation_id': self.t.publisher.current['observation_id']}
-        gained = self.vertical(stages, 'lift', arm, lift)
+        z0 = self.ee(arm)['pose_xyz_xyzw'][2]
+        self.vertical(stages, 'lift', arm, lift)
+        # Finger joints keep settling for a few ticks after the close action; a robot profile may require a minimum wait before reading.
+        hold = max(hold, int(self.p['gripper'].get('read_settle_ticks', 0)))
         if hold: self.stage(stages, 'hold', 'wait_ticks', {'ticks': hold})
+        gained = self.ee(arm)['pose_xyz_xyzw'][2] - z0
         fingers = [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])]
         state, gap = self.p.grip_state(fingers)
+        g = self.p['gripper']; width = None
+        if g.get('width_offset_m') is not None:
+            lo, hi = g.get('width_valid_range_m', [0, 1]); w = gap - float(g['width_offset_m'])
+            width = {'width_m': round(w, 4) if state != 'empty' and lo - 5e-4 <= w <= hi + 1e-3 else None,
+                     'basis': f'measured finger_sum_m minus {float(g["width_offset_m"])*1000:.1f} mm; valid for {lo*1000:.0f}-{hi*1000:.0f} mm between the jaws '
+                              '(rigid parallel-sided test pieces, this simulated robot); None outside that range or when empty'}
         if state == 'empty' and a.get('reopen_if_empty'):
             self.stage(stages, 'reopen_empty', 'set_gripper', {'targets': {arm: 'open'}})
         return {**base, 'lift_requested_m': lift, 'lift_achieved_m': round(gained, 4), 'finger_qpos_m': fingers, 'finger_sum_m': round(gap, 4),
-                'grip_state': state, 'holding_estimate': state != 'empty',
+                'grip_state': state, 'holding_estimate': state != 'empty', **({'object_width_estimate': width} if width else {}),
                 'thresholds_m': {'empty_below': self.p['gripper']['empty_close_finger_sum_m'], 'holding_from': self.p['gripper']['thin_object_finger_sum_m'],
                                  'calibrated': self.p['gripper']['calibrated']},
                 'observation_id': self.t.publisher.current['observation_id']}

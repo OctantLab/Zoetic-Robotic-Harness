@@ -173,6 +173,32 @@ def test_profile_grip_state_thresholds():
     assert p.grip_state([0., 0.])[0] == 'empty' and p.grip_state([.001, .001])[0] == 'thin_or_uncertain' and p.grip_state([.018, .018])[0] == 'holding'
 
 
+def test_b601_calibrated_thresholds_and_width_estimate():
+    """v0.3.1 (calibration 2026-11-09): settled empty close 1.22 mm -> empty; a 2 mm piece reads 3.2 mm -> holding, width 2.0 mm."""
+    p = robot_profile.load('b601')
+    assert p.grip_state([.0006, .00062])[0] == 'empty' and p.grip_state([.0011, .0011])[0] == 'thin_or_uncertain' and p.grip_state([.0016, .0016])[0] == 'holding'
+    w, t, c = make(); t.profile = c.p = p
+    w.fingers['left'] = [.044, .044]; w.object_width = .0212
+    r = c.grasp_and_verify({'arm': 'left', 'lift_m': .05, 'hold_ticks': 0})
+    assert r['grip_state'] == 'holding' and abs(r['object_width_estimate']['width_m'] - .020) < 2e-4, r
+    assert ('wait_ticks', {'ticks': 5}) in w.calls                       # reads the fingers only after the profile's settle time
+    w, t, c = make(); t.profile = c.p = p; w.object_width = .066         # outside the calibrated range: no width claimed
+    assert c.grasp_and_verify({'arm': 'left'})['object_width_estimate']['width_m'] is None
+
+
+def test_lift_uses_absolute_heights():
+    """A lift must reach start + lift_m even when every step ends short of its target (measured pose lags the command)."""
+    w, t, c = make(); z0 = w.pos['left'][2]; act = w.act
+    def laggy(name, args):
+        out = act(name, args)
+        if name == 'move_pose': w.pos['left'][2] -= .006                 # action ends 6 mm short; a delta from here would accumulate the loss
+        return out
+    w.act = laggy; w.object_width = .02
+    c.grasp_and_verify({'arm': 'left', 'lift_m': .08, 'hold_ticks': 0})
+    targets = [a['targets']['left'] for n, a in w.calls if n == 'move_pose']
+    assert all(x['position_mode'] == 'absolute' for x in targets) and abs(targets[-1]['position_m'][2] - (z0 + .08)) < 1e-6, targets
+
+
 if __name__ == '__main__':
     fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]; failed = 0
     for f in fns:

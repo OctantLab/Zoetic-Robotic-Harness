@@ -1,5 +1,26 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.3.1 — 2026-11-09 (B601 calibration release)
+
+Source of every number: `ora-task-compat/robodojo_generic/robots/calibration/b601-sim-20261109.json`
+(9 no-LLM bench runs, simulated B601 only; ARX X5 was not calibrated, by user decision, and is unchanged).
+
+Added
+- Calibration bench: `launch_formal.py --mode calibration --calibration-plans ... --calibration-arms ...`
+  (`calibration_gauges.py`, `calibration_bench.py`, `tools/calibration_summary.py`); `queue_runner.py` job lines may carry `--mode`.
+
+Changed (policy-visible, B601 with the composite tool set only)
+- `robots/b601.json`: empty threshold 3.0 -> 1.8 mm, holding threshold 6.0 -> 3.0 mm, `calibrated: true`.
+- `grasp_and_verify` waits at least `gripper.read_settle_ticks` (B601: 5) before reading the fingers.
+- `grasp_and_verify` / retreat lifts use absolute heights from the start pose (v0.3.0 reached 43 of 50 mm and 61 of 80 mm).
+  `lift_achieved_m` is now measured after the hold.
+- `grasp_and_verify` returns `object_width_estimate` (finger reading minus 1.2 mm, valid 2-40 mm) when the profile has a width calibration.
+- The system text gains the profile's `calibration_notes` (finger reading vs width; fingertip cannot be planned lower than about 1 cm above a support).
+
+Not changed
+- `contact_lag_m` (4 mm) was never reached in the bench; contact detection by position lag is unvalidated on B601 (see KNOWN_LIMITATIONS).
+- `--toolset classic` text and tools, and everything for `--robot arx_x5`.
+
 ## v0.3.0 — 2026-11-09
 Defaults changed: `--toolset composite` and protocol notes on. `--toolset classic --no-protocol-notes`
 reproduces the v0.2 policy-facing behaviour (manuals and tool list are byte-identical for both robots; verified).

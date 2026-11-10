@@ -25,3 +25,11 @@
 - 每轮重发三路图像和全部上下文，约 80% 的 token 花在未缓存输入上。
 - ARX 运行单个占 10–10.8 GiB 显存且运行中增长，只能两路并行。
 - B601 夹爪阈值、接触判定参数未标定（见 robots/b601.json）。
+
+## From the B601 calibration (2026-11-09, simulation)
+- Contact detection by position lag never triggered: pressing a held 100 g test piece on the table changed the lag by 1-3 mm (threshold 4 mm). With the support estimated 2 cm too low, one arm released at the commanded height and the other aborted on a planning failure. Needs a dedicated test before the criterion is changed.
+- Vertical top-down pinches failed planning at every probed point; only a 35 degree outward tilt worked, and moves higher than about 14 cm above the pinch height with that orientation fail planning.
+- Fingertips cannot be planned lower than about 1 cm above a support with the gripper closed (one pose tested): objects lower than that need `--thin-object-tools`.
+- Calibrated at two points per arm, with rigid parallel-sided pieces only; ARX X5 thresholds remain uncalibrated; nothing here was measured on a physical robot.
+- The bench's in-run colour segmentation for the camera check was wrong; the reported camera numbers come from an offline depth-based re-analysis of the kept observations.
+
