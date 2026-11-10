@@ -439,6 +439,26 @@ class Bench:
             save(self.run/'table-contact-stage.json', out)
         return {'press': out['press'], 'filters': out['filters'], 'groups': out['groups'], 'collider_count': len(out['colliders'])}
 
+    def plan_table_sweep(self, arms):
+        """Host diagnostic: closed-gripper press on the bare table at a grid of offsets around site A (is the pass-through local or everywhere?)."""
+        out = {}
+        for arm in arms:
+            A, _ = self.site(arm); rows = []; base = A['ctrl'][2] - PINCH_Z; self.grip(arm, 'close')
+            for dx in (-.09, -.06, -.03, -.015, 0., .015, .03, .06, .09):
+                for dy in (0., .05):
+                    def one():
+                        x, y = float(A['ctrl'][0] + dx), float(A['ctrl'][1] + dy)
+                        a = self.move(arm, [x, y, base + .06], A['q']); b = self.move(arm, [x, y, base + .005], None, 'contact_approach')
+                        c = self.move(arm, [x, y, base - .010], None, 'contact_approach'); tip = self.tip_point(arm)
+                        row = {'dx_mm': dx*1000, 'dy_mm': dy*1000, 'status': [a[0], b[0], c[:2]], 'tip_xy': [round(float(v), 4) for v in tip[:2]],
+                               'measured_tip_above_table_mm': round(float(tip[2] - self.table_z)*1000, 2)}
+                        try: self.ch.hold_measured([arm], gripper=False)
+                        except Exception: pass
+                        self.delta(arm, [0, 0, .06]); return row
+                    self.trial(rows, one, arm)
+            self.grip(arm, 'open'); out[arm] = rows
+        return out
+
     def plan_tracking(self, arms):
         out = {}
         for arm in arms:
