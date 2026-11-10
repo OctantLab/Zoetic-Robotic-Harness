@@ -380,6 +380,65 @@ class Bench:
             self.home()
         return out
 
+    def plan_table_contact(self, arms):
+        """Host diagnostic: do this robot's fingers physically collide with the table? Stage readback, scene queries and a press per arm."""
+        import omni.usd, omni.physx
+        from pxr import Usd, UsdGeom, UsdPhysics, PhysxSchema
+        stage = omni.usd.get_context().get_stage(); out = {'colliders': [], 'filters': [], 'groups': [], 'scene': {}, 'press': {}}
+        cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ['default', 'render', 'proxy', 'guide'])
+        def describe(prim):
+            row = {'path': str(prim.GetPath()), 'type': prim.GetTypeName(), 'instance_proxy': prim.IsInstanceProxy(), 'active': prim.IsActive()}
+            try:
+                row['enabled'] = UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get()
+                row['approximation'] = UsdPhysics.MeshCollisionAPI(prim).GetApproximationAttr().Get() if prim.HasAPI(UsdPhysics.MeshCollisionAPI) else None
+                pc = PhysxSchema.PhysxCollisionAPI(prim)
+                row['contact_offset'] = pc.GetContactOffsetAttr().Get(); row['rest_offset'] = pc.GetRestOffsetAttr().Get()
+                b = cache.ComputeWorldBound(prim).ComputeAlignedRange(); row['world_min'] = [round(float(x), 4) for x in b.GetMin()]; row['world_max'] = [round(float(x), 4) for x in b.GetMax()]
+                row['purpose'] = UsdGeom.Imageable(prim).ComputePurpose()
+            except Exception as exc: row['error'] = repr(exc)
+            return row
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+            path = str(prim.GetPath())
+            if prim.HasAPI(UsdPhysics.FilteredPairsAPI):
+                out['filters'].append({'path': path, 'targets': [str(t) for t in UsdPhysics.FilteredPairsAPI(prim).GetFilteredPairsRel().GetTargets()]})
+            if prim.IsA(UsdPhysics.CollisionGroup):
+                g = UsdPhysics.CollisionGroup(prim)
+                out['groups'].append({'path': path, 'filtered': [str(t) for t in g.GetFilteredGroupsRel().GetTargets()],
+                                      'includes': [str(t) for t in g.GetCollidersCollectionAPI().GetIncludesRel().GetTargets()]})
+            if prim.IsA(UsdPhysics.Scene):
+                out['scene'][path] = {a.GetName(): str(a.Get()) for a in prim.GetAttributes() if a.HasAuthoredValue()}
+            if prim.HasAPI(UsdPhysics.CollisionAPI) and ('/robot' in path or '/Table' in path):
+                out['colliders'].append(describe(prim))
+            if prim.HasAPI(UsdPhysics.RigidBodyAPI) and ('/robot' in path or '/Table' in path) and ('gripper' in path or '/Table' in path):
+                out['colliders'].append({'rigid_body': path, 'attrs': {a.GetName(): str(a.Get()) for a in prim.GetAttributes() if a.HasAuthoredValue() and ('physx' in a.GetName() or 'physics' in a.GetName())}})
+        save(self.run/'table-contact-stage.json', out)
+        sq = omni.physx.get_physx_scene_query_interface(); org = self.gauges.origin
+        def ray(xy):
+            h = sq.raycast_closest((float(xy[0] + org[0]), float(xy[1] + org[1]), float(self.table_z + .3 + org[2])), (0., 0., -1.), 1.0)
+            return {'hit': bool(h.get('hit')), 'collision': h.get('collision'), 'rigid_body': h.get('rigidBody'), 'z': None if not h.get('hit') else round(float(h['position'][2] - org[2]), 4)}
+        def overlap(centre, half):
+            hits = []
+            def report(hit): hits.append(str(hit.collision)); return True
+            sq.overlap_box((float(half), float(half), float(half)), tuple(float(x) for x in (np.asarray(centre) + org)), (0., 0., 0., 1.), report, False)
+            return sorted(set(hits))
+        for arm in arms:
+            A, B = self.site(arm); res = {'ray_before': {'A': ray(A['xy'])}, 'rows': []}
+            for label, site, grip in (('A_closed', A, 'close'), ('A_open', A, 'open')) + ((('B_closed', B, 'close'),) if B is not None else ()):
+                self.grip(arm, 'open'); self.move(arm, site['ctrl'] + [0, 0, .10], site['q']); self.grip(arm, grip)
+                base = site['ctrl'][2] - PINCH_Z
+                for h in (.02, .005, 0., -.005, -.012):
+                    def one():
+                        s = self.move(arm, [site['ctrl'][0], site['ctrl'][1], float(base + h)], None, 'contact_approach'); tip = self.tip_point(arm)
+                        return {'case': label, 'commanded_mm': round(h*1000, 1), 'status': s, 'measured_tip_above_table_mm': round(float(tip[2] - self.table_z)*1000, 2),
+                                'tip_xy': [round(float(x), 4) for x in tip[:2]], 'overlap_at_tip_3cm_box': [x[-60:] for x in overlap(tip, .03)], 'ray_under_tip': ray(tip[:2] + [.06, 0])}
+                    self.trial(res['rows'], one, arm)
+                try: self.ch.hold_measured([arm], gripper=False)
+                except Exception: pass
+                self.delta(arm, [0, 0, .08])
+            self.grip(arm, 'open'); out['press'][arm] = res
+            save(self.run/'table-contact-stage.json', out)
+        return {'press': out['press'], 'filters': out['filters'], 'groups': out['groups'], 'collider_count': len(out['colliders'])}
+
     def plan_tracking(self, arms):
         out = {}
         for arm in arms:
