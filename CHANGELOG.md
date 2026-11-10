@@ -1,5 +1,26 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.3.2 — 2026-11-09 (stalled-close false "holding")
+
+Found in the first LLM pilot of v0.3.1 (`generic/arrange_largest_number/formal-9e137b46`, rounds 16 and 20): `grasp_and_verify` reported
+`holding` with width estimates 13.3 and 22.9 mm while the object stayed on the table (host physics log: height change 0.0 mm).
+Cause: a close that stalls leaves the finger drive target part-way open; when the object escapes during the lift the fingers travel to that
+target and stop there. The calibration bench never produced this case (every stalled close there lifted its test piece).
+
+Changed (policy-visible, B601 with the composite tool set only)
+- `grasp_and_verify` compares the measured opening with the finger drive target. When the profile has `gripper.unresisted_margin_normalized`
+  (B601: 0.01 = 1 mm of finger sum) and the excess is below it, `grip_state` is `empty` with a `grip_state_basis`; the result always carries
+  `fingers_resisted` and `finger_excess_over_drive_target_m`. Basis: 154 lifted test pieces (2-75 mm) kept >= 3.2 mm of excess; the two false
+  readings had 0.02-0.04 mm; a real hold in the same run had 19.7 mm.
+- The `grasp_and_verify` description mentions this case.
+
+Added
+- `tools/launch_with_vram_override.py`, `tools/run_lane.sh` (host tools; a lane admitted with a lower VRAM figure records `gpu-admission-override.json`).
+
+Not changed
+- `--robot arx_x5` (no margin in its profile: same executor behaviour, so the false reading is possible there), `--toolset classic`.
+- Unit tests 17/17; not yet exercised in simulation.
+
 ## v0.3.1 — 2026-11-09 (B601 calibration release)
 
 Source of every number: `ora-task-compat/robodojo_generic/robots/calibration/b601-sim-20261109.json`

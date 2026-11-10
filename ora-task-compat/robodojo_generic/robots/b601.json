@@ -31,6 +31,8 @@
   "calibrated": true,
   "note": "simulated-robot calibration 2026-11-09 (robots/calibration/b601-sim-20261109.json): settled empty close reads at most 1.22 mm; a 2 mm test piece reads 3.2 mm; readings taken sooner than 5 ticks after closing can be up to 2.9 mm when empty",
   "read_settle_ticks": 5,
+  "unresisted_margin_normalized": 0.01,
+  "unresisted_margin_note": "grip_state is empty when measured opening exceeds the finger drive target by less than this (1 mm of finger sum). Basis: 154 lifted test pieces 2-75 mm kept at least 3.2 mm above the drive target; two stalled closes whose object stayed on the table (formal-9e137b46, 2026-11-09) read 0.02-0.04 mm",
   "width_offset_m": 0.0012,
   "width_valid_range_m": [
    0.002,

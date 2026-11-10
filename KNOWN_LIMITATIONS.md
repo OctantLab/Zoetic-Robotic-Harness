@@ -33,3 +33,8 @@
 - Calibrated at two points per arm, with rigid parallel-sided pieces only; ARX X5 thresholds remain uncalibrated; nothing here was measured on a physical robot.
 - The bench's in-run colour segmentation for the camera check was wrong; the reported camera numbers come from an offline depth-based re-analysis of the kept observations.
 
+## From the v0.3.1 LLM pilot (2026-11-09)
+- Three concurrent B601 runs with perception models do not fit: with three simulators loaded, free VRAM was 7.9 GiB and SAM3 requires 8192 MiB, so 15 SAM3 requests failed after a 180 s wait (time was credited back to the budget, but the policy got no segmentation). Runs with models stay 2-way.
+- Before v0.3.2, `grasp_and_verify` could report `holding` after a stalled close whose object escaped (see CHANGELOG v0.3.2). ARX X5 still has no margin for this check.
+- Digit tiles in arrange_largest_number are about 13 mm thick and lie flat; with the fingertip floor about 1 cm above the table most pinch attempts close on nothing.
+

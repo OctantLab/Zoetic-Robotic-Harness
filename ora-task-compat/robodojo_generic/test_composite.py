@@ -10,7 +10,7 @@ DOWN_Q = [-.5, .5, .5, .5]  # some orientation; approach axis is set through `ap
 class FakeSession:
     def __init__(self, world): self.w = world; self.config = {'robot': 'arx_x5', 'toolset': 'composite'}; self.environment = type('E', (), {})()
     def _proprioception(self):
-        return {'end_effectors': {a: {'pose_xyz_xyzw': list(self.w.pos[a]) + self.w.quat, 'gripper_finger_qpos': list(self.w.fingers[a])} for a in self.w.pos}}
+        return {'end_effectors': {a: {'pose_xyz_xyzw': list(self.w.pos[a]) + self.w.quat, 'gripper_finger_qpos': list(self.w.fingers[a]), **self.w.feedback.get(a, {})} for a in self.w.pos}}
 
 
 class World:
@@ -20,7 +20,7 @@ class World:
         # approach (+X local) pointing straight down
         self.quat = Rotation.from_matrix(np.array([[0., 1., 0.], [0., 0., -1.], [-1., 0., 0.]])).as_quat().tolist()
         self.pos = {'left': [0., 0., 1.0], 'right': [.3, 0., 1.0]}; self.fingers = {'left': [.044, .044], 'right': [.044, .044]}
-        self.reach = .6; self.contact_z = None; self.object_width = None; self.fail_descent_below = None; self.calls = []; self.close_fails = False
+        self.reach = .6; self.contact_z = None; self.object_width = None; self.fail_descent_below = None; self.calls = []; self.close_fails = False; self.feedback = {}
     def act(self, name, args):
         self.calls.append((name, args)); steps = 10; status = 'reached'; code = None; state = 'completed'
         if name in ('move_to', 'move_pose'):
@@ -184,6 +184,23 @@ def test_b601_calibrated_thresholds_and_width_estimate():
     assert ('wait_ticks', {'ticks': 5}) in w.calls                       # reads the fingers only after the profile's settle time
     w, t, c = make(); t.profile = c.p = p; w.object_width = .066         # outside the calibrated range: no width claimed
     assert c.grasp_and_verify({'arm': 'left'})['object_width_estimate']['width_m'] is None
+
+
+def test_stalled_close_that_lost_the_object_reads_empty():
+    """v0.3.2: fingers resting at the drive target frozen by a stalled close are not holding anything (formal-9e137b46 rounds 16/20)."""
+    p = robot_profile.load('b601')
+    fb = lambda measured, drive: {'gripper': measured, 'gripper_feedback': {'measured_opening_normalized': measured, 'drive_target_opening_normalized': drive}}
+    w, t, c = make(); t.profile = c.p = p; w.object_width = .0145; w.feedback['left'] = fb(.14504, .14484)   # closed freely to the frozen target
+    r = c.grasp_and_verify({'arm': 'left'})
+    assert r['grip_state'] == 'empty' and r['holding_estimate'] is False and r['fingers_resisted'] is False and 'grip_state_basis' in r, r
+    assert r['object_width_estimate']['width_m'] is None, r
+    w, t, c = make(); t.profile = c.p = p; w.object_width = .0418; w.feedback['left'] = fb(.4176, .2205)     # real hold: 19.7 mm above the target
+    r = c.grasp_and_verify({'arm': 'left'})
+    assert r['grip_state'] == 'holding' and r['fingers_resisted'] is True and abs(r['finger_excess_over_drive_target_m'] - .0197) < 2e-4, r
+    w, t, c = make(); t.profile = c.p = p; w.object_width = .0032; w.feedback['left'] = fb(.0321, 0.)        # 2 mm piece, drive fully closed
+    assert c.grasp_and_verify({'arm': 'left'})['grip_state'] == 'holding'
+    w, t, c = make(); w.object_width = .0145; w.feedback['left'] = fb(.14504, .14484)                        # profile without the margin: unchanged
+    r = c.grasp_and_verify({'arm': 'left'}); assert r['grip_state'] == 'holding' and 'fingers_resisted' not in r, r
 
 
 def test_lift_uses_absolute_heights():

@@ -69,7 +69,8 @@ def definitions(definition, interactive):
         definition('grasp_and_verify', 'Composite: close the named gripper at its current pose, lift straight up by lift_m in short '
                    'steps (stops early if a step cannot be planned), hold hold_ticks, then report measured finger positions and '
                    'grip_state: "holding" (jaws stopped clearly open), "thin_or_uncertain" (jaws nearly closed: a thin item such as a '
-                   'coin or card, or nothing) or "empty" (jaws fully closed). The gripper stays closed unless reopen_if_empty is true '
+                   'coin or card, or nothing) or "empty" (jaws fully closed, or jaws that stopped open only because an earlier stalled close left their drive there and '
+                   'nothing resists them now). The gripper stays closed unless reopen_if_empty is true '
                    'and grip_state is "empty". grip_state is not proof of a grasp; verify following from fresh RGB-D.',
                    {'arm': arm, 'lift_m': {'type': 'number', 'minimum': .01, 'maximum': .12},
                     'hold_ticks': {'type': 'integer', 'minimum': 0, 'maximum': 20},
@@ -283,7 +284,18 @@ class Composite:
         gained = self.ee(arm)['pose_xyz_xyzw'][2] - z0
         fingers = [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])]
         state, gap = self.p.grip_state(fingers)
-        g = self.p['gripper']; width = None
+        g = self.p['gripper']; width = None; resistance = {}
+        # A close that stalls leaves the finger drive target part-way open. If the object then escapes, the fingers travel to that target
+        # and stop there: an open reading with nothing between the jaws. A real hold keeps the fingers measurably above the target.
+        e = self.ee(arm); fb = e.get('gripper_feedback') or {}; margin = g.get('unresisted_margin_normalized')
+        drive = fb.get('drive_target_opening_normalized'); measured = fb.get('measured_opening_normalized', e.get('gripper'))
+        if margin is not None and drive is not None and measured is not None:
+            excess = float(measured) - float(drive); span = 2*float(g['finger_joint_range_m'][1])
+            resistance = {'finger_excess_over_drive_target_m': round(excess*span, 4), 'fingers_resisted': excess >= float(margin)}
+            if state != 'empty' and excess < float(margin):
+                state = 'empty'
+                resistance['grip_state_basis'] = ('the fingers closed freely to the drive target left by the stalled close and stopped there; '
+                                                  'nothing is holding them open')
         if g.get('width_offset_m') is not None:
             lo, hi = g.get('width_valid_range_m', [0, 1]); w = gap - float(g['width_offset_m'])
             width = {'width_m': round(w, 4) if state != 'empty' and lo - 5e-4 <= w <= hi + 1e-3 else None,
@@ -292,7 +304,7 @@ class Composite:
         if state == 'empty' and a.get('reopen_if_empty'):
             self.stage(stages, 'reopen_empty', 'set_gripper', {'targets': {arm: 'open'}})
         return {**base, 'lift_requested_m': lift, 'lift_achieved_m': round(gained, 4), 'finger_qpos_m': fingers, 'finger_sum_m': round(gap, 4),
-                'grip_state': state, 'holding_estimate': state != 'empty', **({'object_width_estimate': width} if width else {}),
+                'grip_state': state, 'holding_estimate': state != 'empty', **resistance, **({'object_width_estimate': width} if width else {}),
                 'thresholds_m': {'empty_below': self.p['gripper']['empty_close_finger_sum_m'], 'holding_from': self.p['gripper']['thin_object_finger_sum_m'],
                                  'calibrated': self.p['gripper']['calibrated']},
                 'observation_id': self.t.publisher.current['observation_id']}
