@@ -655,6 +655,40 @@ class Bench:
         self.home()
         return out
 
+    def plan_first_moves(self, arms):
+        """v0.4.3: the free-space moves from the home pose that stalled on link3/link5 contact in the v0.4.1 batch (commands taken
+        from push_T, sweep_blocks, insert_tubes and arrange_largest_number runs), each followed by a return home. Right arm: mirrored."""
+        cases = (('push_T_first', [-.32, -.23, .86], [0, .70710678, 0, .70710678]),
+                 ('sweep_first', [-.32, .04, 1.25], [.05452788, .27129434, .53909891, .7954863]),
+                 ('tubes_first', [-.28, .15, 1.2], [0, 0, .70710678, .70710678]),
+                 ('arrange_first', [-.3897, -.1735, .88], [0, .70710678, 0, .70710678]))
+        out = {}
+        for arm in arms:
+            rows = []
+            for label, pos, quat in cases:
+                if arm == 'right':
+                    # Mirror in the cell's YZ plane; the jaw axis sign is flipped so the result is a proper rotation (symmetric jaws).
+                    M = np.diag([-1., 1., 1.]); mirrored = M @ Rotation.from_quat(quat).as_matrix() @ np.diag([1., -1., 1.])
+                    pos, quat = [-pos[0], pos[1], pos[2]], [float(v) for v in Rotation.from_matrix(mirrored).as_quat()]
+                def case():
+                    t0 = time.monotonic(); c0 = self.s._clock(); q0 = [round(float(v), 3) for v in self.ee(arm).get('arm_joint_qpos', [])]
+                    res = self.call('move_pose', {'targets': {arm: {'position_mode': 'absolute', 'position_m': pos, 'orientation_mode': 'absolute_quaternion',
+                                                                     'orientation_xyzw': quat, 'interaction': 'free_space'}}})
+                    inner = ((res or {}).get('action_result') or {}).get('result') or {}; lm = inner.get('line_motion') or {}
+                    return {'case': label, 'status': inner.get('execution_status'), 'code': inner.get('failure_code'), 'action_id': inner.get('action_id'),
+                            'path_used': lm.get('path'), 'planned_fraction': lm.get('planned_fraction'), 'detour': lm.get('detour'),
+                            'blocked': lm.get('blocked'), 'alternatives': lm.get('alternatives'), 'executed': lm.get('executed'),
+                            'start_joints': q0, 'end_joints': [round(float(v), 3) for v in ((inner.get('after') or {}).get(arm) or {}).get('arm_joint_qpos', [])],
+                            'ticks': (self.s._clock() - c0)//10, 'wall_s': round(time.monotonic() - t0, 2), 'exception': (res or {}).get('bench_exception')}
+                self.trial(rows, case, arm)
+                def back():
+                    t0 = time.monotonic(); c0 = self.s._clock(); st = self.home()
+                    return {'case': label + '_home', 'status': (st or {}).get('execution_status'), 'code': (st or {}).get('failure_code'),
+                            'ticks': (self.s._clock() - c0)//10, 'wall_s': round(time.monotonic() - t0, 2)}
+                self.trial(rows, back, arm)
+            save(self.run/f'first-moves-rows-{arm}.json', rows); out[arm] = rows
+        return out
+
     def plan_truth_todos(self, arms):
         """scene_truth_todos export check: files written, mesh sizes of the gauge blocks against their known dimensions, resting height against the table."""
         t0 = time.monotonic(); r = self.call('scene_truth_todos', {}, inner=True); first = time.monotonic() - t0
