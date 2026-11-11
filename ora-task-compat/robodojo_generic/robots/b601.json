@@ -16,7 +16,7 @@
   1,
   0
  ],
- "fingertip_offset_m": 0.0075,
+ "fingertip_offset_m": 0.0,
  "pad_centre_offset_m": -0.0075,
  "finger_pad_span_m": null,
  "nominal_max_aperture_m": 0.1,
@@ -94,6 +94,7 @@
   "source_note": "manufacturer B601-RS design; not measured contact geometry"
  },
  "refined_finger_spheres": true,
+ "refined_link_spheres": true,
  "grasp_backend": "b601_oblique",
  "tool_runtime": "b601_tools",
  "resources": {
@@ -107,7 +108,7 @@
   "ROBOT": "B601",
   "LINK": "gripper_end",
   "FRAME_SENTENCE": "The B601 controlled frame is gripper_end, local +X approach and local +Y jaw axis.",
-  "FINGERTIP_CLAUSE": "B601 distal fingertip is 7.5 mm beyond gripper_end along local +X"
+  "FINGERTIP_CLAUSE": "B601 distal fingertip is at the gripper_end origin (the manufacturer finger mesh ends at local X = 0); the nominal jaw contact centre is 7.5 mm behind it (local X = -7.5 mm)"
  },
  "calibration": {
   "record": "robots/calibration/b601-sim-20261109.json",
@@ -117,7 +118,7 @@
  "calibration_notes": [
   "Measured characteristics of this simulated B601 (rigid parallel-sided test pieces 2-75 mm wide, 20-400 g):",
   "after a close has settled, finger_sum_m is the width between the jaws plus about 1.2 mm for widths of 2-40 mm (wider objects read 5-6 mm high), and an empty close reads about 1.2 mm or less; grasp_and_verify reports this as object_width_estimate.",
-  "The motion planner does not keep the fingers away from the supporting surface: fingertip targets down to the surface are accepted, and only physical contact stops the fingers. A closed gripper pressed onto a bare table stopped when its reported fingertip height read 3-4 mm below the surface height; commands 5-10 mm below the surface still ended as reached with that reading, and a command 20 mm below ended not_reached (controller_stalled).",
+  "The motion planner does not keep the fingers away from the supporting surface: fingertip targets down to the surface are accepted, and only physical contact stops the fingers. A closed gripper pressed onto a bare table in the tilted bench grasp pose stopped when its reported fingertip height read 2-3 mm above the surface height (the lower edge of the finger touches first); a command 5 mm above the surface ended as reached and a command 10 mm below ended not_reached (controller_stalled). Measured 2026-11-10 after the fingertip definition was corrected (it was 7.5 mm too far along the approach axis before v0.3.3, so earlier fingertip heights were reported too low by up to that amount).",
   "These are sensor statistics, not proof of a grasp."
  ]
 }

@@ -10,6 +10,7 @@ Only the resulting statistics (and their validity range) go into robots/<id>.jso
 Nothing here is shown to a policy; gauge poses are simulator ground truth and are
 used for host-side measurement only.
 """
+from pathlib import Path
 import json
 import math
 import shutil
@@ -493,6 +494,90 @@ class Bench:
             p = p.GetParent()
         out = {'prims': [len(a), len(b)], 'diff_count': len(diff), 'diff': diff[:80], 'joints': joints, 'articulation_roots': roots, 'table_chain': table}
         save(self.run/'robot-diff.json', out); return out
+
+    def plan_codex_replay(self, arms):
+        """Host diagnostic, no physics: feed joint targets that another controller physically executed
+        (Codex direct-control study) back through this harness's move_pose admission (solve_ik + path
+        screen) and record what it would have refused. The other arm stays at its measured joints here,
+        which differs from the source runs."""
+        from collections import Counter
+        from ora.environment.backends.robodojo import reach_check as rc
+        from ora.environment.backends.robodojo.ik import path_screen, articulation_limits
+        from ora.environment.backends.robodojo.reachability import fk_link6
+        from ora.environment.backends.robodojo.sparse_motion import within_local_envelope
+        from ora.environment.backends.robodojo.common import pose_error
+        src = Path(self.cfg.get('codex_replay_cases') or self.run.parent.parent.parent/'_ops'/'codex-replay-20261110'/'cases.json')
+        cases = json.loads(src.read_text())['cases']; budget = float(self.cfg.get('codex_replay_budget_s', 2400)); t0 = time.monotonic()
+        screens = {a: path_screen(self.s, a)[0] for a in self.s.robots}; limits = {a: np.asarray(articulation_limits(self.s, a), float) for a in self.s.robots}
+        rows = []; skipped = 0
+        def brief(solved, reason):
+            sel = solved.get('ik_selection', {}); cand = [c for c in solved.get('candidates', []) if isinstance(c, dict)]
+            jt = solved.get('joint_target')
+            return {'reason': reason, 'outcome': sel.get('outcome'), 'joint_delta_rad': solved.get('joint_delta_rad'),
+                    'candidates': len(cand), 'rejections': dict(Counter(str(c.get('rejection')) for c in cand)),
+                    'path_status': dict(Counter(str((c.get('path_clearance') or {}).get('status')) for c in cand if c.get('path_clearance'))),
+                    'joint_target': None if jt is None else [round(float(x), 5) for x in jt]}
+        def sdk_detail(a, q0, pose):
+            # why the SDK (cuRobo) IK returned no usable seed: not converged vs converged-but-infeasible (its own collision/limit check)
+            from utils.transformer import calculate_target_pose
+            from ora.environment.backends.robodojo.ik import native_pose
+            robot = self.s.robots[a]; planner = self.s.environment.robot_manager.ik_solver[robot.robot_name]
+            target = calculate_target_pose(robot.entity_origin_pose, planner.robot_origin_pose, native_pose(pose))
+            position, quaternion = planner._trans_from_world_to_base(np.asarray(planner.robot_origin_pose, dtype=np.float32), np.asarray(target, dtype=np.float32))
+            position = np.asarray(position).copy() + np.asarray(planner.frame_bias); n = int(planner.ik_solver.config.num_seeds)
+            res = planner.ik_solver.solve_pose(goal_tool_poses=planner._build_goal_pose(position, quaternion), current_state=planner._build_joint_state(q0), return_seeds=n)
+            arr = lambda v: np.asarray(v.detach().cpu().numpy(), float).reshape(-1)
+            pe, re_, ok, fe = arr(res.position_error), arr(res.rotation_error), arr(res.success) > 0, arr(res.feasible) > 0
+            pt, rt = float(planner.ik_solver.config.position_tolerance), float(planner.ik_solver.config.orientation_tolerance)
+            conv = (pe <= pt) & (re_ <= rt)
+            return {'seeds': int(len(pe)), 'success': int(ok.sum()), 'feasible': int(fe.sum()), 'converged': int(conv.sum()), 'converged_and_infeasible': int((conv & ~fe).sum()),
+                    'best_position_error_m': round(float(pe.min()), 5), 'best_rotation_error': round(float(re_.min()), 5), 'tolerances': [pt, rt]}
+        for c in cases:
+            if time.monotonic() - t0 > budget: skipped += 1; continue
+            a = c['arm']; q0 = np.asarray(c['q_start'], float); q1 = np.asarray(c['q_target'], float); row = {k: c[k] for k in ('task', 'line', 't', 'arm')}
+            try:
+                pose = fk_link6(self.s, a, q1.tolist()); start_pose = fk_link6(self.s, a, q0.tolist())
+                row['target_pose'] = [round(float(x), 5) for x in pose]; row['source_step_rad'] = round(float(np.max(np.abs(q1 - q0))), 4)
+                lim = limits[a]; row['source_target_in_limits'] = bool(np.all(q1 >= lim[:, 0] - 1e-6) and np.all(q1 <= lim[:, 1] + 1e-6))
+                ev = dict(screens[a](q0.tolist(), q1.tolist())); row['source_path_screen'] = {k: ev.get(k) for k in ('status', 'limiting_pair', 'limiting_fraction', 'min_clearance_m', 'start_clearance_m') if k in ev}
+                solved, reason = rc._solve(self.s, a, pose, q0.tolist(), local=False); row['global'] = brief(solved, reason)
+                if row['global']['joint_target'] is not None: row['global']['delta_to_source_rad'] = round(float(np.max(np.abs(np.asarray(row['global']['joint_target']) - q1))), 4)
+                if reason == 'ik_failed': row['sdk_detail'] = sdk_detail(a, q0, pose)
+                row['local_envelope'] = bool(within_local_envelope(*pose_error(pose, start_pose)))
+                if row['local_envelope']:
+                    solved, reason = rc._solve(self.s, a, pose, q0.tolist(), local=True); row['local'] = brief(solved, reason)
+            except Exception as exc: row['error'] = repr(exc)[:300]
+            rows.append(row)
+            if len(rows) % 100 == 0:
+                save(self.run/'codex-replay-rows.json', rows); print('REPLAY', len(rows), '/', len(cases), round(time.monotonic() - t0), 's', flush=True)
+        save(self.run/'codex-replay-rows.json', rows)
+        summary = {}
+        for r in rows:
+            t = summary.setdefault(r['task'], {'cases': 0, 'errors': 0, 'global': Counter(), 'local': Counter(), 'source_path_screen': Counter(), 'source_target_outside_limits': 0})
+            t['cases'] += 1
+            if 'error' in r: t['errors'] += 1; continue
+            t['global'][str(r['global']['reason'])] += 1
+            if 'local' in r: t['local'][str(r['local']['reason'])] += 1
+            t['source_path_screen'][str(r['source_path_screen'].get('status'))] += 1
+            t['source_target_outside_limits'] += not r['source_target_in_limits']
+        return {'cases_file': str(src), 'cases': len(cases), 'evaluated': len(rows), 'skipped_over_budget': skipped,
+                'summary': {k: {kk: (dict(vv) if isinstance(vv, Counter) else vv) for kk, vv in v.items()} for k, v in summary.items()},
+                'note': 'reason None = this harness would admit the same target from the same start; other arm at bench joints'}
+
+    def plan_ik_timing(self, arms):
+        """Host timing of one move_pose admission solve: SDK (cuRobo) candidates vs candidate selection + path screens."""
+        from ora.environment.backends.robodojo.ik import solve_ik, sdk_candidates, path_screen
+        from ora.environment.backends.robodojo.reachability import fk_link6
+        src = Path(self.cfg.get('codex_replay_cases') or self.run.parent.parent.parent/'_ops'/'codex-replay-20261110'/'cases.json')
+        cases = json.loads(src.read_text())['cases'][::45]; mgr = self.s.environment.robot_manager; rows = []
+        for c in cases:
+            a = c['arm']; robot = self.s.robots[a]; pose = fk_link6(self.s, a, c['q_target'])
+            t = time.monotonic(); sdk_candidates(mgr.ik_solver[robot.robot_name], np.asarray(c['q_start'], float), pose, robot.entity_origin_pose); sdk = time.monotonic() - t
+            t = time.monotonic(); solve_ik(self.s, a, pose, current=c['q_start']); full = time.monotonic() - t
+            scr = path_screen(self.s, a)[0]; t = time.monotonic(); scr(c['q_start'], c['q_target']); one = time.monotonic() - t
+            rows.append({'sdk_s': sdk, 'solve_ik_s': full, 'one_path_screen_s': one, 'step_rad': float(np.max(np.abs(np.asarray(c['q_target']) - c['q_start'])))})
+        rows = rows[2:]   # first calls include warm-up
+        return {'cases': len(rows), **{k: stats([r[k] for r in rows]) for k in ('sdk_s', 'solve_ik_s', 'one_path_screen_s', 'step_rad')}}
 
     def plan_tracking(self, arms):
         out = {}

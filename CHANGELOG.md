@@ -1,5 +1,33 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.3.3 — 2026-11-10 (B601 collision model fitted to the manufacturer meshes; fingertip definition; contact log)
+
+Trigger: Codex's direct-control study (`.isaac-test-data/work/codex-direct-six/study-20261110-ed60b0fe`) completed 5 of the 6 scenes with
+the same B601, physics and assets while bypassing this harness's planner. Replaying its 1819 executed joint targets through `move_pose`
+admission (`calibration_bench.py` plan `codex_replay`, cases in `_ops/codex-replay-20261110/cases.json`) showed v0.3.2 refusing 1022 of
+them as `ik_failed` (run `generic/deposit_coin/calibration-60ba1361`).
+
+Changed (B601 only; ARX unchanged)
+- Arm-link and palm collision spheres are fitted to the manufacturer collision STL files (`tools/build_link_spheres.py`,
+  `robot_refined/link-spheres.json`, 1174 spheres of 10-16 mm radius covering every surface sample) instead of 583 spheres of 25 mm that
+  filled each link's bounding box. `robots/b601.json` `refined_link_spheres: true`; `--coarse-link-spheres` restores the old set.
+  Measured: of 4047 joint states the arm physically occupied in the Codex runs, the old model called 2054 self-colliding (1938 of them
+  link3/link6), the new one 7. Replay admission 766 -> 1747 of 1819; `ik_failed` 1022 -> 18 (run `calibration-402f54c0`). The 18 are 14
+  low horizontal-wrist poses 8-24 mm above the table and 4 poses where Codex's run recorded a real palm/table contact (294 N).
+  The 54 remaining `self_collision_path` refusals come from the existing link3/link5 convex-hull guard, which is unchanged.
+- `fingertip_offset_m` 0.0075 -> 0. The manufacturer finger mesh ends at gripper_end local X = 0; the old value put the reported
+  fingertip 7.5 mm beyond the real one, so fingertip targets ended up to 7.5 mm higher than asked. Policy-visible text
+  (`FINGERTIP_CLAUSE`, press-on-table calibration note) updated; press re-measured in `generic/push_T/calibration-4149ed5b`
+  (stops with the reported fingertip 2-3 mm above the table in the tilted bench pose).
+- PhysX contact processing is switched on at session start (IsaacLab leaves it off without a ContactSensor, so the host contact log was
+  empty under CPU PhysX). Recorded per run in `contact-processing-setting.json`; notification only. Checked: 380k contact entries in
+  `calibration-4149ed5b` versus none before.
+- Host-only timing of every tool call in `private-tool-timing.jsonl` (wall, simulated and project seconds; never shown to the policy).
+- B601 self- and inter-arm path screens prune link pairs by bounding spheres (identical minimum, checked on random poses); one
+  admission solve takes 0.064 s median with the new spheres versus 0.057 s with the old ones.
+
+Not done: no LLM run on v0.3.3 yet; the six-scene B601 truth batch has not been rerun (user decision 2026-11-10).
+
 ## v0.3.2 — 2026-11-09 (stalled-close false "holding")
 
 Found in the first LLM pilot of v0.3.1 (`generic/arrange_largest_number/formal-9e137b46`, rounds 16 and 20): `grasp_and_verify` reported

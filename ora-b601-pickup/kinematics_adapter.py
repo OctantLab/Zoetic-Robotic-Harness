@@ -33,6 +33,17 @@ def bind_collision_screens(session):
         models[arm]=B601SelfCollisionModel.from_solver_kinematics(k,urdf_text=text,active_joint_names=robot.arm_joints_name).configure_source_mesh_guard(text)
     session._self_collision_models=models
     session._inter_arm_screen=None
+    # Same screen object upstream builds, with the pruned (identical-result) clearance; see self_collision_guard.
+    from ora.environment.backends.robodojo import ik as _ik
+    from self_collision_guard import B601InterArmScreen
+    if not getattr(_ik.inter_arm_screen,'_b601_pruned',False):
+        _original=_ik.inter_arm_screen
+        def inter_arm_screen(active):
+            screen=_original(active)
+            if type(screen).__name__=='InterArmSphereScreen' and all(isinstance(m,B601SelfCollisionModel) for m in screen._models.values()):
+                screen.__class__=B601InterArmScreen
+            return screen
+        inter_arm_screen._b601_pruned=True;_ik.inter_arm_screen=inter_arm_screen
     return {'finger_geometry':'CuRobo frozen-open lock_joints matched by path screen',
             'locked_joints':dict(k.get('lock_joints',{})),
             'additional_self_screen':'link3/link5 source collision convex-hull face-axis guard, 0.5mm margin',

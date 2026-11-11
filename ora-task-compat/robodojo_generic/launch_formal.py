@@ -45,6 +45,7 @@ def main():
     p.add_argument('--speed',choices=('standard','fast'),default='standard',help='policy CLI service tier (fast = Codex Fast / provider priority)')
     p.add_argument('--gripper-effort',type=float,default=30.,help='cloth_bench only: per-finger force limit N (asset 30, ARX X5 100)')
     p.add_argument('--bench-trials',type=str,help='cloth_bench only: JSON list of [arm,keypoint,depth_m,opening]')
+    p.add_argument('--coarse-link-spheres',action='store_true',help='use the original 30 mm AABB cell spheres for the arm links and palm instead of the manufacturer-mesh fit')
     p.add_argument('--coarse-finger-spheres',action='store_true',help='use the original 30 mm AABB finger spheres instead of the refined mesh fit')
     p.add_argument('--privileged-scene-info',action='store_true',help='ORACLE: expose live simulator ground truth via scene_truth (user-requested exception to isolation rules)')
     p.add_argument('--grasp-journal',action='store_true',help='require the policy to keep /memory/grasp-journal.md')
@@ -108,6 +109,7 @@ def main():
     if args.no_depth and args.model_backends!='disabled':raise ValueError('--no-depth needs --model-backends disabled (SAM3 and the grasp model read depth)')
     config['depth_camera']=not args.no_depth
     config['refined_finger_spheres']=bool(profile['refined_finger_spheres']) and not args.coarse_finger_spheres
+    config['refined_link_spheres']=bool(profile.get('refined_link_spheres')) and not args.coarse_link_spheres
     # Isaac Sim 5.1 SingleArticulation.dof_properties converts CUDA tensors with
     # numpy and fails under GPU physics; articulated layouts use CPU physics.
     if layout.is_file():

@@ -17,7 +17,7 @@ def initialize_imports():
 def fingerprint(robot=None):
     """Source/binary hashes for admission proofs. robot=None keeps the v0.2 set (everything);
     a robot id leaves out the other robots' asset bundles so their edits do not invalidate it."""
-    paths=list(HERE.glob('*.py'))+list(HERE.glob('*.txt'))+list((HERE/'robots').glob('*.json'))+[HERE/'robot_refined/finger-spheres.json']
+    paths=list(HERE.glob('*.py'))+list(HERE.glob('*.txt'))+list((HERE/'robots').glob('*.json'))+[HERE/'robot_refined/finger-spheres.json',HERE/'robot_refined/link-spheres.json']
     for folder in ('work/ora-codex-cli/runtime','work/ora-b601-pickup'):
         paths.extend((ROOT/folder).glob('*.py'))
     paths.extend((ROOT/'ORA/ora').rglob('*.py'))
