@@ -45,7 +45,7 @@ def main():
         channel=ActionChannel(run,session);channel.capture=recorder
         # v0.4 host-side motion options (robot-only; nothing here reads scene truth)
         _cfg=session.config;_env=session.environment;_motion={'line_motion':None}
-        _original_limit=int(_env.step_lim);_scale=float(_cfg.get('native_step_limit_scale',1.0))
+        _original_limit=int(_env.step_lim);session.original_native_step_limit=_original_limit;_scale=float(_cfg.get('native_step_limit_scale',1.0))
         if _scale!=1.0:
             # The session keeps its own copies of the limit (native ticks and physics steps); all three must move together.
             # v0.4.0 scaled only environment.step_lim and episodes still ended at the original tick count.
