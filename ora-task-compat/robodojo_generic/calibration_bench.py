@@ -683,7 +683,7 @@ class Bench:
                 self.trial(rows, case, arm)
                 def back():
                     t0 = time.monotonic(); c0 = self.s._clock(); st = self.home()
-                    return {'case': label + '_home', 'status': (st or {}).get('execution_status'), 'code': (st or {}).get('failure_code'),
+                    return {'case': label + '_home', 'status': st[0], 'code': st[1], 'end_joints': [round(float(v), 3) for v in self.ee(arm).get('arm_joint_qpos', [])],
                             'ticks': (self.s._clock() - c0)//10, 'wall_s': round(time.monotonic() - t0, 2)}
                 self.trial(rows, back, arm)
             save(self.run/f'first-moves-rows-{arm}.json', rows); out[arm] = rows

@@ -60,7 +60,9 @@ def basic_checks(session, tools, h):
     record('gripper_idempotent', {'passed': bool(b.get('no_op')) and not a.get('no_op')})
     q = {'arm': 'left', 'x_range_m': [-.3, -.2], 'y_range_m': [-.2, -.1], 'step_m': .1, 'fingertip_z_m': .80}
     call('reach_map', q); r2 = call('reach_map', q)
-    for i in range(5): call('reach_map', dict(q, fingertip_z_m=.81 + .01*i))
+    import composite_tools as _ct
+    _cap = _ct.REACH_PER_STATE_FAST if tools.session.config.get('line_motion') else _ct.REACH_PER_STATE
+    for i in range(_cap - 1): call('reach_map', dict(q, fingertip_z_m=.81 + .003*i))
     r8 = call('reach_map', dict(q, fingertip_z_m=.9))
     record('reach_map_cache_cap', {'passed': bool(r2.get('cached')) and bool(r8.get('refused'))})
     # A far, infeasible target must NOT move the arm (v0.2 moved it 40% of the way).

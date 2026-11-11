@@ -1,5 +1,15 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.5 — 2026-11-11 (contact starts, detour reach; from bench `push_T/calibration-a37a34c1`)
+
+- Elbow guard: a start already resting on the link3/link5 contact may only **leave** it (clear again within 0.16 rad, never
+  deeper than the start by 0.1 mm, no second touch). Upstream admits any path that does not get deeper, so a planned forearm roll
+  slid along the contact and stalled with 830 N. A clear start gets no tolerance at all.
+- Wrist detour: when the roll cannot begin where the wrist is, joint5 is first moved out of the contact band (±0.95 rad or 0);
+  a route may dip below both ends when the controlled frame stays 0.40 m above the table top (`DIP_FREE_ABOVE_TABLE_M`).
+- Acceptance check `reach_map_cache_cap` follows the active query limit; bench `first_moves` records the joints after each
+  return home.
+
 ## v0.4.4 — 2026-11-11 (way home around the wrist/forearm contact)
 
 - `recover_pose` drives one straight joint line and does not consult the robot screen; with joint4/joint5 on the far side of a

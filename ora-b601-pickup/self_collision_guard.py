@@ -27,8 +27,12 @@ CLEARANCE_CAP_M = .03
 #: 0 ... -0.6 mm stalled physically at about -0.3 mm with 700-1900 N on the link3/link5 pair (20+ stalls in 18 runs).
 #: The gap depends on joint4 and joint5 only; streamed tracking is within about 0.02 rad, worth roughly 0.35 mm here.
 ELBOW_HULL_ALLOWANCE_M = -.0005
-START_TOLERANCE_M = .0003     # a path may be this much deeper than its start when the start is already at the boundary
-DEEPEST_TOLERATED_M = .001   # ...but never deeper than this in the model (hull distance -0.5 mm: a pose pressed in contact)
+#: v0.4.5: a start that is already inside the model boundary (arm resting against itself after a stall) may only leave it:
+#: no sample deeper than the start by more than this, clear again within ESCAPE_RAD of joint travel, and clear from there on.
+#: v0.4.0-0.4.4 accepted any path that stayed within 1 mm of the boundary, which let the arm slide along the contact
+#: (bench calibration-a37a34c1: 830 N on link3/link5 during a planned 'clear' forearm roll that started in contact).
+START_TOLERANCE_M = .0001
+ESCAPE_RAD = .16
 
 
 class B601SelfCollisionModel(SphereSelfCollisionModel):
@@ -141,10 +145,14 @@ class B601SelfCollisionModel(SphereSelfCollisionModel):
         result = super().straight_path(start, end, **kwargs)
         # A start already at the model boundary (elbow nearly touching) must be able to move away or along it: tracking
         # noise of a few 0.01 mm otherwise blocks every move, including the way back.
-        if result.get('status') == 'self_collision' and result.get('min_clearance_m') is not None \
-                and result['min_clearance_m'] >= result.get('start_clearance_m', 0.) - START_TOLERANCE_M \
-                and result['min_clearance_m'] >= -DEEPEST_TOLERATED_M:
-            result['status'] = 'clear'; result['boundary_tolerance_applied'] = True
+        if self._hull_clearance(start) < 0:
+            # Resting against itself (link3/link5): upstream accepts any path that does not get deeper, which lets the arm
+            # slide along the contact. Only a path that leaves the contact is admitted.
+            if not self._leaves_contact(start, end):
+                result.update(status='self_collision', limiting_pair=['link3', 'link5'],
+                              contact_start_rule='start rests on the link3/link5 contact; the path must leave it, not follow it')
+            elif result.get('status') == 'self_collision' and list(result.get('limiting_pair') or []) == ['link3', 'link5']:
+                result['status'] = 'clear'; result['boundary_tolerance_applied'] = True
         result['claim_boundary'] = (
             'B601 source robot spheres plus link3/link5 convex-hull face-axis '
             'guard sampled along straight joint interpolation; finger spheres '
@@ -153,6 +161,30 @@ class B601SelfCollisionModel(SphereSelfCollisionModel):
 
 
 from ora.environment.controllers.joint_path_clearance import InterArmSphereScreen
+
+
+def _hull_clearance(self, joints):
+    gap = self._mesh_gap(tuple(float(v) for v in joints))
+    return gap + ELBOW_HULL_ALLOWANCE_M if getattr(self, '_b601_exact_hulls', None) is not None else gap - .0005
+
+
+def _leaves_contact(self, start, end, step=.02):
+    a, b = np.asarray(start, float), np.asarray(end, float)
+    first = self._hull_clearance(a)
+    span = float(np.max(np.abs(b - a))) if a.size else 0.
+    n = int(max(1, np.ceil(span / step))); free_from = None
+    for i in range(1, n + 1):
+        gap = self._hull_clearance(a + (b - a) * i / n)
+        if gap < first - START_TOLERANCE_M: return False
+        if gap >= 0:
+            if free_from is None: free_from = i
+        elif free_from is not None: return False   # touched again after getting free
+    if free_from is None: return span <= ESCAPE_RAD and self._hull_clearance(b) > first   # short move that only eases the contact
+    return free_from * span / n <= ESCAPE_RAD
+
+
+B601SelfCollisionModel._hull_clearance = _hull_clearance
+B601SelfCollisionModel._leaves_contact = _leaves_contact
 
 
 class B601InterArmScreen(InterArmSphereScreen):
