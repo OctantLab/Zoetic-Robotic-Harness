@@ -192,7 +192,7 @@ DIP_LIMIT_M = .015
 WRIST_DETOUR_JOINT4_RAD = (.65, .95, -1.0, -1.3)
 
 
-def plan_detour(session, arm, target, *, static_other_arm=True):
+def plan_detour(session, arm, target, *, static_other_arm=True, goal_joints=None):
     """Free-space route around the forearm/wrist contact: roll joint4 to a value where joint5 is unobstructed, move the other
     joints there, roll back. Used only when both the straight line and the straight joint line are refused. Each of the three
     joint segments passes the same robot screen as any other move, and the hand may not dip below both ends."""
@@ -215,19 +215,25 @@ def plan_detour(session, arm, target, *, static_other_arm=True):
                 return {'status': 'inter_arm_collision', 'inter_arm': {'min_clearance_m': value, 'limiting_links': links}}
         return {'status': 'clear', 'min_clearance_m': gap}
 
-    candidates = ik.sdk_candidates(planner, q0, target, robot.entity_origin_pose)
-    solved = ik.select_candidate_set(candidates=candidates, current=q0, limits=limits, target=target,
-                                     fk=lambda q: fk_link6(session, arm, q), jump_limit_rad=4 * np.pi,
-                                     path_clearance=endpoint, canonical_jump_limit_rad=4 * np.pi)
-    if solved['joint_target'] is None or solved['ik_selection']['outcome'] != 'admitted':
-        return {'complete': False, 'blocked': _block(solved, q0, 4 * np.pi), 'waypoints': [q0.tolist()]}
-    q1 = np.asarray(solved['joint_target'], float)
+    if goal_joints is not None:
+        q1 = np.asarray(goal_joints, float)  # a stored joint state (the way home): no IK choice to make
+    else:
+        candidates = ik.sdk_candidates(planner, q0, target, robot.entity_origin_pose)
+        solved = ik.select_candidate_set(candidates=candidates, current=q0, limits=limits, target=target,
+                                         fk=lambda q: fk_link6(session, arm, q), jump_limit_rad=4 * np.pi,
+                                         path_clearance=endpoint, canonical_jump_limit_rad=4 * np.pi)
+        if solved['joint_target'] is None or solved['ik_selection']['outcome'] != 'admitted':
+            return {'complete': False, 'blocked': _block(solved, q0, 4 * np.pi), 'waypoints': [q0.tolist()]}
+        q1 = np.asarray(solved['joint_target'], float)
     screen, _ = ik.path_screen(session, arm, static_other_arm=static_other_arm)
     tried = []
-    for via in WRIST_DETOUR_JOINT4_RAD:
-        if not limits[3, 0] + .05 <= via <= limits[3, 1] - .05: continue
-        qa, qb = q0.copy(), q1.copy(); qa[3] = qb[3] = via
-        route = [q0, qa, qb, q1]; refusal = None
+    for via in ((None,) if goal_joints is not None else ()) + WRIST_DETOUR_JOINT4_RAD:
+        if via is None: route = [q0, q1]  # the straight joint line, when it is clear after all
+        else:
+            if not limits[3, 0] + .05 <= via <= limits[3, 1] - .05: continue
+            qa, qb = q0.copy(), q1.copy(); qa[3] = qb[3] = via
+            route = [q0, qa, qb, q1]
+        refusal = None
         for first, last in zip(route, route[1:]):
             if float(np.max(np.abs(last - first))) < 1e-6: continue
             evidence = screen(first.tolist(), last.tolist())
@@ -244,7 +250,7 @@ def plan_detour(session, arm, target, *, static_other_arm=True):
         tried.append({'joint4_via_rad': via, **(refusal or {'status': 'clear'})})
         if refusal is None:
             return {'complete': True, 'blocked': None, 'fraction': 1., 'waypoints': [q.tolist() for q in route], 'joint_space': True,
-                    'detour': {'joint4_via_rad': via, 'reason': 'forearm roll moved aside so the wrist clears the forearm, then restored'},
+                    'detour': None if via is None else {'joint4_via_rad': via, 'reason': 'forearm roll moved aside so the wrist clears the forearm, then restored'},
                     'dip_below_both_ends_m': round(float(dip), 3)}
     return {'complete': False, 'waypoints': [q0.tolist()], 'blocked': {'reason': 'no_clear_wrist_detour', 'tried': tried}}
 
@@ -344,18 +350,24 @@ def execute(execution, targets, interactions, original, config):
     if axis is not None:
         return execution.finish(status='plan_rejected', strategy=None, stage='plan_validation', code=f'workspace_target_{axis}',
                                 executor=None, target_poses={arm: pose}, **common)
-    plans = {'requested': plan_line(session, arm, pose)}
-    chosen, used_pose = 'requested', pose
+    goal = (getattr(session, 'line_goal_joints', None) or {}).pop(arm, None)
+    if goal is not None:
+        # The way to a stored joint state (home) whose straight joint line is blocked by the robot itself (v0.4.4).
+        plans = {'joint_goal': plan_detour(session, arm, pose, goal_joints=goal)}
+        chosen, used_pose = 'joint_goal', pose
+    else:
+        plans = {'requested': plan_line(session, arm, pose)}
+        chosen, used_pose = 'requested', pose
     symmetric = bool(config.get('symmetric_jaw', True)) and jaws_open(session, arm, execution.before)
     # The half turn only helps when a wrist joint ran into its range; for other blocks it costs ~50 IK solves for nothing.
-    if not plans['requested']['complete'] and symmetric and (plans['requested']['blocked'] or {}).get('reason') == 'joint_branch_change':
+    if goal is None and not plans['requested']['complete'] and symmetric and (plans['requested']['blocked'] or {}).get('reason') == 'joint_branch_change':
         alt = flipped(pose, config.get('approach_axis', (1., 0., 0.)))
         plans['turned_180'] = plan_line(session, arm, alt)
         # Only a complete turned plan is used: a partial one would leave the wrist somewhere between the two orientations.
         if plans['turned_180']['complete']:
             chosen, used_pose = 'turned_180', alt
     plan = plans[chosen]
-    if not plan['complete'] and interaction == 'free_space':
+    if goal is None and not plan['complete'] and interaction == 'free_space':
         joint = plan_joint(session, arm, pose)
         plans['joint_space'] = joint
         if joint['complete']: chosen, used_pose, plan = 'joint_space', pose, joint
@@ -379,7 +391,7 @@ def execute(execution, targets, interactions, original, config):
     _remember_backtrack(session, execution.before, execution.arms)
     execution.begin([execution.arm_key(arm)])
     end_pose = used_pose if plan['complete'] else plan['poses'][-1]
-    ran = stream(execution, arm, plan['waypoints'], end_pose, segment='joint_line' if chosen in ('joint_space', 'wrist_detour') else 'line')
+    ran = stream(execution, arm, plan['waypoints'], end_pose, segment='joint_line' if chosen in ('joint_space', 'wrist_detour', 'joint_goal') else 'line')
     summary.update(executed=ran)
     full = plan['complete'] and ran['reached']
     if full: status, stage, code = 'reached', None, None
