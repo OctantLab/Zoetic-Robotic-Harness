@@ -7,7 +7,8 @@
   the first descent step was thrown 0.5 m and the tool reported `released: true`. Result also carries `grip_state_at_start`,
   `grip_state_before_open`.
 - Line moves: a streamed move is ended early only within a fifth of its own length of the target (1 mm … 10 mm). 5–11 mm
-  corrections used to end after two ticks with about half the displacement, reported as reached.
+  corrections used to end after two ticks with about half the displacement, reported as reached. Applies to moves that turn
+  the hand by less than 0.1 rad; wrist turns keep the stock 10 mm test (the tighter test cost them 8–10 ticks each).
 - `scene_truth`: unknown labels return `code: unknown_labels` with `labels_in_scene` instead of an empty object list.
 - Offline readout: `first_tick_all_condition_groups_met`, `original_tick_limit`, `met_within_original_tick_limit`;
   `original_native_score` is null (with `original_native_score_defined: false`) for tasks that register no process score.
