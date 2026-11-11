@@ -168,7 +168,20 @@ class TaskTools:
         return value
 
     def invoke(self,name,arguments):
-        """Policy-facing entry. The composite tool set adds wrappers; composites themselves call _invoke_inner."""
+        """Policy-facing entry, with host-only timing (private-tool-timing.jsonl; never shown to the policy)."""
+        import time
+        t0=time.monotonic();c0=self.session._clock();status='ok'
+        try:return self._invoke_policy(name,arguments)
+        except BaseException as exc:status=type(exc).__name__;raise
+        finally:
+            try:
+                with (self.run/'private-tool-timing.jsonl').open('a') as f:
+                    f.write(json.dumps({'tool':name,'status':status,'wall_s':round(time.monotonic()-t0,3),'sim_s':round((self.session._clock()-c0)*.004,3),
+                                        'project_s':round(time.monotonic()-self.publisher.started,3)})+'\n')
+            except Exception:pass
+
+    def _invoke_policy(self,name,arguments):
+        """The composite tool set adds wrappers; composites themselves call _invoke_inner."""
         if self.composite is None:return self._invoke_inner(name,arguments)
         from ora.agent.composition.schema_validation import validate_schema_instance
         definitions={x['name']:x for x in self._definitions}
