@@ -186,6 +186,7 @@ def plan_joint(session, arm, target, *, static_other_arm=True):
             'dip_below_both_ends_m': round(float(dip), 3)}
 
 
+SHORT_MOVE_ARRIVAL_MAX_M = .01
 DIP_LIMIT_M = .015
 #: A joint-space route may swing the controlled frame lower than both ends when it stays this far above the table top
 #: (the fingertips reach 0.23 m beyond that frame): v0.4.5, for wrist detours high in the air.
@@ -289,7 +290,18 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
     from ora.environment.backends.robodojo import motion_stall
     session = execution.session; key = execution.arm_key(arm)
     dense = densify(waypoints); last = len(dense) - 1
-    arrived = motion_stall.pose_arrival(final_pose)
+    coarse = motion_stall.pose_arrival(final_pose)
+    # v0.4.8: the stock arrival test accepts 10 mm. A 5-11 mm correction started inside that radius and was ended after two
+    # ticks with about half the commanded displacement (v0.4.6 deposit_coin/formal-8a2b394b). While streaming, a move must now
+    # come within a fifth of its own length (1 mm at least, 10 mm at most) before it is ended early; a move that stops short of
+    # that still ends when the arm is no longer moving, as before.
+    goal_xyz = np.asarray(final_pose[:3], float)
+    travel = float(np.linalg.norm(goal_xyz - np.asarray(session._proprioception()['end_effectors'][arm]['pose_xyz_xyzw'][:3], float)))
+    tight = min(SHORT_MOVE_ARRIVAL_MAX_M, max(.001, .2 * travel)) if travel >= .002 else None
+
+    def arrived(ee):
+        if not coarse(ee): return False
+        return tight is None or float(np.linalg.norm(np.asarray(ee['pose_xyz_xyzw'][:3], float) - goal_xyz)) <= tight
     state = {'idx': 0, 'prog': 0, 'still': 0, 'prev': dense[0].copy(), 'stalled': False, 'holding': False, 'end_ticks': 0, 'max_lag': 0.}
     control = {key: {'position': dense[min(1, last)].tolist()}}; state['idx'] = min(1, last)
     scale = float(getattr(session, 'line_speed_scale', 1.) or 1.)  # composites carrying a held object ask for a gentler stream
@@ -310,7 +322,7 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
             if arrived(current[arm]): return True
             if state['still'] >= 3 or state['end_ticks'] >= SETTLE_TICKS:
                 # At the end of the line and no longer moving: close enough is decided by the caller.
-                state['stalled'] = not arrived(current[arm]) and float(np.max(np.abs(dense[last] - q))) > .02
+                state['stalled'] = not coarse(current[arm]) and float(np.max(np.abs(dense[last] - q))) > .02
                 if state['stalled']:
                     control[key] = {'position': q.tolist()}; state['holding'] = True; return False
                 return True
@@ -331,7 +343,7 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
         journal=execution.journal, tracking=execution.tracking, segment=segment, reached=after_tick, budget=budget)
     execution.used += used
     after = session._proprioception()['end_effectors']
-    reached = bool(arrived(after[arm]))
+    reached = bool(coarse(after[arm]))
     distance, angle = _pose_error(final_pose, after[arm]['pose_xyz_xyzw'])
     held = (not reached) and (state['stalled'] or state['idx'] < last)
     if held and not state['holding'] and not session.is_terminal:

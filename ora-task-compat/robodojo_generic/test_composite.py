@@ -31,6 +31,7 @@ class World:
             else:
                 if self.contact_z is not None and tgt[2] < self.contact_z: tgt[2] = self.contact_z  # reports reached (within tolerance) but lags
                 self.pos[arm] = tgt.tolist()
+                if getattr(self, 'slip_below', None) is not None and tgt[2] < self.slip_below: self.fingers[arm] = [.004, .004]
         elif name == 'set_gripper':
             for arm, v in args['targets'].items():
                 if v == 'close':
@@ -99,6 +100,14 @@ def test_place_aborts_on_descent_planning_failure():
     w, t, c = make(); w.fingers['left'] = [.015, .015]; w.fail_descent_below = .96
     r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
     assert r['released'] is False and r['reason'].startswith('descent_failed') and w.fingers['left'] == [.015, .015]
+
+
+def test_place_aborts_when_fingers_close_during_descent():
+    w, t, c = make(); w.fingers['left'] = [.015, .015]; w.slip_below = .95
+    r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
+    assert r['released'] is False and r['reason'] == 'held_object_lost:descent', r
+    assert r['finger_gap_at_start_m'] == .03 and r['finger_gap_now_m'] == .008
+    assert 'set_gripper' not in names(w) and c.interrupt_round
 
 
 def test_place_contact_by_persistent_lag_then_open():
