@@ -226,14 +226,42 @@ class Composite:
         A long way home (for example joint6 unwinding 3 rad) does not fit one window; v0.3.3 reported
         native_action_budget_exhausted nine times in six runs and the policy spent a round re-sending it.
         """
+        detours = self.clear_way_home(args) if self.line else None
         out = self.raw('recover_pose', args); windows = 1
         while windows < RECOVER_WINDOWS:
             res, inner = parts(out)
             if inner.get('failure_code') != 'native_action_budget_exhausted' or (res.get('executed_physics_steps') or 0) <= 0: break
             out = self.raw('recover_pose', args); windows += 1
+        if detours and isinstance(out, dict): out = dict(out, wrist_detour_before_recover=detours)
         if windows > 1 and isinstance(out, dict):
             out = dict(out, recover_windows=windows, recover_note='continued automatically: the previous window ended while the arm was still moving')
         return out
+
+    def clear_way_home(self, args):
+        """recover_pose drives one straight joint line. When the robot's own screen refuses that line (wrist against forearm),
+        go to the stored joints by the forearm-roll detour first; the stock recovery then only confirms arrival (v0.4.4)."""
+        from ora.environment.backends.robodojo import ik
+        done = {}
+        for arm, target in (args.get('targets') or {}).items():
+            try:
+                if target != 'home' or arm not in getattr(self.s, 'home_joints', {}): continue
+                goal = [float(v) for v in self.s.home_joints[arm]]; pose = [float(v) for v in self.s.home_poses[arm]]
+                now = [float(v) for v in ik.measured_arm_joints(self.s, arm)]
+                if max(abs(a - b) for a, b in zip(now, goal)) < .02: continue
+                screen, _ = ik.path_screen(self.s, arm)
+                evidence = screen(now, goal)
+                if evidence.get('status') == 'clear': continue
+                if not hasattr(self.s, 'line_goal_joints'): self.s.line_goal_joints = {}
+                self.s.line_goal_joints[arm] = goal
+                st = status(self.raw('move_pose', {'targets': {arm: {'position_mode': 'absolute', 'position_m': pose[:3],
+                            'orientation_mode': 'absolute_quaternion', 'orientation_xyzw': pose[3:], 'interaction': 'free_space'}}}))
+                done[arm] = {'straight_joint_line': evidence.get('status'), 'limiting_pair': evidence.get('limiting_pair'),
+                             'detour_status': st.get('execution_status'), 'detour_code': st.get('failure_code')}
+            except Exception as exc:
+                done[arm] = {'error': repr(exc)[:200]}
+            finally:
+                getattr(self.s, 'line_goal_joints', {}).pop(arm, None)
+        return done or None
 
     def degradable(self, name, args):
         targets = {a: t for a, t in (args.get('targets') or {}).items() if t}

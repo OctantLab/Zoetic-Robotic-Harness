@@ -1,5 +1,14 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.4 — 2026-11-11 (way home around the wrist/forearm contact)
+
+- `recover_pose` drives one straight joint line and does not consult the robot screen; with joint4/joint5 on the far side of a
+  link3/link5 contact band it pressed into the forearm (insert_tubes rerun `formal-23c926e6`: 875-1135 N, arm left there, the
+  return-to-origin condition unmet). With line motion on, `composite_tools.recover` now screens that line first and, when it is
+  refused, reaches the stored home joints by the forearm-roll detour (`line_motion.plan_detour(goal_joints=...)`, path
+  `joint_goal`); the stock recovery then confirms arrival. Reported as `wrist_detour_before_recover`.
+- Bench plan `first_moves`: the four free-space moves from home that stalled in the v0.4.1 batch, each followed by a return home.
+
 ## v0.4.3 — 2026-11-11 (fixes from the three-model batch `_ops/b601-oracle-v041`)
 
 Findings and per-scene analyses: `_ops/b601-oracle-v041-analysis/`.
