@@ -293,6 +293,12 @@ def upstream_transport(method, path, body, auth):
     return response.status, response.getheader('Content-Type', 'application/octet-stream'), chunks()
 
 
+#: Model requests allowed inside one model call (one round). Every shell command the CLI runs costs one request.
+#: 24 was sized for the Codex models; DeepSeek models take 25-30 small steps per round (v0.4.1 batch: every
+#: deepseek-flash run lost rounds to the limit).
+DEFAULT_MAX_REQUESTS = {'deepseek': 60}
+
+
 class AuditedGateway:
     def __init__(self, audit, model, token, *, transport=upstream_transport, auth_loader=load_chatgpt_auth,
                  max_requests=24, deadline=None, reasoning_effort=None, service_tier=None):
@@ -320,9 +326,13 @@ class AuditedGateway:
             raise NativeError('provider_request_too_large')
         with self.lock:
             self.count += 1
-            if self.count > self.max_requests:
-                raise NativeError('session_budget_exhausted')
             number = self.count
+        if number > self.max_requests:
+            # v0.4.3: leave a record (before, the refusal was invisible in the audit) and name the reason to the CLI.
+            self.audit.record('native_gateway_denied', canonical({'code': 'session_budget_exhausted', 'max_requests': self.max_requests}),
+                              {'provider': provider_for(self.model)[0], 'model': self.model, 'request_number': number,
+                               'method': method, 'route': path[:300]})
+            raise NativeError('session_budget_exhausted')
         context = {'provider': provider_for(self.model)[0], 'model': self.model, 'request_number': number,
                    'method': method, 'route': path[:300]}
         self.audit.record('native_gateway_received', body, context)
@@ -480,8 +490,17 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.server.gateway.exchange(self.command, self.path, self.headers.get('Authorization'), body, status, chunk)
         except Exception:
             if not started:
-                status(502, 'application/json')
-                chunk(b'{"error":{"message":"audited_gateway_rejected","type":"gateway_error"}}')
+                import sys as _sys
+                reason = str(_sys.exc_info()[1])
+                if reason == 'session_budget_exhausted':
+                    # Not retryable: the CLI used to reconnect five times into the same refusal.
+                    status(400, 'application/json')
+                    chunk(b'{"error":{"message":"request limit for this model call reached; the call ends here. '
+                          b'Use fewer shell steps per round and return your JSON reply earlier.",'
+                          b'"type":"invalid_request_error","code":"session_request_limit"}}')
+                else:
+                    status(502, 'application/json')
+                    chunk(b'{"error":{"message":"audited_gateway_rejected","type":"gateway_error"}}')
         finally:
             self.close_connection = True
 
@@ -775,7 +794,8 @@ class NativeCodexSession:
             gateway.gateway = AuditedGateway(audit, value['model'], token, transport=transport,
                                             auth_loader=auth_loader, deadline=None,
                                             reasoning_effort=value.get('reasoning_effort'),
-                                            service_tier=value.get('service_tier'))
+                                            service_tier=value.get('service_tier'),
+                                            max_requests=int(value.get('max_requests') or DEFAULT_MAX_REQUESTS.get(provider, 24)))
             thread = threading.Thread(target=gateway.serve_forever, daemon=True)
             thread.start()
             process = None

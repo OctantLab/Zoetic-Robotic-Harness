@@ -25,7 +25,7 @@ MAX_SOURCE_CHARS = 20000
 MAX_CALLS = 80
 THINK_TIMEOUT_S = 20        # program compute time between two tool calls
 WALL_LIMIT_S = 1200
-RESULT_CHARS = 6000
+RESULT_CHARS = 24000
 LOG_LINES = 60
 BLOCKED = ('run_program', 'finish_episode')
 
@@ -41,12 +41,30 @@ _job = json.loads(_in.readline()); _logs = []
 def log(*parts):
     _logs.append(' '.join(str(p) for p in parts)[:400])
     if len(_logs) > 400: del _logs[:200]
+class Result(dict):
+    # A missing key reads as an empty Result instead of raising: tools do not all return the same fields
+    # (primitives nest under action_result.result, composites report reached / grip_state at top level).
+    def __missing__(self, key): return Result()
+def _wrap(value):
+    if isinstance(value, dict): return Result((k, _wrap(v)) for k, v in value.items())
+    if isinstance(value, list): return [_wrap(v) for v in value]
+    return value
 def call(name, arguments=None):
     _send({'call': str(name), 'arguments': arguments or {}})
     reply = json.loads(_in.readline())
     if reply.get('stop'): raise SystemExit(reply['stop'])
-    return reply['result']
-_ns = {'call': call, 'log': log, 'print': log, 'math': math, 'json': json, 'result': None, '__name__': 'program'}
+    return _wrap(reply['result'])
+def status(r):
+    # One uniform reading of any tool result.
+    inner = (r.get('action_result') or {}).get('result') or {}
+    es = inner.get('execution_status'); out = {'execution_status': es, 'failure_code': inner.get('failure_code')}
+    for key in ('reached', 'grip_state', 'released', 'refused', 'skipped', 'no_op', 'success', 'code', 'reason', 'remaining_m', 'stop_reason'):
+        if r.get(key) is not None: out[key] = r[key]
+    bad = es in ('not_reached', 'plan_rejected', 'refused', 'failed', 'cancelled') or r.get('refused') or r.get('skipped') \
+        or r.get('success') is False or r.get('reached') is False or r.get('released') is False
+    out['ok'] = not bad
+    return out
+_ns = {'call': call, 'status': status, 'log': log, 'print': log, 'math': math, 'json': json, 'result': None, '__name__': 'program'}
 try:
     exec(compile(_job['source'], 'program', 'exec'), _ns)
     _send({'done': True, 'result': _ns.get('result'), 'log': _logs})
@@ -60,7 +78,7 @@ except BaseException:
 def definitions(definition):
     return [definition('run_program', 'Run a short Python program that calls your own tools in a loop, with no model round trip between the '
                        'calls. Inside the program: call(name, arguments) invokes one of your tools (any except run_program and finish_episode) '
-                       'and returns the same result dict that tool would return to you; log(text) keeps a line for the report; assign a JSON-'
+                       'and returns the same result dict that tool would return to you; status(result) gives a uniform summary with an ok flag; log(text) keeps a line for the report; assign a JSON-'
                        'serialisable value to the variable `result` to get it back. Only the Python standard modules math and json are '
                        f'available; there is no file or network access. Limits: {MAX_CALLS} tool calls, {THINK_TIMEOUT_S} s of computation between calls. '
                        'Use it for closed loops: step toward a pose until a measured value (finger positions, pose error, in oracle runs the '
@@ -76,7 +94,10 @@ def definitions(definition):
 
 def notes():
     return ('run_program lets you send a whole closed-loop sequence in one round. Typical pattern: '
-            'r = call("move_pose", {...}); st = r["action_result"]["result"]; if st["execution_status"] != "reached": stop and report. '
+            'r = call("move_pose", {...}); st = status(r); if not st["ok"]: stop and report st. status(r) reads any tool result the same way '
+            '(ok, execution_status, failure_code, reached, grip_state, released, remaining_m ...): primitive tools nest their outcome under '
+            'action_result.result, composite tools (grasp_and_verify, carry_to, place_and_release) report reached / grip_state / released at '
+            'top level, and a repeated identical gripper command returns no_op with no action_result. A missing field reads as an empty value, not an error. '
             'Read the measured state from the result (action_result.result.after.<arm>.pose_xyz_xyzw, gripper_finger_qpos) rather than '
             'assuming the command was met. Keep programs short and put the numbers you need into `result`; long open-loop scripts that '
             'ignore failures waste the simulation tick budget.')

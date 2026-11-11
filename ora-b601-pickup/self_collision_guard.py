@@ -21,12 +21,14 @@ from ora.environment.controllers.joint_path_clearance import SphereSelfCollision
 #: as at most this value. Every decision threshold (0 for self, the inter-arm minimum) is below it, so admission is unchanged;
 #: only the reported number saturates. Saves most of the inter-arm sweep when the arms are apart.
 CLEARANCE_CAP_M = .03
-#: Exact link3/link5 hull distance at which the screen starts refusing. Joint states the arm physically occupied in the
-#: Codex direct-control runs (4047 states, 2026-11-10) reach -1.08 mm on the manufacturer hulls (PhysX colliders are
-#: simplified and contacts compress), so 0 refused real poses; beyond the allowance physics itself stops the arm.
-ELBOW_HULL_ALLOWANCE_M = .001
+#: Exact link3/link5 hull distance below which the screen refuses (negative = required positive gap).
+#: v0.4.0 allowed 1 mm of model penetration because joint states from the Codex direct-control runs reach -1.08 mm on the
+#: manufacturer hulls. Those were states pressed into contact: in the v0.4.1/0.4.2 batches every line move planned through
+#: 0 ... -0.6 mm stalled physically at about -0.3 mm with 700-1900 N on the link3/link5 pair (20+ stalls in 18 runs).
+#: The gap depends on joint4 and joint5 only; streamed tracking is within about 0.02 rad, worth roughly 0.35 mm here.
+ELBOW_HULL_ALLOWANCE_M = -.0005
 START_TOLERANCE_M = .0003     # a path may be this much deeper than its start when the start is already at the boundary
-DEEPEST_TOLERATED_M = .001   # ...but never deeper than this in the model
+DEEPEST_TOLERATED_M = .001   # ...but never deeper than this in the model (hull distance -0.5 mm: a pose pressed in contact)
 
 
 class B601SelfCollisionModel(SphereSelfCollisionModel):
@@ -126,7 +128,7 @@ class B601SelfCollisionModel(SphereSelfCollisionModel):
     def clearance(self, joints):
         gap, pair = self._sphere_clearance(joints)
         narrow = self._mesh_gap(tuple(float(v) for v in joints))
-        # v0.4: no planning margin on the exact hull distance (physics stops real contact; measured states reach -1 mm).
+        # v0.4.3: 0.5 mm planning margin on the exact hull distance (see ELBOW_HULL_ALLOWANCE_M).
         # The face-axis fallback keeps its 0.5 mm margin.
         if getattr(self, '_b601_exact_hulls', None) is None: narrow -= .0005
         else: narrow += ELBOW_HULL_ALLOWANCE_M

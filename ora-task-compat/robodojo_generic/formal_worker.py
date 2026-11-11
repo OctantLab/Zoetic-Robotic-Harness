@@ -88,7 +88,7 @@ def main():
                 'physical_grasp_carry','physical_release_retreat','home_after_mechanism')
             report.update(checks=checks,passed=all(checks.get(x,{}).get('passed') is True for x in required))
         else:
-            started=time.monotonic();feedback=[];reason='model_call_budget';waits=[];executed=[];tool_checks=[]
+            started=time.monotonic();feedback=[];reason='model_call_budget';waits=[];executed=[];tool_checks=[];digest=[]
             BUDGET_S=3600
             # Policy time = wall time minus logged host/provider waits (budget.py).
             elapsed=lambda:time.monotonic()-started-budget.credited()
@@ -103,7 +103,13 @@ def main():
                         reason='native_action_budget_exhausted' if session.abort_reason=='native_action_budget_exhausted' else 'runtime_fault'
                         break
                     before=session._clock();captures=recorder.count
-                    future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke')
+                    env_=session.environment
+                    context={'run_status':{'round':turn,'rounds_allowed':40,'rounds_left_after_this':39-turn,
+                        'policy_seconds_used':round(elapsed()),'policy_seconds_allowed':BUDGET_S,
+                        'native_control_ticks_used':int(env_.take_action_cnt[0]),'native_control_ticks_allowed':int(env_.step_lim),
+                        'note':'no new round starts after the time or round limit; one tick is 0.04 s of simulation'},
+                        'earlier_rounds':digest}
+                    future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke',context)
                     progress('waiting_for_cli',turn)
                     while not future.done():session.environment.render();time.sleep(.05)
                     response=future.result();calls.append(response['message'])
@@ -137,6 +143,12 @@ def main():
                                    **({'note':'the tool failed after physics advanced; observe before continuing'} if delta else {})}
                         feedback.append({'name':name,'arguments':arguments,'result':value});executed.append(name)
                     publisher.history({'round':turn,'report':output['report'],'tool_results':feedback})
+                    # v0.4.3: a short digest of every finished round goes into the next prompts (models that never opened /history
+                    # repeated the same queries for 26-39 rounds in the v0.4.1 batch).
+                    import program_tools as _pt
+                    digest.append({'round':turn,'judgement':str(output['report'].get('judgement',''))[:220],
+                        'next_action':str(output['report'].get('next_action',''))[:220],
+                        'tools':[_pt._brief(f['name'],f['result']) for f in feedback][:12]})
                     save(run/'token-usage.json',calls)
                     recorder.flush();progress('round_done',turn)
                     if (tools.control/'policy-finish.json').exists():reason='policy_declaration';break
