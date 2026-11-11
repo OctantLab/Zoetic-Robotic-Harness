@@ -393,6 +393,21 @@ def execute(execution, targets, interactions, original, config):
         else:
             detour = plan_detour(session, arm, pose); plans['wrist_detour'] = detour
             if detour['complete']: chosen, used_pose, plan = 'wrist_detour', pose, detour
+            elif (plan.get('blocked') or {}).get('reason') == 'self_collision_path' and plan.get('fraction', 0.) < .5:
+                # The target itself has no admissible arm configuration, and the straight line stops early at the robot's own
+                # contact band. Go as far along the requested segment as a detour can reach (v0.4.6), instead of stopping at once.
+                start = np.asarray(execution.before[arm]['pose_xyz_xyzw'], float); goal = np.asarray(pose, float)
+                turn = Slerp([0., 1.], Rotation.from_quat([start[3:], goal[3:]]))
+                for f in (.95, .9, .8, .65, .5):
+                    if f <= plan.get('fraction', 0.) + .1: break
+                    part = [*map(float, start[:3] + (goal[:3] - start[:3]) * f), *map(float, turn([f])[0].as_quat())]
+                    reach = plan_detour(session, arm, part)
+                    if reach['complete']:
+                        reach.update(complete=False, fraction=f, poses=[list(map(float, start)), part],
+                                     blocked={'reason': 'no_valid_endpoint', 'reached_fraction_by_detour': f,
+                                              'note': 'the requested pose has no admissible arm configuration; the arm goes to this fraction of the segment by a joint-space detour'})
+                        plans['wrist_detour_partial'] = reach; chosen, used_pose, plan = 'wrist_detour_partial', pose, reach
+                        break
     summary = {'path': chosen, 'planned_fraction': plan.get('fraction', 0.), 'complete_plan': plan['complete'],
                'ik_solves': sum(p.get('solves', 1) for p in plans.values()), 'blocked': plan.get('blocked'),
                'plan_timing': {name: p.get('timing') for name, p in plans.items() if p.get('timing')},
@@ -410,7 +425,7 @@ def execute(execution, targets, interactions, original, config):
     _remember_backtrack(session, execution.before, execution.arms)
     execution.begin([execution.arm_key(arm)])
     end_pose = used_pose if plan['complete'] else plan['poses'][-1]
-    ran = stream(execution, arm, plan['waypoints'], end_pose, segment='joint_line' if chosen in ('joint_space', 'wrist_detour', 'joint_goal') else 'line')
+    ran = stream(execution, arm, plan['waypoints'], end_pose, segment='joint_line' if chosen in ('joint_space', 'wrist_detour', 'wrist_detour_partial', 'joint_goal') else 'line')
     summary.update(executed=ran)
     full = plan['complete'] and ran['reached']
     if full: status, stage, code = 'reached', None, None

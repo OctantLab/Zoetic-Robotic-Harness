@@ -1,5 +1,11 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.6 — 2026-11-11
+
+- Free-space move whose target has no admissible arm configuration and whose straight line stops early at the robot's own
+  contact band: the arm now goes as far along the requested segment (95 … 50 %) as a wrist detour reaches
+  (`path = "wrist_detour_partial"`, `line_partial:no_valid_endpoint`) instead of stopping after a few centimetres.
+
 ## v0.4.5 — 2026-11-11 (contact starts, detour reach; from bench `push_T/calibration-a37a34c1`)
 
 - Elbow guard: a start already resting on the link3/link5 contact may only **leave** it (clear again within 0.16 rad, never
