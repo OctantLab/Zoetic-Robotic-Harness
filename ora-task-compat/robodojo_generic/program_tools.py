@@ -1,0 +1,198 @@
+"""run_program: a policy-written closed-loop program of this run's own tool calls (harness v0.4).
+
+The policy submits Python source. It runs in an OS sandbox (bubblewrap: no network, no host files,
+read-only interpreter, stdlib only) and can do exactly one thing to the outside world: ask the host
+to invoke one of the tools the policy already has, through the same validated, audited entry
+(`TaskTools.invoke`) and the same action channel. It adds no information and no permission; it
+removes the model round trip between tool calls so the policy can write loops that react to
+results (approach until a measured condition holds, retry with an adjusted pose, repeat a
+pick-and-place for several objects).
+
+Every program, each call it made and each result are saved under the run's `program-runs/`.
+"""
+import json
+import os
+import select
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+PYTHON = ROOT / '.tools/python/cpython-3.11-linux-x86_64-gnu'
+MAX_SOURCE_CHARS = 20000
+MAX_CALLS = 80
+THINK_TIMEOUT_S = 20        # program compute time between two tool calls
+WALL_LIMIT_S = 1200
+RESULT_CHARS = 6000
+LOG_LINES = 60
+BLOCKED = ('run_program', 'finish_episode')
+
+RUNNER = r'''
+import json, os, sys, resource, traceback, math
+_in = os.fdopen(os.dup(0), 'r', buffering=1); _out = os.dup(1)
+sys.stdin = open(os.devnull); sys.stdout = open(os.devnull, 'w'); sys.stderr = sys.stdout
+for _name, _value in (('RLIMIT_AS', 1 << 30), ('RLIMIT_CPU', 120), ('RLIMIT_NPROC', 0), ('RLIMIT_FSIZE', 0)):
+    try: resource.setrlimit(getattr(resource, _name), (_value, _value))
+    except Exception: pass
+def _send(obj): os.write(_out, (json.dumps(obj, allow_nan=False, default=str) + '\n').encode())
+_job = json.loads(_in.readline()); _logs = []
+def log(*parts):
+    _logs.append(' '.join(str(p) for p in parts)[:400])
+    if len(_logs) > 400: del _logs[:200]
+def call(name, arguments=None):
+    _send({'call': str(name), 'arguments': arguments or {}})
+    reply = json.loads(_in.readline())
+    if reply.get('stop'): raise SystemExit(reply['stop'])
+    return reply['result']
+_ns = {'call': call, 'log': log, 'print': log, 'math': math, 'json': json, 'result': None, '__name__': 'program'}
+try:
+    exec(compile(_job['source'], 'program', 'exec'), _ns)
+    _send({'done': True, 'result': _ns.get('result'), 'log': _logs})
+except SystemExit as exc:
+    _send({'done': True, 'stopped': str(exc), 'result': _ns.get('result'), 'log': _logs})
+except BaseException:
+    _send({'done': True, 'error': traceback.format_exc(limit=6)[-1500:], 'result': _ns.get('result'), 'log': _logs})
+'''
+
+
+def definitions(definition):
+    return [definition('run_program', 'Run a short Python program that calls your own tools in a loop, with no model round trip between the '
+                       'calls. Inside the program: call(name, arguments) invokes one of your tools (any except run_program and finish_episode) '
+                       'and returns the same result dict that tool would return to you; log(text) keeps a line for the report; assign a JSON-'
+                       'serialisable value to the variable `result` to get it back. Only the Python standard modules math and json are '
+                       f'available; there is no file or network access. Limits: {MAX_CALLS} tool calls, {THINK_TIMEOUT_S} s of computation between calls. '
+                       'Use it for closed loops: step toward a pose until a measured value (finger positions, pose error, in oracle runs the '
+                       'object pose from scene_truth) satisfies your condition; retry a grasp with adjusted poses; pick, carry and place '
+                       'several objects in sequence, checking each result before the next step. Tool results inside the program are exactly '
+                       'as reliable as when you call the tools yourself: check execution_status / reached / grip_state before continuing, '
+                       'and stop the program (leave the loop) when a step fails. The program consumes simulation ticks and wall time like '
+                       'the same calls made one by one.',
+                       {'purpose': {'type': 'string', 'description': 'One sentence: what the program is meant to achieve and how it decides to stop.'},
+                        'source': {'type': 'string', 'description': f'Python source, at most {MAX_SOURCE_CHARS} characters.'},
+                        'max_tool_calls': {'type': 'integer', 'minimum': 1, 'maximum': MAX_CALLS}}, ['purpose', 'source'])]
+
+
+def notes():
+    return ('run_program lets you send a whole closed-loop sequence in one round. Typical pattern: '
+            'r = call("move_pose", {...}); st = r["action_result"]["result"]; if st["execution_status"] != "reached": stop and report. '
+            'Read the measured state from the result (action_result.result.after.<arm>.pose_xyz_xyzw, gripper_finger_qpos) rather than '
+            'assuming the command was met. Keep programs short and put the numbers you need into `result`; long open-loop scripts that '
+            'ignore failures waste the simulation tick budget.')
+
+
+def sandbox_command(runner_path):
+    cmd = ['bwrap', '--die-with-parent', '--unshare-all', '--new-session', '--cap-drop', 'ALL', '--clearenv']
+    for path in ('/usr', '/lib', '/lib64'):
+        if Path(path).exists(): cmd += ['--ro-bind', path, path]
+    cmd += ['--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/etc']
+    if Path('/etc/ld.so.cache').exists(): cmd += ['--ro-bind', '/etc/ld.so.cache', '/etc/ld.so.cache']
+    cmd += ['--ro-bind', str(PYTHON), '/opt/python', '--ro-bind', str(runner_path), '/runner.py', '--chdir', '/tmp',
+            '--setenv', 'PATH', '/opt/python/bin', '--setenv', 'LD_LIBRARY_PATH', '/opt/python/lib',
+            '--setenv', 'PYTHONDONTWRITEBYTECODE', '1',
+            '/opt/python/bin/python3.11', '-I', '-S', '-B', '-u', '/runner.py']
+    return cmd
+
+
+def _read_line(proc, timeout):
+    """One protocol line from the sandbox, or None on timeout / EOF."""
+    deadline = time.monotonic() + timeout; buf = proc._program_buffer
+    while b'\n' not in buf:
+        left = deadline - time.monotonic()
+        if left <= 0: return None
+        ready, _, _ = select.select([proc.stdout], [], [], min(left, .5))
+        if not ready:
+            if proc.poll() is not None: return None
+            continue
+        chunk = os.read(proc.stdout.fileno(), 1 << 16)
+        if not chunk: return None
+        buf += chunk
+        if len(buf) > 8 << 20: return None
+    line, _, rest = bytes(buf).partition(b'\n'); proc._program_buffer = bytearray(rest)
+    return line
+
+
+def _brief(name, value):
+    """Compact per-call line for the report returned to the policy."""
+    row = {'tool': name}
+    if not isinstance(value, dict): return row
+    res = value.get('action_result') or {}; inner = res.get('result') or {}
+    for key in ('execution_status', 'failure_code'):
+        if inner.get(key) is not None: row[key] = inner[key]
+    for key in ('reached', 'grip_state', 'released', 'refused', 'skipped', 'success', 'code', 'remaining_m', 'stop_reason'):
+        if value.get(key) is not None: row[key] = value[key]
+    return row
+
+
+def run_program(tools, arguments, pump=None):
+    """Execute one policy program. ``pump`` is called while waiting so the simulator UI stays responsive."""
+    source = arguments['source']
+    if len(source) > MAX_SOURCE_CHARS: raise ValueError('program source too long')
+    limit = int(min(MAX_CALLS, arguments.get('max_tool_calls', MAX_CALLS)))
+    run = tools.run; identifier = uuid.uuid4().hex[:12]
+    folder = run / 'program-runs' / identifier; folder.mkdir(parents=True, mode=0o700)
+    runner = folder / 'runner.py'; runner.write_text(RUNNER); (folder / 'source.py').write_text(source)
+    command = sandbox_command(runner)
+    (folder / 'launch.json').write_text(json.dumps({'command': command, 'purpose': arguments.get('purpose'), 'max_tool_calls': limit}, indent=1))
+    allowed = {d['name'] for d in tools.definitions()} - set(BLOCKED)
+    started = time.monotonic(); calls = []; termination = None; final = {}
+    clock0 = tools.session._clock()
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
+    proc._program_buffer = bytearray()
+    composite = getattr(tools, 'composite', None)
+    try:
+        proc.stdin.write((json.dumps({'source': source}) + '\n').encode()); proc.stdin.flush()
+        while True:
+            line = _read_line(proc, THINK_TIMEOUT_S)
+            if pump: pump()
+            if line is None:
+                termination = 'program_exited_without_result' if proc.poll() is not None else 'compute_timeout'; break
+            try: message = json.loads(line)
+            except ValueError: termination = 'protocol_error'; break
+            if message.get('done'):
+                final = message; termination = 'error' if message.get('error') else ('stopped' if message.get('stopped') else 'completed'); break
+            name = str(message.get('call')); args = message.get('arguments')
+            stop = None
+            if len(calls) >= limit: stop = 'tool_call_limit'
+            elif time.monotonic() - started > WALL_LIMIT_S: stop = 'wall_limit'
+            elif tools.session.is_terminal: stop = 'episode_terminal'
+            if stop:
+                proc.stdin.write((json.dumps({'stop': stop}) + '\n').encode()); proc.stdin.flush(); continue
+            t0 = time.monotonic(); tick0 = tools.session._clock()
+            if name not in allowed or not isinstance(args, dict):
+                value = {'success': False, 'error': 'tool_refused', 'code': 'tool_not_available_in_program' if name not in allowed else 'arguments_not_object',
+                         'physics_advanced': False}
+            else:
+                if composite is not None: composite.interrupt_round = None  # the program decides what to do after a failed step
+                try: value = tools.invoke(name, args)
+                except Exception as exc:
+                    value = {'success': False, 'error': 'tool_refused; check schema, approved paths and current observation',
+                             'code': str(getattr(exc, 'code', type(exc).__name__)), 'field': str(getattr(exc, 'field', '')),
+                             'physics_advanced': bool(tools.session._clock() - tick0)}
+            calls.append({'name': name, 'arguments': args, 'result': value, 'wall_s': round(time.monotonic() - t0, 3),
+                          'physics_steps': tools.session._clock() - tick0})
+            if pump: pump()
+            try: payload = json.dumps({'result': value}, allow_nan=False, default=str)
+            except ValueError: payload = json.dumps({'result': {'success': False, 'error': 'result_not_serialisable'}})
+            proc.stdin.write((payload + '\n').encode()); proc.stdin.flush()
+    except BrokenPipeError:
+        termination = termination or 'program_exited_without_result'
+    finally:
+        try: proc.kill()
+        except Exception: pass
+        try: proc.wait(timeout=5)
+        except Exception: pass
+        if composite is not None: composite.interrupt_round = None
+    result_text = json.dumps(final.get('result'), default=str)
+    out = {'program_id': identifier, 'termination': termination, 'tool_calls_made': len(calls), 'tool_call_limit': limit,
+           'calls': [_brief(c['name'], c['result']) for c in calls][-MAX_CALLS:],
+           'result': final.get('result') if len(result_text) <= RESULT_CHARS else {'truncated': result_text[:RESULT_CHARS]},
+           'log': (final.get('log') or [])[-LOG_LINES:], 'error': final.get('error'), 'stopped': final.get('stopped'),
+           'physics_steps': tools.session._clock() - clock0, 'wall_seconds': round(time.monotonic() - started, 2),
+           'physics_advanced': tools.session._clock() != clock0,
+           'note': 'each call went through the same tool entry as your own calls; per-call results are not repeated here beyond status lines',
+           'observation_id': tools.publisher.current.get('observation_id')}
+    (folder / 'record.json').write_text(json.dumps({'arguments': {k: v for k, v in arguments.items() if k != 'source'}, 'calls': calls,
+                                                      'final': final, 'returned': out}, indent=1, default=str))
+    return out

@@ -301,6 +301,13 @@ def make_session(config,output_root):
                 _settings.set_bool(_key,False)
                 CONTACT_PROCESSING.update(setting=_key,before=_before,after=_settings.get(_key))
             except Exception as _exc:CONTACT_PROCESSING.update(error=repr(_exc))
+            # Kit's hang detector opens a blocking "Kit appears to be hanging" dialog when the main loop is busy for a long tool call
+            # (seen 2026-11-10 during a 174 s reach_map). Physics is paused in such waits; the dialog adds nothing and offers to send a report.
+            try:
+                import carb
+                _s=carb.settings.get_settings();_before=_s.get('/app/hangDetector/enabled');_s.set_bool('/app/hangDetector/enabled',False)
+                CONTACT_PROCESSING.update(hang_detector={'setting':'/app/hangDetector/enabled','before':_before,'after':_s.get('/app/hangDetector/enabled')})
+            except Exception as _exc:CONTACT_PROCESSING.update(hang_detector_error=repr(_exc))
             from ora.environment.backends.robodojo.common import write_json,file_hash
             write_json(self.output_root/'physx-cooking-settings.json',COOKING_SETTINGS)
             write_json(self.output_root/'contact-processing-setting.json',CONTACT_PROCESSING)

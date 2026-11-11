@@ -75,6 +75,7 @@ def reach_map(session, base_origin, args):
     if len(xs) * len(ys) > MAX_POINTS: raise ValueError(f'grid has {len(xs)*len(ys)} points; at most {MAX_POINTS}')
     base = base_origin(args['arm']) or [0., 0., 0.]
     rows = []; solves = 0; truncated = False
+    endpoint = endpoint_checker(session, args['arm']) if session.config.get('line_motion') else None
     for x in xs:
         for y in ys:
             tip = [float(x), float(y), float(args['fingertip_z_m'])]; ok = []
@@ -84,12 +85,57 @@ def reach_map(session, base_origin, args):
             for label, q in custom + families(base[:2], tip[:2]):
                 if len(ok) >= PER_POINT_HITS or solves >= MAX_SOLVES: break
                 solves += 1
-                if solve_ik(session, args['arm'], [*ee_for_tip(tip, q), *q])['ik_status'] == 'Success':
+                if endpoint is not None:
+                    hit = endpoint([*ee_for_tip(tip, q), *q])
+                    if hit is not None: ok.append({'family': label, 'orientation_xyzw': q, **hit})
+                elif solve_ik(session, args['arm'], [*ee_for_tip(tip, q), *q])['ik_status'] == 'Success':
                     ok.append({'family': label, 'orientation_xyzw': q})
             rows.append({'fingertip_m': tip, 'admitted': ok})
     return {'arm': args['arm'], 'source': 'robot IK only', 'fingertip_offset_m': FINGERTIP_M, 'points': rows,
             'ik_solves': solves, 'truncated': truncated, 'per_point_stop_after_admitted': PER_POINT_HITS,
-            'collision_certified': False}
+            'collision_certified': False,
+            **({'check': 'endpoint only: a valid arm configuration exists at the pose (joint limits, the arm against itself and against the '
+                         'other arm where it is now). The straight path from the current pose is checked when move_pose runs; it executes the part '
+                         'it can and reports what stopped it. joint_margin_rad is the smallest distance of any joint to its limit in that configuration; '
+                         'a margin under about 0.3 rad leaves little room to continue in that direction.'} if endpoint is not None else {})}
+
+
+def endpoint_checker(session, arm):
+    """Endpoint-only admission: every SDK IK seed, joint limits, FK residual, self clearance and clearance to the other arm as measured.
+
+    v0.4: the path from the current joints is no longer screened here (that took 3-7 s per pose for far targets and is what
+    move_pose's line planner answers anyway).
+    """
+    from ora.environment.backends.robodojo import ik
+    from ora.environment.backends.robodojo.reachability import fk_link6
+    manager, robot = session.environment.robot_manager, session.robots[arm]
+    planner = manager.ik_solver[robot.robot_name]
+    current = ik.measured_arm_joints(session, arm); limits = ik.articulation_limits(session, arm)
+    model = ik.self_collision_model(session, arm, planner)
+    other = ik.OTHER_ARM.get(arm); screen = held = None
+    if other in session.robots:
+        screen = ik.inter_arm_screen(session); held = ik.measured_arm_joints(session, other)
+
+    def clearance(q):
+        gap, pair = model.clearance(np.asarray(q, float))
+        if gap < 0: return {'status': 'self_collision', 'min_clearance_m': gap, 'limiting_pair': list(pair)}
+        if screen is not None:
+            between, links = screen.clearance({arm: np.asarray(q, float), other: np.asarray(held, float)})
+            if between < screen.minimum_clearance_m:
+                return {'status': 'inter_arm_collision', 'inter_arm': {'min_clearance_m': between, 'limiting_links': links}}
+        return {'status': 'clear', 'min_clearance_m': gap}
+
+    def check(pose):
+        candidates = ik.sdk_candidates(planner, current, pose, robot.entity_origin_pose)
+        solved = ik.select_candidate_set(candidates=candidates, current=current, limits=limits, target=pose,
+                                         fk=lambda q: fk_link6(session, arm, q), jump_limit_rad=4 * np.pi,
+                                         path_clearance=clearance, canonical_jump_limit_rad=4 * np.pi)
+        if solved['joint_target'] is None or solved['ik_selection']['outcome'] != 'admitted': return None
+        q = np.asarray(solved['joint_target'], float); bounds = np.asarray(limits, float)
+        margin = np.minimum(q - bounds[:, 0], bounds[:, 1] - q); i = int(np.argmin(margin))
+        return {'joint_margin_rad': round(float(margin[i]), 3), 'tightest_joint': solved['joint_names'][i]}
+
+    return check
 
 
 def surface_pinch(session, base_origin, publisher, refresh, channel, args):

@@ -62,3 +62,18 @@
 - Thresholds measured on the calibration bench before v0.3.3 (finger widths, lifts) do not depend on the fingertip offset, but any height
   that a policy or script computed from "fingertip" values in earlier runs is off by up to 7.5 mm relative to v0.3.3.
 - ARX X5 keeps its original collision spheres and GPU PhysX; it has not been audited in the same way.
+
+## From the v0.4.0 work (2026-11-10)
+- **The line executor screens the robot only.** A straight segment through a scene object, or a held object swept through something, is
+  still executed; the policy has to pick clear segments (in oracle runs it has the meshes from `scene_truth_todos`).
+- **`run_program` is unqualified for restricted runs.** The sandbox was tested offline (no host files, no network, no child processes),
+  but the formal isolation preflight with private markers has not been repeated since the tool was added.
+- **`scene_truth_todos` includes the task definition source**, so the policy can read the original success conditions (my reading of
+  "everything"; the user was told and can have it removed). It reports USD-authored physics values; the cooked PhysX collision shape of
+  a convex-decomposition collider is not available.
+- **Raised B601 bases have nothing under them in the simulation**, and the layout no longer matches earlier batches or the ARX runs.
+  Reach grids are robot-only (no scene obstacles), computed for the left arm and mirrored for the right.
+- **Elbow guard allowance (1.0 mm) comes from one data set** (4047 joint states of the Codex direct-control runs).
+- **A native tick limit scale other than 1 leaves the original episode length**; runs that needed more than the original ticks would
+  not have completed inside an upstream episode.
+- **Stream speed (1.25 rad/s, half for carries) is a setting, not a measurement** of the real B601; replace after the real-arm tests.

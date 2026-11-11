@@ -68,10 +68,23 @@ def basic_checks(session, tools, h):
     try: far = call('move_to', {'targets': {'left': {'position_m': [float(before[0]), float(before[1] - .9), float(before[2])]}}})
     except Exception as exc: far = {'refused_before_submission': type(exc).__name__}; tools.composite.interrupt_round = tools.composite.interrupt_round or 'refused before submission'
     moved = float(np.linalg.norm(np.array(ee('left')['pose_xyz_xyzw'][:3]) - before))
-    record('far_infeasible_move_not_executed', {'passed': moved < .005 and (far.get('auto_degraded') or {}).get('applied_fraction') is None
-                                                and bool(tools.composite.interrupt_round),
-                                                'moved_m': round(moved, 4), 'auto_degraded': far.get('auto_degraded'),
-                                                'interrupt_round': tools.composite.interrupt_round})
+    if tools.session.config.get('line_motion'):
+        # v0.4 line executor: the feasible part of the straight segment is executed by design. What must hold instead: the action is
+        # reported as not reached with a line_* code, the arm stopped on the requested line, and the rest of the round is interrupted.
+        inner = ((far.get('action_result') or {}).get('result') or {}); code = str(inner.get('failure_code') or '')
+        after = np.array(ee('left')['pose_xyz_xyzw'][:3]); direction = np.array([0., -1., 0.])
+        off_line = float(np.linalg.norm((after - before) - np.dot(after - before, direction)*direction))
+        record('far_infeasible_move_not_executed', {'passed': inner.get('execution_status') != 'reached' and (code.startswith('line_') or 'stall' in code)
+               and off_line < .02 and moved < .85 and bool(tools.composite.interrupt_round),
+               'semantics': 'line executor: partial execution along the requested segment, reported as not reached',
+               'moved_m': round(moved, 4), 'off_line_m': round(off_line, 4), 'failure_code': code,
+               'line_motion': {k: (inner.get('line_motion') or {}).get(k) for k in ('planned_fraction', 'blocked', 'path')},
+               'interrupt_round': tools.composite.interrupt_round})
+    else:
+        record('far_infeasible_move_not_executed', {'passed': moved < .005 and (far.get('auto_degraded') or {}).get('applied_fraction') is None
+                                                    and bool(tools.composite.interrupt_round),
+                                                    'moved_m': round(moved, 4), 'auto_degraded': far.get('auto_degraded'),
+                                                    'interrupt_round': tools.composite.interrupt_round})
     tools.composite.interrupt_round = None
     # Closing on nothing: reported empty, gripper stays closed unless asked; placement that cannot get above its target releases nothing.
     g = call('grasp_and_verify', {'arm': 'right', 'lift_m': .02, 'hold_ticks': 2})

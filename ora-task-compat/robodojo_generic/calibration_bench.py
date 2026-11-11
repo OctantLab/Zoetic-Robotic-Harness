@@ -579,6 +579,142 @@ class Bench:
         rows = rows[2:]   # first calls include warm-up
         return {'cases': len(rows), **{k: stats([r[k] for r in rows]) for k in ('sdk_s', 'solve_ik_s', 'one_path_screen_s', 'step_rad')}}
 
+    def plan_line_motion(self, arms):
+        """v0.4 line executor: straight translations, wrist turns at fixed position (dip check), an unreachable target
+        (partial execution), a wrist turn past the joint6 limit, a press onto the table (stall), and the composites built on it."""
+        out = {}
+        def path(arm):
+            """Measured controlled-frame path of the last action: deviation from the straight segment and lowest point."""
+            try:
+                trace = json.loads((self.run/self.s.last_receipt['receipt']['control_trace']['path']).read_text())['samples']
+                pts = np.array([x['measured'][arm]['pose_xyz_xyzw'][:3] for x in trace], float)
+            except Exception as exc: return {'trace_error': repr(exc)}
+            if len(pts) < 2: return {'samples': len(pts)}
+            a, b = pts[0], pts[-1]; d = b - a; L = float(np.linalg.norm(d))
+            off = np.linalg.norm(np.cross(pts - a, d/L), axis=1) if L > 1e-4 else np.linalg.norm(pts - a, axis=1)
+            return {'samples': len(pts), 'ticks': len(pts), 'length_mm': round(L*1000, 1), 'max_off_line_mm': round(float(off.max())*1000, 2),
+                    'dip_below_both_ends_mm': round(float(min(a[2], b[2]) - pts[:, 2].min())*1000, 2)}
+        def do(arm, label, target, q, interaction):
+            t0 = time.monotonic(); p0 = self.pose(arm)
+            tgt = {'position_mode': 'absolute', 'position_m': [round(float(x), 5) for x in target], 'interaction': interaction}
+            if q is None: tgt['orientation_mode'] = 'hold_current'
+            else: tgt.update(orientation_mode='absolute_quaternion', orientation_xyzw=[float(x) for x in q])
+            res = self.call('move_pose', {'targets': {arm: tgt}})
+            inner = ((res or {}).get('action_result') or {}).get('result') or {}; lm = inner.get('line_motion') or {}
+            p1 = self.pose(arm)
+            return {'case': label, 'interaction': interaction, 'status': inner.get('execution_status'), 'code': inner.get('failure_code'),
+                    'strategy': inner.get('motion_strategy'), 'path_used': lm.get('path'), 'planned_fraction': lm.get('planned_fraction'),
+                    'blocked': lm.get('blocked'), 'ik_solves': lm.get('ik_solves'), 'executed': lm.get('executed'),
+                    'end_joint_margin': lm.get('end_joint_margin'), 'moved_mm': round(float(np.linalg.norm(p1[:3] - p0[:3]))*1000, 1),
+                    'end_error_mm': round(float(np.linalg.norm(p1[:3] - np.asarray(target, float)))*1000, 2),
+                    'wall_s': round(time.monotonic() - t0, 2), 'trace': path(arm), 'exception': (res or {}).get('bench_exception')}
+        for arm in arms:
+            rows = []; A, B = self.site(arm); q = A['q']; R = Rotation.from_quat(q)
+            top = np.asarray(A['ctrl'], float) + [0, 0, .12]; low = np.asarray(A['ctrl'], float) + [0, 0, .05]
+            inward = np.array([1. if top[0] < 0 else -1., 0., 0.])
+            self.grip(arm, 'open')
+            self.trial(rows, lambda: do(arm, 'to_top', top, q, 'free_space'), arm)
+            for dist in (.05, .15):
+                self.trial(rows, lambda: do(arm, f'lateral_{int(dist*100)}cm', top + inward*dist, None, 'precision'), arm)
+                self.trial(rows, lambda: do(arm, f'lateral_back_{int(dist*100)}cm', top, None, 'free_space'), arm)
+            self.trial(rows, lambda: do(arm, 'down_to_low', low, None, 'precision'), arm)
+            # Wrist turns at a fixed low position: the stock executor could swing the hand below both ends here.
+            jaw = R.as_matrix()[:, 1]
+            for deg in (30, 60, -45):
+                turned = (Rotation.from_rotvec(math.radians(deg)*jaw)*R).as_quat()
+                self.trial(rows, lambda: do(arm, f'tilt_{deg}deg_in_place', low, turned, 'free_space'), arm)
+                self.trial(rows, lambda: do(arm, f'tilt_back_from_{deg}', low, q, 'free_space'), arm)
+            # Turn about the approach axis, twice by 170 degrees: the second turn runs into the joint6 range.
+            approach = R.as_matrix()[:, 0]; cur = R
+            for i in range(3):
+                cur = Rotation.from_rotvec(math.radians(170)*approach)*cur
+                self.trial(rows, lambda: do(arm, f'yaw_plus170_step{i+1}', low, cur.as_quat(), 'free_space'), arm)
+            self.trial(rows, lambda: do(arm, 'back_to_top', top, q, 'free_space'), arm)
+            # A target far outside the workspace along the table: expect a partial move that stops at the reach limit.
+            far = top - inward*.45
+            self.trial(rows, lambda: do(arm, 'unreachable_outward_45cm', far, None, 'precision'), arm)
+            self.trial(rows, lambda: do(arm, 'back_to_top_2', top, q, 'free_space'), arm)
+            # Press onto the table with closed jaws: expect a stall, not "reached".
+            self.grip(arm, 'close')
+            press = np.asarray(A['ctrl'], float) + [0, 0, -.03]
+            self.trial(rows, lambda: do(arm, 'press_3cm_below_contact_pose', press, None, 'contact_approach'), arm)
+            self.wait(3)
+            def after_press():
+                return {'case': 'after_press', 'tip_z_above_table_mm': round(float(self.tip_point(arm)[2] - self.table_z)*1000, 2)}
+            self.trial(rows, after_press, arm)
+            self.trial(rows, lambda: do(arm, 'retreat_to_top', top, None, 'precision'), arm)
+            self.grip(arm, 'open')
+            def composite_carry():
+                t0 = time.monotonic(); c0 = self.s._clock()
+                r = self.call('carry_to', {'arm': arm, 'position_m': [round(float(x), 4) for x in top + inward*.12]})
+                return {'case': 'carry_to_12cm', 'reached': r.get('reached'), 'remaining_m': r.get('remaining_m'), 'steps': r.get('steps'),
+                        'wall_s': round(time.monotonic() - t0, 2), 'sim_s': round((self.s._clock() - c0)*.004, 2), 'trace': path(arm)}
+            self.trial(rows, composite_carry, arm)
+            self.trial(rows, lambda: do(arm, 'return_top', top, q, 'free_space'), arm)
+            save(self.run/f'line-motion-rows-{arm}.json', rows); out[arm] = rows
+        self.home()
+        return out
+
+    def plan_truth_todos(self, arms):
+        """scene_truth_todos export check: files written, mesh sizes of the gauge blocks against their known dimensions, resting height against the table."""
+        t0 = time.monotonic(); r = self.call('scene_truth_todos', {}, inner=True); first = time.monotonic() - t0
+        t0 = time.monotonic(); r2 = self.call('scene_truth_todos', {}, inner=True); second = time.monotonic() - t0
+        if r.get('bench_exception'): return {'error': r['bench_exception']}
+        folder = self.t.publisher.public/'task'/'scene_truth_todos'
+        files = sorted(str(p.relative_to(folder)) + f' ({p.stat().st_size} B)' for p in folder.rglob('*') if p.is_file())
+        rows = []
+        for o in r.get('objects', []):
+            g = o.get('actual_geometry') or {}; now = g.get('world_now') or {}
+            rows.append({'label': o['label'], 'type': o.get('type'), 'metadata_extents': ((o.get('geometry') or {}).get('aligned_bbox') or {}).get('extents'),
+                         'physics_size': o.get('physics_size'), 'mesh_extents': (g.get('collider_bbox_object_frame_m') or {}).get('extents'),
+                         'meshes': g.get('meshes'), 'shapes': g.get('analytic_shapes'), 'lowest_z_minus_table_mm': None if 'lowest_z_m' not in now else round((now['lowest_z_m'] - self.table_z)*1000, 2),
+                         'bodies': len(g.get('bodies_and_joints') or []), 'usda': bool(g.get('usda_file')), 'error': g.get('error')})
+        return {'first_call_s': round(first, 2), 'second_call_s': round(second, 2), 'export_errors': r.get('export_errors'), 'files': len(files), 'file_list': files[:80],
+                'static_groups': {k: {kk: v.get(kk) for kk in ('meshes', 'vertices', 'analytic_shapes')} for k, v in (r.get('static_scene') or {}).items()},
+                'robots': {k: {kk: v.get(kk) for kk in ('meshes', 'vertices', 'root_prim')} for k, v in ((r.get('robots') or {}).get('geometry') or {}).items()},
+                'objects': rows, 'table': r.get('table'), 'env_origin': r.get('env_origin_stage_m')}
+
+    def plan_reach_grid(self, arms):
+        """Robot-only endpoint reach grid over the table for layout fitting: which fingertip poses each arm can hold, per orientation
+        family, with the smallest joint-limit margin. Used offline to compare robot base placements (a base shift is a shift of the query)."""
+        import pinch_tools
+        cfg = self.cfg.get('reach_grid') or {}
+        step = float(cfg.get('step_m', .05)); heights = cfg.get('heights_above_table_m', [.02, .12, .22])
+        xs = np.arange(-.75, .7501, step); ys = np.arange(-.45, .4001, step); out = {}
+        for arm in arms:
+            base = np.asarray(self.s.robots[arm].entity_origin_pose[:3], float); check = pinch_tools.endpoint_checker(self.s, arm); rows = []; t0 = time.monotonic(); solves = 0
+            for x in xs:
+                for y in ys:
+                    if np.hypot(x - base[0], y - base[1]) > .78: continue
+                    for h in heights:
+                        tip = [float(x), float(y), float(self.table_z + h)]; hit = {}
+                        for label, q in pinch_tools.families(base[:2], tip[:2]):
+                            solves += 1
+                            r = check([*pinch_tools.ee_for_tip(tip, q), *q])
+                            if r is not None: hit[label] = r['joint_margin_rad']
+                        rows.append([round(float(x), 3), round(float(y), 3), h, hit])
+            out[arm] = {'base_xyz': base.round(4).tolist(), 'points': len(rows), 'solves': solves, 'seconds': round(time.monotonic() - t0, 1)}
+            save(self.run/f'reach-grid-{arm}.json', {'arm': arm, 'base_xyz': base.tolist(), 'base_pose': [float(v) for v in self.s.robots[arm].entity_origin_pose],
+                 'table_z': self.table_z, 'step_m': step, 'heights_above_table_m': heights, 'families': [l for l, _ in pinch_tools.families(base[:2], [0., 0.])],
+                 'rows': rows, 'note': 'fingertip position; endpoint-only (joint limits, self and other-arm clearance at home); robot only'})
+        return out
+
+    def plan_reach_timing(self, arms):
+        """v0.4 endpoint-only reach_map: wall time per IK solve near and far from the current pose."""
+        out = {}
+        for arm in arms:
+            A, _ = self.site(arm); rows = []
+            for dx in (0., .1, .2):
+                x = float(A['xy'][0] + (dx if A['xy'][0] < 0 else -dx)); y = float(A['xy'][1])
+                for z in (.78, .90):
+                    t0 = time.monotonic()
+                    r = self.call('reach_map', {'arm': arm, 'x_range_m': [x - .02, x + .02], 'y_range_m': [y, y], 'fingertip_z_m': self.table_z - .765 + z, 'step_m': .02}, inner=True)
+                    rows.append({'dx': dx, 'z': z, 'wall_s': round(time.monotonic() - t0, 3), 'solves': r.get('ik_solves'),
+                                 'admitted': sum(len(p.get('admitted') or []) for p in r.get('points', [])), 'points': len(r.get('points', [])),
+                                 'check': bool(r.get('check')), 'exception': r.get('bench_exception')})
+            out[arm] = {'rows': rows, 'seconds_per_solve': stats([x['wall_s']/max(x['solves'] or 1, 1) for x in rows])}
+        return out
+
     def plan_tracking(self, arms):
         out = {}
         for arm in arms:

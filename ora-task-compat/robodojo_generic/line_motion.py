@@ -1,0 +1,345 @@
+"""Straight-line, streamed single-arm motion (harness v0.4).
+
+Why: the stock executor writes one final joint target and lets every joint drive run to it
+independently. Between two wrist orientations that path can dip far below both ends (v0.3.3:
+fingers hit the table at 186 N while the action ended "reached"), and a target whose nearest IK
+solution is more than the jump bound away is refused outright even when most of the way is fine.
+
+What this does instead, for a single-arm move_pose when the robot profile enables it:
+  1. plan: interpolate the controlled frame on a straight Cartesian line (slerp for orientation)
+     in short hops and solve IK hop by hop, each from the previous solution, each hop screened by
+     the same self / other-arm path screen as before. Planning stops at the first hop that has
+     no continuous admitted solution; everything before it is kept.
+  2. execute: stream the joint waypoints, one per native tick, paced by the measured tracking
+     error, and stop early when the arm stops making progress (obstruction).
+  3. report: reached, or how far along the line the arm got and what stopped it.
+
+When the jaws are open and the line is blocked, the same jaw line turned 180 degrees about the
+approach axis (a parallel jaw is symmetric) is planned too and used if it goes further.
+
+Robot-only: no scene geometry or simulator truth enters. Not a collision certificate for the
+scene or for a held object; it only keeps the hand on the straight segment the policy asked for.
+"""
+import math
+import numpy as np
+from scipy.spatial.transform import Rotation, Slerp
+
+HOP_M = .01             # Cartesian hop
+HOP_RAD = .06
+HOP_JOINT_LIMIT_RAD = .35  # a 10 mm hop needing more joint travel than this is an IK branch change
+DENSE_RAD = .01         # streamed waypoint spacing (max joint change)
+SPEED_RAD_PER_TICK = .05   # 1.25 rad/s at 25 Hz
+LEAD_RAD = .12          # how far the command may run ahead of the measured joints
+STALL_TICKS = 8
+STALL_STEP_RAD = .002
+SETTLE_TICKS = 15
+MAX_HOPS = 160
+
+
+def _pose_error(a, b):
+    from ora.environment.backends.robodojo.common import pose_error
+    return pose_error(a, b)
+
+
+def flipped(pose, approach_axis=(1., 0., 0.)):
+    """The same jaw line with the gripper turned 180 degrees about its approach axis."""
+    q = Rotation.from_quat(pose[3:]) * Rotation.from_rotvec(math.pi * np.asarray(approach_axis, float))
+    return [*map(float, pose[:3]), *map(float, q.as_quat())]
+
+
+def joint_margin(solved_or_limits, joints, names=None):
+    limits = np.asarray(solved_or_limits, float); q = np.asarray(joints, float)
+    margin = np.minimum(q - limits[:, 0], limits[:, 1] - q); i = int(np.argmin(margin))
+    return {'joint': (names[i] if names else f'joint{i + 1}'), 'margin_rad': round(float(margin[i]), 4),
+            'value_rad': round(float(q[i]), 4), 'limits_rad': [round(float(v), 4) for v in limits[i]]}
+
+
+def _block(solved, reference, hop_limit):
+    """Why one hop has no continuous admitted solution, in terms the policy can act on."""
+    outcome = (solved.get('ik_selection') or {}).get('outcome')
+    names = solved.get('joint_names'); limits = solved.get('joint_limits')
+    out = {'reason': outcome or 'no_solution'}
+    q = solved.get('joint_target')
+    if q is not None:  # a valid endpoint exists but only on a different IK branch
+        delta = np.asarray(q, float) - np.asarray(reference, float); i = int(np.argmax(np.abs(delta)))
+        out.update(reason='joint_branch_change', joint=names[i] if names else f'joint{i + 1}',
+                   needed_joint_change_rad=round(float(delta[i]), 3), hop_limit_rad=hop_limit)
+    if limits is not None:
+        out['at_block'] = joint_margin(limits, reference, names)
+    rows = solved.get('candidates') or []
+    counts = {}
+    for row in rows:
+        counts[row.get('rejection') or 'admitted'] = counts.get(row.get('rejection') or 'admitted', 0) + 1
+    out['candidate_rejections'] = counts
+    for row in rows:
+        clearance = row.get('path_clearance')
+        if clearance and clearance.get('status') != 'clear' and not clearance.get('not_screened'):
+            out['collision_pair'] = clearance.get('limiting_pair') or (clearance.get('inter_arm') or {}).get('limiting_links')
+            out['min_clearance_m'] = clearance.get('min_clearance_m', (clearance.get('inter_arm') or {}).get('min_clearance_m'))
+            break
+    return out
+
+
+SCREENED_CANDIDATES = 2  # per hop: the nearest IK solutions only; farther ones are other arm configurations
+
+
+def hop_solver(session, arm, static_other_arm=True):
+    """One bounded IK selection per hop, like ik.solve_ik, but the path screen is built once for the whole line and
+    only the nearest candidates are screened (v0.4 bench: screening every seed cost 1-4 s per hop near the elbow limit)."""
+    from ora.environment.backends.robodojo import ik
+    from ora.environment.backends.robodojo.reachability import fk_link6
+    manager, robot = session.environment.robot_manager, session.robots[arm]
+    planner = manager.ik_solver[robot.robot_name]; limits = ik.articulation_limits(session, arm)
+    screen, other = ik.path_screen(session, arm, static_other_arm=static_other_arm)
+    names = list(robot.arm_joints_name)
+
+    timing = {'sdk_s': 0., 'select_s': 0., 'screens': 0}
+
+    def solve(pose, current, limit):
+        import time
+        current = np.asarray(current, float); t0 = time.monotonic()
+        candidates = ik.sdk_candidates(planner, current, pose, robot.entity_origin_pose)
+        timing['sdk_s'] += time.monotonic() - t0; t0 = time.monotonic()
+        if candidates['joint_names'] != names: raise RuntimeError('SDK IK active order differs from the controlled articulation')
+        calls = [0]
+
+        def clearance(q):
+            calls[0] += 1
+            if calls[0] > SCREENED_CANDIDATES: return {'status': 'self_collision', 'not_screened': True}
+            timing['screens'] += 1
+            return screen(current.tolist(), q)
+
+        out = ik.select_candidate_set(candidates=candidates, current=current, limits=limits, target=pose,
+                                      fk=lambda q: fk_link6(session, arm, q), jump_limit_rad=limit, path_clearance=clearance,
+                                      canonical_jump_limit_rad=getattr(session, 'local_joint_jump_limit_rad', None),
+                                      screens_other_arm=other is not None)
+        timing['select_s'] += time.monotonic() - t0
+        return out
+
+    solve.timing = timing
+    return solve
+
+
+def plan_line(session, arm, target, *, start_joints=None, static_other_arm=True, max_hops=MAX_HOPS):
+    """Chain IK along the straight line from the arm's current controlled-frame pose to ``target``."""
+    from ora.environment.backends.robodojo.ik import measured_arm_joints
+    from ora.environment.backends.robodojo.reachability import fk_link6
+    solve_hop = hop_solver(session, arm, static_other_arm)
+    q0 = list(measured_arm_joints(session, arm) if start_joints is None else start_joints)
+    start = fk_link6(session, arm, q0)
+    distance, angle = _pose_error(target, start)
+    hops = int(max(1, math.ceil(max(distance / HOP_M, angle / HOP_RAD))))
+    if hops > max_hops:
+        return {'complete': False, 'fraction': 0., 'waypoints': [q0], 'poses': [list(start)], 'solves': 0,
+                'blocked': {'reason': 'line_too_long', 'hops': hops, 'max_hops': max_hops}, 'distance_m': distance, 'angle_rad': angle}
+    p0, p1 = np.asarray(start[:3], float), np.asarray(target[:3], float)
+    slerp = Slerp([0., 1.], Rotation.from_quat([start[3:], list(target[3:])]))
+
+    def pose_at(f):
+        return [*map(float, p0 + (p1 - p0) * f), *map(float, slerp([f])[0].as_quat())]
+
+    waypoints, poses, fractions, solves, blocked = [q0], [list(start)], [0.], 0, None
+    limits = names = None
+    k = 0.
+    while k < hops - 1e-9:
+        step = 1.
+        while True:
+            f = min(1., (k + step) / hops); pose = pose_at(f)
+            solved = solve_hop(pose, waypoints[-1], HOP_JOINT_LIMIT_RAD * max(step, .5))
+            solves += 1; limits = solved.get('joint_limits', limits); names = solved.get('joint_names', names)
+            ok = solved['joint_target'] is not None and solved['ik_selection']['outcome'] == 'admitted' \
+                and solved['joint_delta_rad'] <= HOP_JOINT_LIMIT_RAD
+            if ok or step <= .25: break
+            step /= 2.  # creep up to whatever stops the line
+        if not ok:
+            blocked = _block(solved, waypoints[-1], HOP_JOINT_LIMIT_RAD); break
+        waypoints.append([float(v) for v in solved['joint_target']]); poses.append(pose); fractions.append(f)
+        k += step
+    out = {'complete': blocked is None, 'fraction': round(fractions[-1], 4), 'waypoints': waypoints, 'poses': poses,
+           'solves': solves, 'blocked': blocked, 'distance_m': distance, 'angle_rad': angle, 'hops': hops,
+           'timing': {k: round(v, 3) if isinstance(v, float) else v for k, v in solve_hop.timing.items()}}
+    if limits is not None:
+        out['end_joint_margin'] = joint_margin(limits, waypoints[-1], names)
+    return out
+
+
+def plan_joint(session, arm, target, *, static_other_arm=True):
+    """Fallback for a reconfiguration no straight line can do: the stock global IK choice, then
+    the straight joint line to it, refused when the hand would dip below both of its ends."""
+    from ora.environment.backends.robodojo.ik import solve_ik, measured_arm_joints
+    from ora.environment.backends.robodojo.reachability import fk_link6
+    q0 = np.asarray(measured_arm_joints(session, arm), float)
+    solved = solve_ik(session, arm, target, static_other_arm=static_other_arm)
+    if solved['joint_target'] is None or solved['ik_selection']['outcome'] != 'admitted':
+        return {'complete': False, 'blocked': _block(solved, q0, session.global_joint_jump_limit_rad), 'waypoints': [q0.tolist()]}
+    q1 = np.asarray(solved['joint_target'], float)
+    if float(np.max(np.abs(q1 - q0))) > session.global_joint_jump_limit_rad:
+        return {'complete': False, 'blocked': _block(solved, q0, session.global_joint_jump_limit_rad), 'waypoints': [q0.tolist()]}
+    n = int(max(2, math.ceil(float(np.max(np.abs(q1 - q0))) / .1)))
+    heights = [fk_link6(session, arm, (q0 + (q1 - q0) * i / n).tolist())[2] for i in range(n + 1)]
+    dip = min(heights[0], heights[-1]) - min(heights)
+    if dip > DIP_LIMIT_M:
+        return {'complete': False, 'waypoints': [q0.tolist()],
+                'blocked': {'reason': 'joint_path_dips', 'dip_below_both_ends_m': round(float(dip), 3), 'limit_m': DIP_LIMIT_M,
+                            'advice': 'go through an intermediate pose (for example lift first, turn the wrist there, then descend)'}}
+    return {'complete': True, 'blocked': None, 'fraction': 1., 'waypoints': [q0.tolist(), q1.tolist()], 'joint_space': True,
+            'dip_below_both_ends_m': round(float(dip), 3)}
+
+
+DIP_LIMIT_M = .015
+
+
+def densify(waypoints):
+    out = [np.asarray(waypoints[0], float)]
+    for a, b in zip(waypoints[:-1], waypoints[1:]):
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        n = int(max(1, math.ceil(float(np.max(np.abs(b - a))) / DENSE_RAD)))
+        out.extend(a + (b - a) * i / n for i in range(1, n + 1))
+    return np.asarray(out)
+
+
+def stream(execution, arm, waypoints, final_pose, *, segment='line'):
+    """Drive the arm through ``waypoints``; returns how it ended. Uses the session's journaled native loop."""
+    from ora.environment.backends.robodojo import motion_stall
+    session = execution.session; key = execution.arm_key(arm)
+    dense = densify(waypoints); last = len(dense) - 1
+    arrived = motion_stall.pose_arrival(final_pose)
+    state = {'idx': 0, 'prog': 0, 'still': 0, 'prev': dense[0].copy(), 'stalled': False, 'holding': False, 'end_ticks': 0, 'max_lag': 0.}
+    control = {key: {'position': dense[min(1, last)].tolist()}}; state['idx'] = min(1, last)
+    scale = float(getattr(session, 'line_speed_scale', 1.) or 1.)  # composites carrying a held object ask for a gentler stream
+    per_tick = max(1, int(round(SPEED_RAD_PER_TICK * scale / DENSE_RAD)))
+
+    def after_tick(current):
+        q = np.asarray(current[arm]['arm_joint_qpos'], float)
+        if state['holding']: return True
+        window = dense[state['prog']:state['idx'] + 1]
+        j = state['prog'] + int(np.argmin(np.max(np.abs(window - q), axis=1)))
+        moved = float(np.max(np.abs(q - state['prev']))); state['prev'] = q
+        state['max_lag'] = max(state['max_lag'], float(np.max(np.abs(dense[state['idx']] - q))))
+        if j > state['prog'] or moved >= STALL_STEP_RAD: state['still'] = 0
+        else: state['still'] += 1
+        state['prog'] = max(state['prog'], j)
+        if state['idx'] >= last:
+            state['end_ticks'] += 1
+            if arrived(current[arm]): return True
+            if state['still'] >= 3 or state['end_ticks'] >= SETTLE_TICKS:
+                # At the end of the line and no longer moving: close enough is decided by the caller.
+                state['stalled'] = not arrived(current[arm]) and float(np.max(np.abs(dense[last] - q))) > .02
+                if state['stalled']:
+                    control[key] = {'position': q.tolist()}; state['holding'] = True; return False
+                return True
+            return False
+        if state['still'] >= STALL_TICKS:
+            state['stalled'] = True; control[key] = {'position': q.tolist()}; state['holding'] = True
+            return False
+        steps = 0
+        while state['idx'] < last and steps < per_tick and float(np.max(np.abs(dense[state['idx'] + 1] - q))) <= LEAD_RAD:
+            state['idx'] += 1; steps += 1
+        control[key] = {'position': dense[state['idx']].tolist()}
+        return False
+
+    remaining_episode = int(session.environment.step_lim) - int(session.environment.take_action_cnt[0])
+    budget = int(min(max(1, remaining_episode), math.ceil(last / per_tick) * 3 + SETTLE_TICKS + STALL_TICKS + 10))
+    used = session._run_native_control(
+        action_id=str(execution.action['action_id']), control=control, held_targets=execution.held_targets,
+        journal=execution.journal, tracking=execution.tracking, segment=segment, reached=after_tick, budget=budget)
+    execution.used += used
+    after = session._proprioception()['end_effectors']
+    reached = bool(arrived(after[arm]))
+    distance, angle = _pose_error(final_pose, after[arm]['pose_xyz_xyzw'])
+    held = (not reached) and (state['stalled'] or state['idx'] < last)
+    if held and not state['holding'] and not session.is_terminal:
+        # Budget or cancellation ended the stream mid-way: the plant must hold where the arm is, not chase the last waypoint.
+        q = [float(v) for v in after[arm]['arm_joint_qpos']]
+        retained = session.environment.robot_manager.control_manager.prev_control[0]
+        retained[key] = {**retained[key], 'position': q}
+    session.pose_targets[arm] = [float(v) for v in (after[arm]['pose_xyz_xyzw'] if held else final_pose)]
+    execution.segments[arm].append({
+        'segment': segment, 'target_pose_xyz_xyzw': [float(v) for v in final_pose], 'joint_target': dense[last].tolist(),
+        'native_actions': used, 'reached': reached, 'position_error_m': distance, 'orientation_error_rad': angle,
+        'streamed_waypoints': int(last + 1), 'commanded_waypoint': int(state['idx']), 'max_tracking_lag_rad': round(state['max_lag'], 4)})
+    return {'reached': reached, 'stalled': bool(state['stalled']), 'ticks': used, 'budget': budget,
+            'stream_fraction': round(state['prog'] / max(last, 1), 3), 'position_error_m': distance, 'orientation_error_rad': angle,
+            'budget_exhausted': used >= budget and not reached and not state['stalled']}
+
+
+def jaws_open(session, arm, measured):
+    """True when the jaw is at (or near) its open directive: nothing can be held, so the symmetric turn is free."""
+    try:
+        directive = float(session.gripper_directives[arm]); opening = float(measured[arm]['gripper'])
+    except Exception:
+        return False
+    return directive >= .6 and opening >= .5
+
+
+def execute(execution, targets, interactions, original, config):
+    """Replacement for sparse_motion._execute_pose_targets for a single-arm move_pose."""
+    from ora.environment.backends.robodojo.sparse_motion import _pose_list, _remember_backtrack
+    from ora.environment.backends.robodojo.common import workspace_violation
+    session = execution.session
+    arm = execution.arms[0]; pose = _pose_list(targets[arm]); interaction = interactions[arm]
+    common = {'interactions': interactions}
+    axis = workspace_violation(pose, session.config.get('workspace_bounds_m'))
+    if axis is not None:
+        return execution.finish(status='plan_rejected', strategy=None, stage='plan_validation', code=f'workspace_target_{axis}',
+                                executor=None, target_poses={arm: pose}, **common)
+    plans = {'requested': plan_line(session, arm, pose)}
+    chosen, used_pose = 'requested', pose
+    symmetric = bool(config.get('symmetric_jaw', True)) and jaws_open(session, arm, execution.before)
+    # The half turn only helps when a wrist joint ran into its range; for other blocks it costs ~50 IK solves for nothing.
+    if not plans['requested']['complete'] and symmetric and (plans['requested']['blocked'] or {}).get('reason') == 'joint_branch_change':
+        alt = flipped(pose, config.get('approach_axis', (1., 0., 0.)))
+        plans['turned_180'] = plan_line(session, arm, alt)
+        # Only a complete turned plan is used: a partial one would leave the wrist somewhere between the two orientations.
+        if plans['turned_180']['complete']:
+            chosen, used_pose = 'turned_180', alt
+    plan = plans[chosen]
+    if not plan['complete'] and interaction == 'free_space':
+        joint = plan_joint(session, arm, pose)
+        plans['joint_space'] = joint
+        if joint['complete']: chosen, used_pose, plan = 'joint_space', pose, joint
+    summary = {'path': chosen, 'planned_fraction': plan.get('fraction', 0.), 'complete_plan': plan['complete'],
+               'ik_solves': sum(p.get('solves', 1) for p in plans.values()), 'blocked': plan.get('blocked'),
+               'plan_timing': {name: p.get('timing') for name, p in plans.items() if p.get('timing')},
+               'alternatives': {name: {'fraction': p.get('fraction', 0.), 'blocked': p.get('blocked')} for name, p in plans.items() if name != chosen},
+               'end_joint_margin': plan.get('end_joint_margin'),
+               'note': 'hand kept on the straight segment between start and target; robot-only screen, not a scene or held-object clearance check'}
+    if chosen == 'turned_180':
+        summary['turned_180_note'] = ('jaws were open, so the gripper was turned 180 degrees about its approach axis (same jaw line); '
+                                      'the reported orientation differs from the requested one by that half turn')
+    if len(plan['waypoints']) < 2:
+        return execution.finish(status='plan_rejected', strategy='line', stage='planner',
+                                code=f"line_blocked:{(plan.get('blocked') or {}).get('reason', 'no_progress')}",
+                                executor=None, target_poses={arm: pose}, extra={'line_motion': summary}, **common)
+    _remember_backtrack(session, execution.before, execution.arms)
+    execution.begin([execution.arm_key(arm)])
+    end_pose = used_pose if plan['complete'] else plan['poses'][-1]
+    ran = stream(execution, arm, plan['waypoints'], end_pose, segment='joint_line' if chosen == 'joint_space' else 'line')
+    summary.update(executed=ran)
+    full = plan['complete'] and ran['reached']
+    if full: status, stage, code = 'reached', None, None
+    elif session.is_terminal: status, stage, code = 'not_reached', 'execution', 'episode_terminal_during_execution'
+    elif ran['stalled']: status, stage, code = 'not_reached', 'execution', 'controller_stalled'
+    elif ran['budget_exhausted']: status, stage, code = 'not_reached', 'execution', 'native_action_budget_exhausted'
+    elif not plan['complete']: status, stage, code = 'not_reached', 'planner', f"line_partial:{plan['blocked']['reason']}"
+    else: status, stage, code = 'not_reached', 'endpoint_verification', 'endpoint_residual_exceeded'
+    return execution.finish(status=status, strategy='line', stage=stage, code=code, executor=['line_stream'],
+                            target_poses={arm: used_pose}, extra={'line_motion': summary}, **common)
+
+
+def install(session, config):
+    """Route single-arm move_pose through the line executor; everything else keeps the stock path."""
+    from ora.environment.backends.robodojo import sparse_motion
+    if getattr(sparse_motion, '_rehearsal_line_installed', False): return {'installed': True, 'already': True}
+    original = sparse_motion._execute_pose_targets
+
+    def routed(execution, targets, interactions):
+        if execution.session is session and execution.action['action'] == 'move_pose' and len(execution.arms) == 1 \
+                and len(set(interactions.values())) == 1:
+            return execute(execution, targets, interactions, original, config)
+        return original(execution, targets, interactions)
+
+    sparse_motion._execute_pose_targets = routed; sparse_motion._rehearsal_line_installed = True
+    return {'installed': True, 'hop_m': HOP_M, 'hop_rad': HOP_RAD, 'hop_joint_limit_rad': HOP_JOINT_LIMIT_RAD,
+            'speed_rad_per_tick': SPEED_RAD_PER_TICK, 'lead_rad': LEAD_RAD, 'stall_ticks': STALL_TICKS,
+            'dip_limit_m': DIP_LIMIT_M, 'symmetric_jaw': bool(config.get('symmetric_jaw', True))}

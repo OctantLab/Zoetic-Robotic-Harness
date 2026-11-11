@@ -117,6 +117,25 @@ def call(run,public,prompt,*,system=None,images=(),schema=None):
             _time.sleep(delays[min(attempt,len(delays)-1)])
 
 
+TODOS_NOTE=('scene_truth_todos gives you the complete simulator description of the scene: call it once early. It writes the scene USD, every '
+    'object mesh (metres, object frame), physics properties, the layout and asset documents and the task definition source to /task/scene_truth_todos/ '
+    'and returns measured mesh sizes and current world extents per object. The sizes in asset metadata (scene_truth geometry / physics_size) are not always '
+    'the real mesh size; when they differ, the measured mesh values are the real ones. Use the meshes to choose grasp points, working faces of tools, '
+    'hole and slot positions and clearances, and the task definition to know exactly what the end state must satisfy.')
+
+
+LINE_MOTION_NOTE=('Single-arm move_pose / move_to / rotate_wrist / rotate_pitch move the controlled frame on a straight line from the current pose to the target '
+    '(orientation turns at a constant rate along the way), so the hand never swings below or beside that segment. The result carries line_motion: '
+    'planned_fraction (how much of the segment has a continuous arm configuration), blocked (what stops the rest: joint_branch_change names the joint '
+    'that would have to jump and how close it is to its limit; self_collision_path / inter_arm_collision_path name the links), end_joint_margin, and executed. '
+    'When only part of the segment can be done, that part is executed (failure_code line_partial:<reason>) and the arm stops there: read the pose reached and '
+    'continue from it, for example with a different wrist orientation or through an intermediate pose. line_blocked:<reason> means nothing moved. '
+    'With open jaws a blocked segment is retried with the gripper turned 180 degrees about its approach axis (same jaw line, path "turned_180"); the reported '
+    'orientation then differs from your request by that half turn. controller_stalled means the arm stopped moving before the end of the segment (contact or load). '
+    'carry_to, the lift in grasp_and_verify and the first part of the descent in place_and_release are each one such straight move at half speed. '
+    'This screen covers the robot only (itself and the other arm): nothing checks the table, scene objects or a held object for you, so choose segments that are clear.')
+
+
 ENVELOPE={'type':'object','properties':{'report':{'type':'object','properties':
     {k:{'type':'string'} for k in ('observation','judgement','uncertainty','needed_information','next_action','verification','previous_result')},
     'required':['observation','judgement','uncertainty','needed_information','next_action','verification','previous_result'],
@@ -139,10 +158,15 @@ def policy_call(run,publisher,tools,round_index,feedback,smoke=False):
     if tools.session.config.get('thin_object_tools'):system+='\n'+manual('THIN_OBJECT_MANUAL.txt')
     elif tools.session.config.get('reach_map_tool'):system+='\n'+manual('REACH_MANUAL.txt')
     if tools.session.config.get('privileged_scene_info'):system+='\n'+manual('PRIVILEGED_MANUAL.txt')
+    if tools.session.config.get('scene_truth_todos'):system+='\n'+TODOS_NOTE
     if tools.session.config.get('depth_camera') is False:system+='\n'+manual('NO_DEPTH_MANUAL.txt')
     if tools.session.config.get('grasp_journal'):system+='\n'+manual('GRASP_JOURNAL_MANUAL.txt')
     if tools.toolset=='composite':
-        import composite_tools;system+='\n'+composite_tools.notes({d['name'] for d in tools.definitions()})
+        import composite_tools;system+='\n'+composite_tools.notes({d['name'] for d in tools.definitions()},line=bool(tools.session.config.get('line_motion')))
+        if tools.session.config.get('line_motion'):
+            system+='\n'+LINE_MOTION_NOTE
+        if tools.session.config.get('program_tool'):
+            import program_tools;system+='\n'+program_tools.notes()
         # Measured characteristics of this robot (sensor statistics and their validity range only; v0.3.1).
         if tools.profile.get('calibration_notes'):system+='\n'+' '.join(tools.profile['calibration_notes'])
     if tools.session.config.get('protocol_notes'):
