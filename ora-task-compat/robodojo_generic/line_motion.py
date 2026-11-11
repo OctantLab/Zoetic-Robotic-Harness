@@ -187,6 +187,7 @@ def plan_joint(session, arm, target, *, static_other_arm=True):
 
 
 SHORT_MOVE_ARRIVAL_MAX_M = .01
+SHORT_MOVE_MAX_TURN_RAD = .1
 DIP_LIMIT_M = .015
 #: A joint-space route may swing the controlled frame lower than both ends when it stays this far above the table top
 #: (the fingertips reach 0.23 m beyond that frame): v0.4.5, for wrist detours high in the air.
@@ -295,9 +296,11 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
     # ticks with about half the commanded displacement (v0.4.6 deposit_coin/formal-8a2b394b). While streaming, a move must now
     # come within a fifth of its own length (1 mm at least, 10 mm at most) before it is ended early; a move that stops short of
     # that still ends when the arm is no longer moving, as before.
+    # Only for moves that are mostly a translation: a wrist turn that starts a few millimetres off its target would otherwise
+    # spend 8-10 extra ticks removing that offset (bench arrange_largest_number/calibration-84724720).
     goal_xyz = np.asarray(final_pose[:3], float)
-    travel = float(np.linalg.norm(goal_xyz - np.asarray(session._proprioception()['end_effectors'][arm]['pose_xyz_xyzw'][:3], float)))
-    tight = min(SHORT_MOVE_ARRIVAL_MAX_M, max(.001, .2 * travel)) if travel >= .002 else None
+    travel, turn = _pose_error(final_pose, session._proprioception()['end_effectors'][arm]['pose_xyz_xyzw'])
+    tight = min(SHORT_MOVE_ARRIVAL_MAX_M, max(.001, .2 * travel)) if travel >= .002 and turn < SHORT_MOVE_MAX_TURN_RAD else None
 
     def arrived(ee):
         if not coarse(ee): return False
