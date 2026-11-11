@@ -62,8 +62,38 @@ class B601SelfCollisionModel(SphereSelfCollisionModel):
         a, b = (vertices[i] @ axes.T for i in (0, 1))
         return float(max(np.max(a.min(0)-b.max(0)), np.max(b.min(0)-a.max(0))))
 
+    def _sphere_clearance(self, joints):
+        """Same minimum and pair as the upstream all-pairs sweep, pruned by per-link bounding spheres.
+
+        A link pair whose bounding spheres are farther apart than the best gap
+        found so far cannot hold the minimum, so skipping it changes nothing.
+        Needed since the mesh-fitted spheres (v0.3.3) are about 1500 per arm.
+        """
+        bounds = getattr(self, '_b601_bounds', None)
+        if bounds is None:
+            bounds = {}
+            for link, (centers, radii) in self._spheres.items():
+                mid = centers.mean(0) if len(centers) else np.zeros(3)
+                bounds[link] = (mid, float((np.linalg.norm(centers - mid, axis=1) + radii).max()) if len(centers) else 0.)
+            self._b601_bounds = bounds
+        frames = self._link_frames(joints)
+        mids = {link: frames[link][:3, :3] @ mid + frames[link][:3, 3] for link, (mid, _) in bounds.items()}
+        order = sorted((float(np.linalg.norm(mids[a] - mids[b])) - bounds[a][1] - bounds[b][1], a, b) for a, b in self.pairs)
+        worst, pair, world = np.inf, self.pairs[0], {}
+        def placed(link):
+            if link not in world:
+                centers, radii = self._spheres[link]; frame = frames[link]
+                world[link] = (centers @ frame[:3, :3].T + frame[:3, 3], radii)
+            return world[link]
+        for lower, a, b in order:
+            if lower >= worst: break
+            (ca, ra), (cb, rb) = placed(a), placed(b)
+            value = float((np.linalg.norm(ca[:, None, :] - cb[None, :, :], axis=-1) - ra[:, None] - rb[None, :]).min())
+            if value < worst: worst, pair = value, (a, b)
+        return worst, pair
+
     def clearance(self, joints):
-        gap, pair = super().clearance(joints)
+        gap, pair = self._sphere_clearance(joints)
         narrow = self._mesh_gap(tuple(float(v) for v in joints))
         # 0.5mm planning margin, independent of PhysX contact offsets.
         narrow -= .0005
@@ -79,3 +109,30 @@ class B601SelfCollisionModel(SphereSelfCollisionModel):
             'guard sampled along straight joint interpolation; finger spheres '
             'are frozen open; not scene, held-object or continuous mesh proof')
         return result
+
+
+from ora.environment.controllers.joint_path_clearance import InterArmSphereScreen
+
+
+class B601InterArmScreen(InterArmSphereScreen):
+    """Upstream inter-arm screen with the same link-bounding-sphere pruning; identical minimum."""
+
+    def _placed(self, arm, joints):
+        model = self._models[arm]; base = self._bases[arm]; frames = model._link_frames(joints); out = []
+        for link, (centers, _) in model._spheres.items():
+            frame = base @ frames[link]; world = centers @ frame[:3, :3].T + frame[:3, 3]
+            radii = model._raw_radii[link] + self._buffers[arm]
+            mid = world.mean(0); out.append((link, world, radii, mid, float((np.linalg.norm(world - mid, axis=1) + radii).max())))
+        return out
+
+    def clearance(self, joints):
+        first, second = self.arms
+        a, b = self._placed(first, joints[first]), self._placed(second, joints[second])
+        order = sorted(((float(np.linalg.norm(x[3] - y[3])) - x[4] - y[4], i, j) for i, x in enumerate(a) for j, y in enumerate(b)))
+        worst, links = np.inf, {first: a[0][0], second: b[0][0]}
+        for lower, i, j in order:
+            if lower >= worst: break
+            x, y = a[i], b[j]
+            value = float((np.linalg.norm(x[1][:, None, :] - y[1][None, :, :], axis=-1) - x[2][:, None] - y[2][None, :]).min())
+            if value < worst: worst, links = value, {first: x[0], second: y[0]}
+        return worst, links

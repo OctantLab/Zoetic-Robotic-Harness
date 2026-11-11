@@ -5,6 +5,7 @@ _installed=False
 COOKING_SETTINGS={}
 FINGER_SUPPORT_MARGIN_M=.0015
 REFINED_FINGERS={}
+CONTACT_PROCESSING={}
 from pathlib import Path as _Path
 HERE=_Path(__file__).resolve().parent
 
@@ -78,6 +79,14 @@ print(json.dumps(value))
                         data=_copy.deepcopy(data);spheres=data['robot_cfg']['kinematics']['collision_spheres']
                         for link,rows in refined.items():spheres[link]=rows
                         REFINED_FINGERS['applied']={k:len(v) for k,v in refined.items()}
+                    if REFINED_FINGERS.get('links'):
+                        # Manufacturer-mesh spheres for the arm links and palm replace
+                        # the 30 mm AABB cells that filled each link's bounding box.
+                        import json as _json,copy as _copy
+                        refined=_json.loads((HERE/'robot_refined/link-spheres.json').read_text())['spheres']
+                        data=_copy.deepcopy(data);spheres=data['robot_cfg']['kinematics']['collision_spheres']
+                        for link,rows in refined.items():spheres[link]=rows
+                        REFINED_FINGERS['links_applied']={k:len(v) for k,v in refined.items()}
                     return super()._build_robot_and_scene_cfg(data,table_height+half_thickness)
             rm.CuroboPlanner=TableSurfacePlanner
         if support_base_contact:
@@ -211,6 +220,7 @@ def make_session(config,output_root):
         assets.prepare=lambda:(assets.ROBOT,assets.VIAL)
     # B601 refined finger spheres are fitted to B601 meshes; ARX keeps its own RoboDojo spheres.
     REFINED_FINGERS['enabled']=bool(config.get('refined_finger_spheres',False)) and not arx
+    REFINED_FINGERS['links']=bool(config.get('refined_link_spheres',False)) and not arx
     if not arx and profile.get('planning',{}).get('finger_table_radius_m') is not None and not config.get('no_finger_table_contact'):
         import planning_support
         planning_support.FINGER_TABLE['radius_m']=float(profile['planning']['finger_table_radius_m'])
@@ -282,9 +292,19 @@ def make_session(config,output_root):
                 (self.output_root/'source-manifest.json').unlink()
             else:result=super().start()
             install_finger_support_margin()
+            # IsaacLab's SimulationContext disables PhysX contact processing unless a ContactSensor exists, which
+            # leaves the host contact log empty (CPU PhysX, found 2026-11-10). Same switch ContactSensor.__init__ sets;
+            # notification only -- no collider, material or drive is touched.
+            try:
+                import carb
+                _settings=carb.settings.get_settings();_key='/physics/disableContactProcessing';_before=_settings.get(_key)
+                _settings.set_bool(_key,False)
+                CONTACT_PROCESSING.update(setting=_key,before=_before,after=_settings.get(_key))
+            except Exception as _exc:CONTACT_PROCESSING.update(error=repr(_exc))
             from ora.environment.backends.robodojo.common import write_json,file_hash
             write_json(self.output_root/'physx-cooking-settings.json',COOKING_SETTINGS)
-            write_json(self.output_root/'finger-sphere-calibration.json',{'enabled':REFINED_FINGERS.get('enabled',False),'applied':REFINED_FINGERS.get('applied'),
+            write_json(self.output_root/'contact-processing-setting.json',CONTACT_PROCESSING)
+            write_json(self.output_root/'finger-sphere-calibration.json',{'enabled':REFINED_FINGERS.get('enabled',False),'applied':REFINED_FINGERS.get('applied'),'links_enabled':REFINED_FINGERS.get('links',False),'links_applied':REFINED_FINGERS.get('links_applied'),'links_source':'robot_refined/link-spheres.json',
                 'source':'robot_refined/finger-spheres.json (manufacturer finger STL, 8 mm surface voxel circumspheres)',
                 'finger_table_pair':dict(__import__('sys').modules['planning_support'].FINGER_TABLE['report']) if 'planning_support' in __import__('sys').modules else None})
             if arx:

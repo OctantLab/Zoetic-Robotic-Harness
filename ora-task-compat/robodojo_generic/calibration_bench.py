@@ -564,6 +564,21 @@ class Bench:
                 'summary': {k: {kk: (dict(vv) if isinstance(vv, Counter) else vv) for kk, vv in v.items()} for k, v in summary.items()},
                 'note': 'reason None = this harness would admit the same target from the same start; other arm at bench joints'}
 
+    def plan_ik_timing(self, arms):
+        """Host timing of one move_pose admission solve: SDK (cuRobo) candidates vs candidate selection + path screens."""
+        from ora.environment.backends.robodojo.ik import solve_ik, sdk_candidates, path_screen
+        from ora.environment.backends.robodojo.reachability import fk_link6
+        src = Path(self.cfg.get('codex_replay_cases') or self.run.parent.parent.parent/'_ops'/'codex-replay-20261110'/'cases.json')
+        cases = json.loads(src.read_text())['cases'][::45]; mgr = self.s.environment.robot_manager; rows = []
+        for c in cases:
+            a = c['arm']; robot = self.s.robots[a]; pose = fk_link6(self.s, a, c['q_target'])
+            t = time.monotonic(); sdk_candidates(mgr.ik_solver[robot.robot_name], np.asarray(c['q_start'], float), pose, robot.entity_origin_pose); sdk = time.monotonic() - t
+            t = time.monotonic(); solve_ik(self.s, a, pose, current=c['q_start']); full = time.monotonic() - t
+            scr = path_screen(self.s, a)[0]; t = time.monotonic(); scr(c['q_start'], c['q_target']); one = time.monotonic() - t
+            rows.append({'sdk_s': sdk, 'solve_ik_s': full, 'one_path_screen_s': one, 'step_rad': float(np.max(np.abs(np.asarray(c['q_target']) - c['q_start'])))})
+        rows = rows[2:]   # first calls include warm-up
+        return {'cases': len(rows), **{k: stats([r[k] for r in rows]) for k in ('sdk_s', 'solve_ik_s', 'one_path_screen_s', 'step_rad')}}
+
     def plan_tracking(self, arms):
         out = {}
         for arm in arms:

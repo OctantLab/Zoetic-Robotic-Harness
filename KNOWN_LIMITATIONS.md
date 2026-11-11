@@ -49,3 +49,16 @@
   (22-25 mm) checked against the table, fingers modelled fully open in planning, local joint-jump limit 1.0 rad, pitch-joint wrap rule
   copied from ARX, 50 mm / 15 deg servo envelope, `place_and_release` needs a downward gripper.
 - `--no-depth` withdraws `geometry_query` entirely, including its world-to-pixel projection that does not need depth.
+
+## From the v0.3.3 work (2026-11-10)
+
+- The mesh-fitted link spheres still stand 5-10 mm proud of the real surface (up to about 18 mm at a few corners). Low horizontal-wrist
+  poses with the palm within about 1 cm of the table are refused as `ik_failed` although Codex's controller physically executed some of them.
+- link3/link5 are checked by a convex-hull guard, not spheres. It refused 54 of the 1819 replayed moves and flags 108 of 4047 physically
+  occupied states (gaps down to -1.6 mm); Codex measured real link3/link5 contact in the same region, so it was left as is.
+- The replay only shows what admission refuses for targets another controller chose. It does not show that an LLM policy using this
+  harness's tools now succeeds; joint-jump refusals, `reach_map`'s narrow orientation families, `carry_to` slip detection and the
+  `grasp_and_verify` lift-failure report are unchanged.
+- Thresholds measured on the calibration bench before v0.3.3 (finger widths, lifts) do not depend on the fingertip offset, but any height
+  that a policy or script computed from "fingertip" values in earlier runs is off by up to 7.5 mm relative to v0.3.3.
+- ARX X5 keeps its original collision spheres and GPU PhysX; it has not been audited in the same way.

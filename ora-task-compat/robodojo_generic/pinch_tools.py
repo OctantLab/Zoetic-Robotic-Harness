@@ -9,8 +9,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from formal_io import sha
 
-# Manufacturer finger mesh: distal fingertip 7.5 mm beyond gripper_end along +X.
-FINGERTIP_M = .0075
+# Default only; formal_tools sets this from the robot profile (B601: 0, the finger mesh ends at gripper_end X = 0).
+FINGERTIP_M = 0.
 # gripper_end +X pointing down (world -Z), jaw axis +Y horizontal.
 _DOWN = np.array([[0., 1., 0.], [0., 0., -1.], [-1., 0., 0.]])
 YAWS = (0, 90, 180, 270)
