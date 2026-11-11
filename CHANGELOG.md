@@ -8,6 +8,9 @@ User instruction 2026-11-10: rerun the six B601 truth scenes with `deepseek-flas
   records and token accounting; only the host-side transport and credential differ (`provider_for`). The key is read from the user's
   local file at call time and is never written to a run, the audit or the repository (checked: no audit file contains it).
 - `launch_formal.py --model deepseek-flash`; `config.json` records `policy_model` and `policy_model_provider`.
+- Fix: `--native-step-limit-scale` now also scales the session's `native_action_limit` and `max_sim_steps`. In v0.4.0 only
+  `environment.step_lim` moved, so episodes still ended at the original tick count while `config.json` said 4.0; the first v0.4.0
+  batch (`_ops/b601-oracle-v040`) was stopped and declared invalid for that reason (`b601-oracle-v040.ABORTED.txt`).
 - Checked with one real call (shell tool executed in the sandbox, attached image described, JSON schema honoured, usage reported,
   about 10 s), with and without `reasoning_effort=high`. The formal isolation qualification was not repeated for this provider.
 
