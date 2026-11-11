@@ -177,8 +177,8 @@ def plan_joint(session, arm, target, *, static_other_arm=True):
         return {'complete': False, 'blocked': _block(solved, q0, session.global_joint_jump_limit_rad), 'waypoints': [q0.tolist()]}
     n = int(max(2, math.ceil(float(np.max(np.abs(q1 - q0))) / .1)))
     heights = [fk_link6(session, arm, (q0 + (q1 - q0) * i / n).tolist())[2] for i in range(n + 1)]
-    dip = min(heights[0], heights[-1]) - min(heights)
-    if dip > DIP_LIMIT_M:
+    refused, dip = dip_refused(session, heights)
+    if refused:
         return {'complete': False, 'waypoints': [q0.tolist()],
                 'blocked': {'reason': 'joint_path_dips', 'dip_below_both_ends_m': round(float(dip), 3), 'limit_m': DIP_LIMIT_M,
                             'advice': 'go through an intermediate pose (for example lift first, turn the wrist there, then descend)'}}
@@ -187,6 +187,16 @@ def plan_joint(session, arm, target, *, static_other_arm=True):
 
 
 DIP_LIMIT_M = .015
+#: A joint-space route may swing the controlled frame lower than both ends when it stays this far above the table top
+#: (the fingertips reach 0.23 m beyond that frame): v0.4.5, for wrist detours high in the air.
+DIP_FREE_ABOVE_TABLE_M = .40
+
+
+def dip_refused(session, heights):
+    dip = min(heights[0], heights[-1]) - min(heights)
+    table = getattr(session, 'line_table_z', None)
+    high = table is not None and min(heights) >= float(table) + DIP_FREE_ABOVE_TABLE_M
+    return (dip > DIP_LIMIT_M and not high), float(dip)
 #: Forearm-roll (joint4) values tried as a way around the link3/link5 contact bands. The link3-link5 gap depends on joint4 and
 #: joint5 only; on the manufacturer hulls it is free for every joint5 when joint4 is in about [0.5, 1.25] or below -0.85 rad.
 WRIST_DETOUR_JOINT4_RAD = (.65, .95, -1.0, -1.3)
@@ -227,30 +237,39 @@ def plan_detour(session, arm, target, *, static_other_arm=True, goal_joints=None
         q1 = np.asarray(solved['joint_target'], float)
     screen, _ = ik.path_screen(session, arm, static_other_arm=static_other_arm)
     tried = []
-    for via in ((None,) if goal_joints is not None else ()) + WRIST_DETOUR_JOINT4_RAD:
-        if via is None: route = [q0, q1]  # the straight joint line, when it is clear after all
-        else:
-            if not limits[3, 0] + .05 <= via <= limits[3, 1] - .05: continue
-            qa, qb = q0.copy(), q1.copy(); qa[3] = qb[3] = via
-            route = [q0, qa, qb, q1]
-        refusal = None
+
+    def check(route):
         for first, last in zip(route, route[1:]):
             if float(np.max(np.abs(last - first))) < 1e-6: continue
             evidence = screen(first.tolist(), last.tolist())
             if evidence.get('status') != 'clear':
-                refusal = {'status': evidence.get('status'), 'pair': evidence.get('limiting_pair') or (evidence.get('inter_arm') or {}).get('limiting_links')}
-                break
-        if refusal is None:
-            heights = []
-            for first, last in zip(route, route[1:]):
-                n = int(max(2, math.ceil(float(np.max(np.abs(last - first))) / .1)))
-                heights += [fk_link6(session, arm, (first + (last - first) * i / n).tolist())[2] for i in range(n + 1)]
-            dip = min(heights[0], heights[-1]) - min(heights)
-            if dip > DIP_LIMIT_M: refusal = {'status': 'joint_path_dips', 'dip_below_both_ends_m': round(float(dip), 3)}
-        tried.append({'joint4_via_rad': via, **(refusal or {'status': 'clear'})})
+                return {'status': evidence.get('status'), 'pair': evidence.get('limiting_pair') or (evidence.get('inter_arm') or {}).get('limiting_links')}, 0.
+        heights = []
+        for first, last in zip(route, route[1:]):
+            n = int(max(2, math.ceil(float(np.max(np.abs(last - first))) / .1)))
+            heights += [fk_link6(session, arm, (first + (last - first) * i / n).tolist())[2] for i in range(n + 1)]
+        dipped, dip = dip_refused(session, heights)
+        return ({'status': 'joint_path_dips', 'dip_below_both_ends_m': round(float(dip), 3)} if dipped else None), dip
+
+    routes = [('straight', None, None, [q0, q1])] if goal_joints is not None else []
+    # Wrist (joint5) values the detour may first move to when the forearm roll cannot start where the wrist is, for example
+    # with the arm resting on the contact after a stall: out past the contact band on either side, or the middle.
+    starts = [None] + [v for v in (math.copysign(.95, q0[4]) if abs(q0[4]) > .1 else .95, -math.copysign(.95, q0[4]) if abs(q0[4]) > .1 else -.95, 0.)
+                       if limits[4, 0] + .05 <= v <= limits[4, 1] - .05]
+    for wrist in starts:
+        for via in WRIST_DETOUR_JOINT4_RAD:
+            if not limits[3, 0] + .05 <= via <= limits[3, 1] - .05: continue
+            head = q0.copy()
+            if wrist is not None: head[4] = wrist
+            qa, qb = head.copy(), q1.copy(); qa[3] = qb[3] = via
+            routes.append(('roll', via, wrist, [q0, qa, qb, q1] if wrist is None else [q0, head, qa, qb, q1]))
+    for kind, via, wrist, route in routes:
+        refusal, dip = check(route)
+        tried.append({'route': kind, 'joint4_via_rad': via, 'joint5_first_rad': wrist, **(refusal or {'status': 'clear'})})
         if refusal is None:
             return {'complete': True, 'blocked': None, 'fraction': 1., 'waypoints': [q.tolist() for q in route], 'joint_space': True,
-                    'detour': None if via is None else {'joint4_via_rad': via, 'reason': 'forearm roll moved aside so the wrist clears the forearm, then restored'},
+                    'detour': None if kind == 'straight' else {'joint4_via_rad': via, 'joint5_first_rad': wrist,
+                               'reason': 'forearm roll moved aside so the wrist clears the forearm, then restored'},
                     'dip_below_both_ends_m': round(float(dip), 3)}
     return {'complete': False, 'waypoints': [q0.tolist()], 'blocked': {'reason': 'no_clear_wrist_detour', 'tried': tried}}
 
@@ -409,6 +428,12 @@ def install(session, config):
     from ora.environment.backends.robodojo import sparse_motion
     if getattr(sparse_motion, '_rehearsal_line_installed', False): return {'installed': True, 'already': True}
     original = sparse_motion._execute_pose_targets
+    try:  # table top height for the dip rule; the planner world already contains the table
+        import truth_tools
+        table = truth_tools.scene_truth(session, {}).get('table')
+        session.line_table_z = float(table['height']) if isinstance(table, dict) and table.get('height') is not None else None
+    except Exception:
+        session.line_table_z = None
 
     def routed(execution, targets, interactions):
         if execution.session is session and execution.action['action'] == 'move_pose' and len(execution.arms) == 1 \
