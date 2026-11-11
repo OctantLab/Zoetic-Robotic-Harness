@@ -23,6 +23,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 REACH_PER_STATE = 6
+REACH_PER_STATE_FAST = 24   # with the endpoint-only reach_map of v0.4 a query costs about 1 s instead of 25 s
 DEGRADE_FRACTIONS = (.66, .4)
 DEGRADE_MAX_M = .12          # only short single-arm translations are retried shorter
 ABOVE_TOLERANCE_M = .015
@@ -57,7 +58,7 @@ def notes(names, line=False):
         parts.append('end_turn returns both arms home and advances physics until the scripted opponent finishes its move.')
     parts.append('Repeating an identical gripper command with no motion in between is a no-op.')
     if 'reach_map' in names:
-        parts.append(f'Identical reach_map calls in an unchanged state return the cached answer; at most {REACH_PER_STATE} distinct '
+        parts.append(f'Identical reach_map calls in an unchanged state return the cached answer; at most {REACH_PER_STATE_FAST if line else REACH_PER_STATE} distinct '
                      'reach_map calls between motions.')
     if line:
         parts.append('After a move that stopped part-way or could not start, the remaining tool calls of that round are skipped so you '
@@ -93,10 +94,12 @@ def definitions(definition, interactive):
                    'measured height still lagging the command after settling) or until the held object bottom is clearance_m above '
                    'support_surface_z_m, open the gripper, then retreat up by retreat_m. support_surface_z_m is your own estimate of '
                    'the surface under the release point; held_below_fingertip_m is your estimate of how far the held object extends '
-                   'below the fingertips. If the arm cannot get above target_xy, the gripper does not point downward, or a descent '
-                   'step fails for a reason other than contact, nothing is released (released=false). Verify placement from fresh RGB-D.',
+                   'below the fingertips. If the arm cannot get above target_xy, the gripper does not point downward, a descent '
+                   'step fails for a reason other than contact, or contact comes more than max_contact_above_floor_m (default 0.03) above '
+                   'the place height, nothing is released (released=false, object still held). Verify placement from fresh RGB-D.',
                    {'arm': arm, 'target_xy': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
                     'support_surface_z_m': {'type': 'number'},
+                    'max_contact_above_floor_m': {'type': 'number', 'minimum': 0, 'maximum': .3, 'description': 'Contact higher than this above the computed place height keeps the object held instead of releasing. Default 0.03.'},
                     'target_point': {'type': 'string', 'enum': ['fingertip', 'controlled_point'], 'description': 'Which point is placed above target_xy. Default fingertip.'},
                     'fingertip_offset_m': {'type': 'number', 'minimum': -.05, 'maximum': .3,
                                            'description': 'Optional: controlled point to fingertip along the approach axis; default is this robot\'s manual value.'},
@@ -169,9 +172,11 @@ class Composite:
         key = json.dumps(args, sort_keys=True)
         if key in self.reach_cache:
             return dict(self.reach_cache[key], cached=True, note='identical query in an unchanged state; cached answer')
-        if self.reach_count >= REACH_PER_STATE:
-            return {'refused': True, 'reason': f'{REACH_PER_STATE} distinct reach_map queries already made since the last motion; '
-                    'act on the existing answers or move first', 'physics_advanced': False}
+        limit = REACH_PER_STATE_FAST if self.line else REACH_PER_STATE
+        if self.reach_count >= limit:
+            return {'refused': True, 'reason': f'{limit} distinct reach_map queries already made since the last motion; '
+                    'act on the existing answers or move first', 'physics_advanced': False,
+                    'answers_you_already_have': [json.loads(k) for k in list(self.reach_cache)[-limit:]]}
         out = self.raw('reach_map', args)
         self.reach_count += 1; self.reach_cache[key] = deepcopy(out)
         return out
@@ -403,6 +408,17 @@ class Composite:
             else:
                 return abort('descent_failed:' + str(st['failure_code']), reached_z_m=round(float(self.ee(arm)['pose_xyz_xyzw'][2]), 4))
         if stop is None: return abort('descent_step_cap')
+        above = float(self.ee(arm)['pose_xyz_xyzw'][2]) - floor
+        allowed = float(a.get('max_contact_above_floor_m', .03))
+        if stop.startswith('contact') and above > allowed:
+            # v0.4.3: touching something this far above where the object should end up is not a placement (v0.4.1 insert_tubes:
+            # the tube met the rack top 16 mm beside the hole, was released there and fell over).
+            try: self.t.channel.hold_measured([arm], gripper=False)
+            except Exception: pass
+            return abort('contact_above_expected_floor', stop_reason=stop, stopped_above_floor_m=round(above, 4),
+                         max_contact_above_floor_m=allowed, descent_floor_z_m=round(floor, 4),
+                         advice='the held object or the gripper touched something before reaching the place height: lift, correct '
+                                'target_xy / tilt, or pass a larger max_contact_above_floor_m if releasing here is intended')
         if stop.startswith('contact'):
             # Stop pushing: re-command the measured arm pose before opening.
             try: self.t.channel.hold_measured([arm], gripper=False)
@@ -412,7 +428,7 @@ class Composite:
         self.vertical(stages, 'retreat', arm, up)
         return {**base, 'released': st['execution_status'] not in ('refused', 'failed', 'cancelled'), 'stop_reason': stop,
                 'release_controlled_point_m': release.round(4).tolist(), 'release_fingertip_m': (release + tip*approach).round(4).tolist(),
-                'descent_floor_z_m': round(floor, 4),
+                'descent_floor_z_m': round(floor, 4), 'stopped_above_floor_m': round(above, 4),
                 'claim_boundary': 'stages executed; verify the object stays placed in fresh RGB-D',
                 'observation_id': self.t.publisher.current['observation_id']}
 

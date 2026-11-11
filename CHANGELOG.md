@@ -1,5 +1,36 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.3 — 2026-11-11 (fixes from the three-model batch `_ops/b601-oracle-v041`)
+
+Findings and per-scene analyses: `_ops/b601-oracle-v041-analysis/`.
+
+- **Elbow guard** (`ora-b601-pickup/self_collision_guard.py`): the 1 mm model penetration allowed since v0.4.0 is replaced by a
+  0.5 mm required gap on the exact link3/link5 hull distance. In the batch every line move planned through 0 … −0.6 mm stalled
+  physically at about −0.3 mm with 700–1900 N on that pair (20+ `controller_stalled` across the 18 runs, all three models).
+- **Forearm-roll detour** (`line_motion.plan_detour`): for `free_space` moves refused both as a straight line and as a straight
+  joint line, joint4 is rolled to a value where the wrist clears the forearm, the other joints move, joint4 is restored. Each
+  segment passes the usual robot screen and the dip guard. Reported as `line_motion.path = "wrist_detour"`.
+- **Frame capture** (`formal_execution.Recorder.take`): an unforced frame now also needs one native tick (0.04 s) of simulation
+  since the previous one. **Departs from the AGENTS.md rule "0.1 s wall after capture"** (user informed 2026-11-11): on a loaded
+  host every physics step captured (271 frames and 535 s wall for a 1.6 s move); review videos are 25 fps in simulation time, so
+  the extra frames were never shown.
+- **Prompt** (`formal_worker`, `formal_cli`): every round now carries `run_status` (round, policy seconds and native ticks used /
+  allowed) and `earlier_rounds` (per finished round: judgement, next action, tools with outcome). Before, only the previous round's
+  tool results were in the prompt; gpt-6.1-terra never opened `/history` and repeated the same export and reach queries for 26–39
+  of 40 rounds. The system text also states the per-round request limit and that robot tools are requested through `tool_calls`.
+- **Gateway** (`ora-codex-cli/runtime/native_codex.py`): requests per model call stay 24 for Codex models and become 60 for
+  DeepSeek models (`DEFAULT_MAX_REQUESTS`); a refusal for the limit is now written to the audit (`native_gateway_denied`,
+  `session_budget_exhausted`) and answered with a non-retryable 400 that names the reason instead of an anonymous 502.
+- **run_program**: results inside a program read missing fields as empty instead of raising; `status(result)` gives one uniform
+  summary with an `ok` flag (composites and no-op gripper commands have no `action_result`); returned `result` limit 6000 → 24000
+  characters.
+- **place_and_release**: contact more than `max_contact_above_floor_m` (default 0.03) above the place height keeps the object held
+  (`released=false`, `contact_above_expected_floor`) instead of releasing there; `stopped_above_floor_m` is reported.
+- **reach_map**: 24 distinct queries between motions when the fast endpoint-only check is active (was 6); a refusal lists the
+  queries already answered.
+- Not changed, known: `original_conditions_still_unmet` lists whole condition groups, not single conditions; the CLI sandbox root
+  shows the gateway client source (`/native_codex.py`, `/providers.py`), which holds no credential.
+
 ## v0.4.2 — 2026-11-11 (original-reward readout fixed)
 
 - `formal_execution.OfflineEvaluation.finish` called `env.run_reward()` before the final `get_reward`. The original conditions are

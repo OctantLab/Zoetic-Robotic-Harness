@@ -144,11 +144,12 @@ ENVELOPE={'type':'object','properties':{'report':{'type':'object','properties':
     'required':['report','tool_calls'],'additionalProperties':False}
 
 
-def policy_call(run,publisher,tools,round_index,feedback,smoke=False):
+def policy_call(run,publisher,tools,round_index,feedback,smoke=False,context=None):
     packet=publisher.current;public=publisher.public
     paths=[public/packet['cameras'][c]['files']['rgb']['path'].lstrip('/') for c in packet['cameras']]
     body={'round':round_index,'latest_observation':packet,'previous_tool_results':feedback,
           'available_tools':tools.definitions(),'history_index':'/history/index.json'}
+    if context:body.update(context)
     profile=tools.profile;manual=lambda name:profile.manual(name,tools.toolset)
     system=manual('MODEL_POLICY_MANUAL.txt' if tools.models_enabled else 'POLICY_MANUAL.txt')+'\nTASK: '+json.loads((public/'task/mission.json').read_text())['task']
     if smoke and not tools.models_enabled:
@@ -172,6 +173,16 @@ def policy_call(run,publisher,tools,round_index,feedback,smoke=False):
     if tools.session.config.get('protocol_notes'):
         import protocol_notes;note=protocol_notes.text(tools.session.config['task'])
         if note:system+='\n'+note
+    if context:
+        import os as _os
+        model=json.loads((run/'request.json').read_text()).get('model','') if (run/'request.json').is_file() else ''
+        limit=60 if model.startswith('deepseek') else 24
+        system+=('\nEach prompt carries run_status (round, time and simulation ticks used and allowed) and earlier_rounds, a digest of what you decided and '
+            'which tools ran with which outcome in every earlier round of this run; previous_tool_results holds the full results of the last round only, '
+            'and the full record of every round is under /history. Files you wrote to /work and exports under /task stay there: do not repeat a query or an export '
+            f'whose answer you already have. Inside one round you have at most {limit} model requests (every shell command you run costs one); when they are used up the round '
+            'is lost, so keep the analysis of one round short and return the JSON reply. The robot tools are NOT functions of your CLI: you request them only through '
+            'tool_calls in your JSON reply, and the host runs them after the round.')
     system+='\nReturn the JSON report and your NEXT external tool calls. Arguments is JSON encoded text. Host executes external calls; do not invent results. Use CLI freely for approved data analysis and save your own code in /work.'
     result=call(run,public,json.dumps(body,ensure_ascii=False),system=system,images=paths,schema=ENVELOPE)
     save(run/'calls'/f'{round_index:03d}.json',result)

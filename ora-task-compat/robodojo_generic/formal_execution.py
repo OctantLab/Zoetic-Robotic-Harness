@@ -250,7 +250,11 @@ class Recorder:
         return rows
 
     def take(self,force=False):
-        if self.active is None or not force and time.monotonic()-self.last<.1:return
+        # v0.4.3: besides the 0.1 s wall interval, an unforced frame needs one native tick (0.04 s) of simulation since the
+        # last one. Review videos are 25 fps in simulation time, so denser frames were never shown; on a loaded host every
+        # physics step used to capture (271 frames for a 1.6 s move, 535 s of wall time).
+        if self.active is None:return
+        if not force and (time.monotonic()-self.last<.1 or self.session._clock()-getattr(self,'last_clock',-10**9)<10):return
         import numpy as np
         from PIL import Image,ImageDraw
         raw=self.session.environment.get_obs()
@@ -263,7 +267,7 @@ class Recorder:
             path=self.run/'motion-frames'/f'{self.count:05d}-{camera}.png';im.save(path)
             row['paths'][camera]=str(path.relative_to(self.run))
         with (self.run/'motion-timeline.jsonl').open('a') as f:f.write(json.dumps(row)+'\n')
-        self.count+=1;self.last=time.monotonic()
+        self.count+=1;self.last=time.monotonic();self.last_clock=self.session._clock()
 
     def flush(self):
         # Called once per round so a killed run keeps its physics record up to the last finished round.

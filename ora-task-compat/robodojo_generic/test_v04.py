@@ -94,3 +94,14 @@ def test_composite_treats_line_codes_as_planning_stops():
     import composite_tools as C
     assert C.planning_failure('line_partial:joint_branch_change') and C.planning_failure('line_blocked:self_collision_path')
     assert not C.planning_failure('controller_stalled')
+
+
+def test_program_reads_differently_shaped_results(tmp_path):
+    # v0.4.3: composites and no-op gripper commands have no action_result; a program reading the primitive shape must not crash.
+    out, _ = run(tmp_path, (
+        'a = call("move_pose", {"z": 1})\n'
+        'missing = a["no_such"]["deeper"]["execution_status"]\n'
+        'result = {"missing_is_empty": missing == {}, "ok": status(a)["ok"], "noop_ok": status({"no_op": True})["ok"],\n'
+        '          "bad": status({"reached": False})["ok"]}\n'))
+    assert out['termination'] == 'completed', out
+    assert out['result'] == {'missing_is_empty': True, 'ok': True, 'noop_ok': True, 'bad': False}, out
