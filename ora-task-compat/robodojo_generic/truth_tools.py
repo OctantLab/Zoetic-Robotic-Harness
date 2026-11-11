@@ -88,8 +88,15 @@ def _usd_pose(lm, inst):
 def scene_truth(session, args):
     env = session.environment; lm = env.scene_manager.layout_manager
     wanted = set(args.get('labels') or [])
+    known = list(lm.get_labels_by_prefix(0, ''))
+    unknown = sorted(wanted - set(known))
+    if unknown:
+        # v0.4.8: an unknown label used to give an empty list, which a program read as "nothing there".
+        return {'success': False, 'code': 'unknown_labels', 'unknown_labels': unknown, 'labels_in_scene': sorted(known),
+                'error': 'no object has these labels; nothing was looked up. Use labels_in_scene.',
+                'objects': [], 'physics_advanced': False, 'task_success_reported': False}
     objects = []
-    for label in lm.get_labels_by_prefix(0, ''):
+    for label in known:
         if wanted and label not in wanted: continue
         row = {'label': label}
         try:

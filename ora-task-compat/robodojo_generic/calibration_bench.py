@@ -618,6 +618,10 @@ class Bench:
                 self.trial(rows, lambda: do(arm, f'lateral_{int(dist*100)}cm', top + inward*dist, None, 'precision'), arm)
                 self.trial(rows, lambda: do(arm, f'lateral_back_{int(dist*100)}cm', top, None, 'free_space'), arm)
             self.trial(rows, lambda: do(arm, 'down_to_low', low, None, 'precision'), arm)
+            # v0.4.8: short corrections used to be ended inside the 10 mm arrival radius after about half the commanded displacement.
+            for mm in (5, 8, 11, 20):
+                self.trial(rows, lambda: do(arm, f'short_{mm}mm', np.asarray(self.pose(arm)[:3], float) + inward*mm/1000., None, 'precision'), arm)
+            self.trial(rows, lambda: do(arm, 'short_back_to_low', low, None, 'precision'), arm)
             # Wrist turns at a fixed low position: the stock executor could swing the hand below both ends here.
             jaw = R.as_matrix()[:, 1]
             for deg in (30, 60, -45):

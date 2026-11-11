@@ -1,5 +1,18 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.8 — 2026-11-11 (findings of the v0.4.6 three-model batch, each confirmed by a second analyst)
+
+- `place_and_release`: if the fingers close further than at the start of the tool (object no longer between them) during the
+  carry or the descent, the tool stops with `held_object_lost:<where>` and opens nothing. Before, a digit that slipped out on
+  the first descent step was thrown 0.5 m and the tool reported `released: true`. Result also carries `grip_state_at_start`,
+  `grip_state_before_open`.
+- Line moves: a streamed move is ended early only within a fifth of its own length of the target (1 mm … 10 mm). 5–11 mm
+  corrections used to end after two ticks with about half the displacement, reported as reached.
+- `scene_truth`: unknown labels return `code: unknown_labels` with `labels_in_scene` instead of an empty object list.
+- Offline readout: `first_tick_all_condition_groups_met`, `original_tick_limit`, `met_within_original_tick_limit`;
+  `original_native_score` is null (with `original_native_score_defined: false`) for tasks that register no process score.
+- Bench plan `line_motion`: short-move cases (5, 8, 11, 20 mm).
+
 ## v0.4.7 — 2026-11-11 (from `arrange_largest_number/formal-4d0bec0e`, deepseek-flash)
 
 - A model reply that is not the required JSON object (no `report` / `tool_calls`; providers without enforced output schema)

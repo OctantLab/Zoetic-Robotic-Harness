@@ -18,9 +18,21 @@ class OfflineEvaluation:
         self.original_get=self.reward.get_reward
         self.steps=0;self.blocked=0;self.closed=False
         original_step=self.reward.step
+        self.first_met_tick=None;self.groups_at_start=None;self.score_defined=None
+        def groups():
+            try:return len(self.reward.check_list[0])
+            except Exception:return None
         def private_step(*a,**k):
+            if self.groups_at_start is None:
+                self.groups_at_start=groups()
+                try:self.score_defined=bool(self.reward.score_list[0])
+                except Exception:self.score_defined=None
             self.steps+=1
-            return original_step(*a,**k)
+            out=original_step(*a,**k)
+            # v0.4.8: the original manager removes a condition group on the tick it is met. Remember the first tick at which
+            # none is left, so the readout can say whether success came inside the task's original tick limit.
+            if self.first_met_tick is None and self.groups_at_start and groups()==0:self.first_met_tick=self.steps
+            return out
         def deny(*a,**k):
             self.blocked+=1
             raise RuntimeError('private evaluator unavailable during online execution')
@@ -60,12 +72,19 @@ class OfflineEvaluation:
                 native_score=[float(x) if x is not None else None for x in score]
             except Exception as exc:native_score={'unavailable':repr(exc)[:160]}
         except Exception as exc:error=repr(exc)
+        limit=getattr(self.session,'original_native_step_limit',None)
         value={'task':self.session.config['task'],'online_private_reward_steps':self.steps,'online_reward_reads_blocked':self.blocked,
             'evaluation_phase':'after all model/execution activity','original_reward':reward,
             'original_final_task_condition':bool(reward and reward[0]>=1.0),'error':error,
-            'original_conditions_still_unmet':pending,'original_native_score':native_score,
+            'original_conditions_still_unmet':pending,
+            # v0.4.8: tasks that register no process score always returned 0.0 here, which read like a failure.
+            'original_native_score':native_score if self.score_defined is not False else None,
+            'original_native_score_defined':self.score_defined,
+            'first_tick_all_condition_groups_met':self.first_met_tick,
+            'original_tick_limit':limit,
+            'met_within_original_tick_limit':(self.first_met_tick<=limit) if (self.first_met_tick and limit) else (False if limit and reward and reward[0]<1.0 else None),
             'environment_success_flag':bool(self.env.success[0]) if hasattr(self.env,'success') else None,
-            'evaluator_readout':'v0.4.2: conditions are not re-registered before the final read',
+            'evaluator_readout':'v0.4.2: conditions are not re-registered before the final read; v0.4.8: first-met tick and original limit recorded',
             'scoring':'original RoboDojo reward manager; transitions recorded privately every tick, read once at the end',
             'not_official_benchmark':True}
         save(self.session.output_root/'private-offline-evaluation.json',value)

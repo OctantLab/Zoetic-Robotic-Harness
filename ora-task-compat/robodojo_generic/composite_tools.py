@@ -405,7 +405,28 @@ class Composite:
 
         if approach[2] > -.5:
             return abort('gripper_not_pointing_down', approach_z=round(float(approach[2]), 3))
+
+        # v0.4.8: fingers that close further while carrying or lowering mean the object is no longer between them
+        # (v0.4.6 arrange_largest_number/formal-0628b17c: the digit slipped out during the first descent step, was thrown
+        # 0.5 m, and the tool still reported released=true).
+        def finger_gap():
+            return self.p.grip_state([float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])])
+        state0, gap0 = finger_gap(); watch = state0 == 'holding'
+
+        def lost():
+            if not watch: return None
+            state, gap = finger_gap()
+            if state == 'empty' or gap0 - gap > max(.003, .2*gap0):
+                return {'finger_gap_at_start_m': round(gap0, 4), 'finger_gap_now_m': round(gap, 4), 'grip_state_now': state}
+            return None
+
+        def lost_abort(where, drop):
+            return abort('held_object_lost:' + where, **drop,
+                         advice='the fingers closed further than when this tool started, so the object is probably no longer held. '
+                                'Nothing was opened. Locate the object (observe / scene_truth) before doing anything else.')
         self.carry(stages, 'above', arm, [float(ctrl[0]), float(ctrl[1]), float(pose[2])])
+        drop = lost()
+        if drop: return lost_abort('carry', drop)
         err = float(np.linalg.norm(np.array(self.ee(arm)['pose_xyz_xyzw'][:2]) - ctrl))
         if err > ABOVE_TOLERANCE_M:
             return abort('above_not_reached', xy_error_m=round(err, 4))
@@ -422,6 +443,8 @@ class Composite:
             st = self.stage(stages, 'descend', 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
                             'position_m': [float(ctrl[0]), float(ctrl[1]), round(float(nz), 5)], 'orientation_mode': 'hold_current',
                             'interaction': 'contact_approach' if fine else 'precision'}}})
+            drop = lost()
+            if drop: return lost_abort('descent', drop)
             if st['execution_status'] in OK:
                 if not fine: continue
                 self.raw('wait_ticks', {'ticks': settle})
@@ -452,12 +475,15 @@ class Composite:
             try: self.t.channel.hold_measured([arm], gripper=False)
             except Exception: pass
         release = np.array(self.ee(arm)['pose_xyz_xyzw'][:3], float)
+        state1, gap1 = finger_gap()
         st = self.stage(stages, 'open', 'set_gripper', {'targets': {arm: 'open'}})
         self.vertical(stages, 'retreat', arm, up)
         return {**base, 'released': st['execution_status'] not in ('refused', 'failed', 'cancelled'), 'stop_reason': stop,
                 'release_controlled_point_m': release.round(4).tolist(), 'release_fingertip_m': (release + tip*approach).round(4).tolist(),
                 'descent_floor_z_m': round(floor, 4), 'stopped_above_floor_m': round(above, 4),
-                'claim_boundary': 'stages executed; verify the object stays placed in fresh RGB-D',
+                'grip_state_at_start': state0, 'grip_state_before_open': state1, 'finger_gap_before_open_m': round(gap1, 4),
+                'claim_boundary': 'stages executed; released means the gripper was opened, not that the object is where you wanted: '
+                                  'verify the object stays placed in fresh RGB-D',
                 'observation_id': self.t.publisher.current['observation_id']}
 
     def end_turn(self, a):
