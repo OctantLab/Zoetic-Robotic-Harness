@@ -33,6 +33,12 @@ from urllib.parse import urlsplit
 from providers import ImageInput, ModelResult, ProviderError, canonical, parse_output
 
 MODELS = {'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra'}
+# Second provider line (user instruction 2026-11-10): DeepSeek's OpenAI-compatible /responses endpoint, driven by the
+# same sandboxed Codex CLI through the same audited gateway. Only the host-side transport and credential differ.
+DEEPSEEK_MODELS = {'deepseek-flash', 'deepseek-v4-pro'}
+DEEPSEEK_HOST = 'api.deepseek.com'
+DEEPSEEK_KEY_FILE = (Path.home() / '.config/zrh/deepseek.md')
+MODELS |= DEEPSEEK_MODELS
 EFFORTS = {'low', 'medium', 'high', 'xhigh', 'max', 'ultra'}
 # Codex config service_tier value -> provider request value (catalog: 'priority' is named Fast).
 SERVICE_TIERS = {'fast': 'priority'}
@@ -113,6 +119,52 @@ def load_chatgpt_auth():
         return access, account
     except (OSError, ValueError, TypeError, KeyError):
         raise NativeError('chatgpt_auth_unavailable') from None
+
+
+def load_deepseek_key():
+    """Read the locally stored DeepSeek API key. Never returned through RPC, logged or written to a run."""
+    try:
+        if DEEPSEEK_KEY_FILE.is_symlink() or DEEPSEEK_KEY_FILE.stat().st_size > 4096:
+            raise ValueError()
+        match = re.search(r'sk-[A-Za-z0-9_-]{16,}', read_regular_file(DEEPSEEK_KEY_FILE, 4096).decode('utf-8', 'replace'))
+        if not match:
+            raise ValueError()
+        return match.group(0), None
+    except (OSError, ValueError):
+        raise NativeError('deepseek_key_unavailable') from None
+
+
+def deepseek_transport(method, path, body, auth):
+    """Exact validated body to api.deepseek.com; the gateway route prefix is dropped. No redirects, no proxy env."""
+    token, _ = auth
+    route = path[len(UPSTREAM_PREFIX):] if path.startswith(UPSTREAM_PREFIX) else path
+    headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
+               'Accept': 'text/event-stream, application/json', 'User-Agent': 'codex-cli/0.160.0'}
+    connection = http.client.HTTPSConnection(DEEPSEEK_HOST, timeout=None, context=ssl.create_default_context())
+    try:
+        connection.request(method, route, body=body or None, headers=headers)
+        response = connection.getresponse()
+    except (OSError, http.client.HTTPException):
+        connection.close()
+        raise NativeError('upstream_transport_failed') from None
+    def chunks():
+        try:
+            while True:
+                chunk = response.read1(8192)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            response.close()
+            connection.close()
+    return response.status, response.getheader('Content-Type', 'application/octet-stream'), chunks()
+
+
+def provider_for(model):
+    """(provider name, transport, credential loader) for an allowed model."""
+    if model in DEEPSEEK_MODELS:
+        return 'deepseek', deepseek_transport, load_deepseek_key
+    return 'codex', upstream_transport, load_chatgpt_auth
 
 
 def validate_generate(value):
@@ -271,7 +323,7 @@ class AuditedGateway:
             if self.count > self.max_requests:
                 raise NativeError('session_budget_exhausted')
             number = self.count
-        context = {'provider': 'codex', 'model': self.model, 'request_number': number,
+        context = {'provider': provider_for(self.model)[0], 'model': self.model, 'request_number': number,
                    'method': method, 'route': path[:300]}
         self.audit.record('native_gateway_received', body, context)
         try:
@@ -561,6 +613,8 @@ def inner_run():
                 'model_providers.audited.supports_websockets': False,
                 'features.responses_websockets': False, 'features.responses_websockets_v2': False,
                 'web_search': 'disabled', 'developer_instructions': job['system']}
+    if job['model'].startswith('deepseek'):
+        settings.pop('model_catalog_json')  # the catalog describes the Codex models only; the CLI uses its defaults here
     if job.get('reasoning_effort'):
         settings['model_reasoning_effort'] = job['reasoning_effort']
     if job.get('service_tier'):
@@ -713,8 +767,13 @@ class NativeCodexSession:
             token = secrets.token_urlsafe(32)  # Local gateway credential, not account auth.
             gateway = UnixHTTPServer(str(gateway_socket), GatewayHandler)
             os.chmod(gateway_socket, 0o600)
-            gateway.gateway = AuditedGateway(audit, value['model'], token, transport=self.transport,
-                                            auth_loader=self.auth_loader, deadline=None,
+            # A DeepSeek model selects its own transport and key unless the caller injected one (tests).
+            provider, transport, auth_loader = provider_for(value['model'])
+            if self.transport is not upstream_transport or self.auth_loader is not load_chatgpt_auth:
+                transport, auth_loader = self.transport, self.auth_loader
+            audit.record('native_provider', canonical({'provider': provider, 'model': value['model']}), {'session': session})
+            gateway.gateway = AuditedGateway(audit, value['model'], token, transport=transport,
+                                            auth_loader=auth_loader, deadline=None,
                                             reasoning_effort=value.get('reasoning_effort'),
                                             service_tier=value.get('service_tier'))
             thread = threading.Thread(target=gateway.serve_forever, daemon=True)
@@ -753,7 +812,7 @@ class NativeCodexSession:
                 audit.record('native_final_output', text.encode(), {'session': session})
                 usage = gateway.gateway.usage_summary()
                 raw = canonical({'text': text, 'audit_session': session, 'usage': usage})
-                return ModelResult('codex', value['model'], parse_output(text), text, raw,
+                return ModelResult(provider, value['model'], parse_output(text), text, raw,
                                    {'role': 'assistant', 'content': text, 'audit_session': session,
                                     'reasoning_effort': value.get('reasoning_effort'),
                                     'service_tier': value.get('service_tier'), 'usage': usage})
