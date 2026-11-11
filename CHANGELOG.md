@@ -1,5 +1,11 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.7 — 2026-11-11 (from `arrange_largest_number/formal-4d0bec0e`, deepseek-flash)
+
+- A model reply that is not the required JSON object (no `report` / `tool_calls`; providers without enforced output schema)
+  no longer ends the run with `KeyError: 'tool_calls'`. No tool runs in that round, the model receives a `reply_format`
+  result with the parse error and the text around it, and the run continues with the next round.
+
 ## v0.4.6 — 2026-11-11
 
 - Free-space move whose target has no admissible arm configuration and whose straight line stops early at the robot's own

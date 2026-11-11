@@ -115,7 +115,23 @@ def main():
                     response=future.result();calls.append(response['message'])
                     waits.append({'round':turn,'physics_delta':session._clock()-before,'periodic_frames':recorder.count-captures})
                     if session._clock()!=before:raise RuntimeError('idle model wait advanced physics')
-                    output=response['output'];feedback=[]
+                    output=response['output'];feedback=[];rejected=False
+                    # v0.4.7: a provider without enforced output schema (DeepSeek) can return a reply that is not the required
+                    # JSON object. That used to end the run with KeyError('tool_calls'); now no tool runs this round and the
+                    # model is told what was wrong so it can send the reply again.
+                    if not(isinstance(output,dict) and isinstance(output.get('report'),dict) and isinstance(output.get('tool_calls'),list)):
+                        text=str(output.get('text','') if isinstance(output,dict) else output);where=0
+                        try:json.loads(text);why='the reply is JSON but has no report object and tool_calls list'
+                        except ValueError as exc:why='the reply is not valid JSON: '+str(exc);where=getattr(exc,'pos',0)
+                        save(run/'private-tool-errors'/f'{turn:03d}-reply.json',{'error':why,'reply_chars':len(text)})
+                        feedback=[{'name':'reply_format','arguments':{},'result':{'success':False,'code':'reply_not_valid_json','error':why,
+                            'near':text[max(0,where-160):where+160],'physics_advanced':False,
+                            'note':'None of the tool calls of that round was run. Send the round again as one valid JSON object. '
+                                   'A tool call\'s arguments field is a JSON string inside JSON: escape its quotes exactly once more, '
+                                   'or keep long programs short and use single-quoted Python strings inside them.'}}]
+                        tool_checks.append({'name':'reply_format','returned':False,'error_code':'reply_not_valid_json'})
+                        output={'report':{'judgement':'(reply rejected by the host: not valid JSON)','next_action':'send the round again'},'tool_calls':[]}
+                        rejected=True
                     # The rule forbids *starting* a call after the budget; a call that was already in flight
                     # still has its tool calls executed (v0.2 discarded them, losing final release/home/finish).
                     late=elapsed()>=BUDGET_S
@@ -153,7 +169,7 @@ def main():
                     recorder.flush();progress('round_done',turn)
                     if (tools.control/'policy-finish.json').exists():reason='policy_declaration';break
                     if late:reason='budget_after_inflight_call';break
-                    if not output['tool_calls']:reason='model_stopped';break
+                    if not output['tool_calls'] and not rejected:reason='model_stopped';break
             report.update(elapsed_wall_s=time.monotonic()-started,elapsed_policy_s=elapsed(),budget_credit_s=budget.credited())
             report.update(model_calls=len(calls),termination=reason,idle_waits=waits,tools_executed=executed,
                 passed=(args.mode=='formal' and bool(calls) and reason in ('policy_declaration','model_stopped','model_call_budget','new_call_time_budget','budget_after_inflight_call','native_action_budget_exhausted')) or
