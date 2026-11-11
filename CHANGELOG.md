@@ -1,5 +1,17 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.2 — 2026-11-11 (original-reward readout fixed)
+
+- `formal_execution.OfflineEvaluation.finish` called `env.run_reward()` before the final `get_reward`. The original conditions are
+  registered once at reset and removed when met on a native tick; registering them again appended a fresh unmet group, so
+  `original_reward` was 0.0 for **every run since v0.2.0**, whatever happened. Found when a v0.4.1 deposit_coin run
+  (`formal-f388881b`) ended with the coin in the bank and both arms home and still read 0. All earlier "original reward 0" results
+  of this harness (B601 and ARX) are therefore unknown, not failures.
+- The readout no longer re-registers; `private-offline-evaluation.json` now also records which original condition groups were still
+  unmet before and after the final check, the original native score and the environment success flag.
+- Runs of `_ops/b601-oracle-v041` that were started before this fix (gpt-6-astra arrange_largest_number, deposit_coin,
+  plug_in_charger, insert_tubes) carry the old readout: their `original_reward` field is not valid.
+
 ## v0.4.1 — 2026-11-10 (DeepSeek as a second policy-model provider)
 
 User instruction 2026-11-10: rerun the six B601 truth scenes with `deepseek-flash` through the DeepSeek API, and with `gpt-6.1-terra`.

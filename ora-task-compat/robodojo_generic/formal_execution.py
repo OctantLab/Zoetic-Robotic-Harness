@@ -41,14 +41,31 @@ class OfflineEvaluation:
         if self.closed:raise RuntimeError('offline evaluation already completed')
         self.closed=True
         self.reward.get_reward=self.original_get
-        error=None;reward=None
+        error=None;reward=None;pending={};native_score=None
+        def remaining():
+            out={}
+            for name in ('check_list','final_check_list','trigger_check_list'):
+                try:out[name]=[[str(c[0]) if isinstance(c,(tuple,list)) and c else str(c) for c in group] for group in getattr(self.reward,name)[0]]
+                except Exception:pass
+            return out
         try:
-            if hasattr(self.env,'run_reward'):self.env.run_reward()
+            # The original conditions were registered once at reset and are evaluated (and removed when met) on every native
+            # tick. They must NOT be registered again here: until v0.4.1 this method called env.run_reward() first, which appended a
+            # fresh unmet group, so original_reward read 0.0 for every run regardless of what happened (found 2026-11-11).
+            pending['before_final_check']=remaining()
             reward=[float(x) for x in self.reward.get_reward(final_check=True)]
+            pending['after_final_check']=remaining()
+            try:
+                score=self.reward.get_score(reward)
+                native_score=[float(x) if x is not None else None for x in score]
+            except Exception as exc:native_score={'unavailable':repr(exc)[:160]}
         except Exception as exc:error=repr(exc)
         value={'task':self.session.config['task'],'online_private_reward_steps':self.steps,'online_reward_reads_blocked':self.blocked,
             'evaluation_phase':'after all model/execution activity','original_reward':reward,
             'original_final_task_condition':bool(reward and reward[0]>=1.0),'error':error,
+            'original_conditions_still_unmet':pending,'original_native_score':native_score,
+            'environment_success_flag':bool(self.env.success[0]) if hasattr(self.env,'success') else None,
+            'evaluator_readout':'v0.4.2: conditions are not re-registered before the final read',
             'scoring':'original RoboDojo reward manager; transitions recorded privately every tick, read once at the end',
             'not_official_benchmark':True}
         save(self.session.output_root/'private-offline-evaluation.json',value)
