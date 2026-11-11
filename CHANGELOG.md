@@ -1,5 +1,16 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.1 — 2026-11-10 (DeepSeek as a second policy-model provider)
+
+User instruction 2026-11-10: rerun the six B601 truth scenes with `deepseek-flash` through the DeepSeek API, and with `gpt-6.1-terra`.
+- `ora-codex-cli/runtime/native_codex.py`: models `deepseek-flash` and `deepseek-v4-pro` are served by `api.deepseek.com` (`/responses`,
+  OpenAI-compatible). The policy still runs as the sandboxed Codex CLI behind the audited gateway: same request validation, same audit
+  records and token accounting; only the host-side transport and credential differ (`provider_for`). The key is read from the user's
+  local file at call time and is never written to a run, the audit or the repository (checked: no audit file contains it).
+- `launch_formal.py --model deepseek-flash`; `config.json` records `policy_model` and `policy_model_provider`.
+- Checked with one real call (shell tool executed in the sandbox, attached image described, JSON schema honoured, usage reported,
+  about 10 s), with and without `reasoning_effort=high`. The formal isolation qualification was not repeated for this provider.
+
 ## v0.4.0 — 2026-11-10 (straight-line motion, closed-loop programs, complete scene truth, cell layout)
 
 Trigger: the six-scene B601 truth batch on v0.3.3 (`_ops/b601-oracle-v033`, analyses in `_ops/b601-oracle-v033-analysis/`) reached a mean

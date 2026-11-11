@@ -30,7 +30,7 @@ def main():
     p.add_argument('--task',required=True)
     p.add_argument('--parallel',action='store_true',help='own per-run GPU lease; model loads still serialized across runs')
     p.add_argument('--waive-admission',action='store_true',help='user-authorized start without current proofs; recorded in the run')
-    p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol'),default='gpt-6-astra',help='policy CLI model (effort stays high)')
+    p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','deepseek-flash','deepseek-v4-pro'),default='gpt-6-astra',help='policy CLI model (effort stays high). deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
     p.add_argument('--toolset',choices=('classic','composite'),default=None,help='composite (v0.3 default): grasp_and_verify / place_and_release / end_turn, idempotent gripper, reach_map cache, bounded IK retry, tick-based action deadline. classic: the v0.2 tool surface')
     p.add_argument('--harness',choices=('v1','v2'),default=None,help='deprecated alias: v1=classic, v2=composite')
     p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=True,help='give the original tasks\' procedural conventions (return home, turn/press protocol); default on since v0.3')
@@ -102,9 +102,11 @@ def main():
     toolset=args.toolset or {'v1':'classic','v2':'composite'}.get(args.harness,'composite')
     config['robot']=args.robot
     config['toolset']=toolset
+    if args.model.startswith('deepseek') and args.speed!='standard':raise ValueError('--speed fast is a Codex service tier; not available for deepseek models')
     config['protocol_notes']=bool(args.protocol_notes)
     if args.acceptance_object:config['acceptance_object']=args.acceptance_object
     config['harness_release']=HARNESS_RELEASE
+    config['policy_model']=args.model;config['policy_model_provider']='deepseek' if args.model.startswith('deepseek') else 'codex'
     config['harness_commit']=harness_commit()
     if profile['session']!='b601_swap':config.pop('b601_motion_profile')
     config['thin_object_tools']=bool(args.thin_object_tools)

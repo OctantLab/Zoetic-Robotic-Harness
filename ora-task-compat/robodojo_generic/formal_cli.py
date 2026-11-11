@@ -49,7 +49,7 @@ def call(run,public,prompt,*,system=None,images=(),schema=None):
     req=run/'request.json'
     request=json.loads(req.read_text()) if req.is_file() else {}
     model=request.get('model','gpt-6-astra')
-    if model not in ('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol'):raise ValueError(f'unsupported policy model {model}')
+    if model not in ('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','deepseek-flash','deepseek-v4-pro'):raise ValueError(f'unsupported policy model {model}')
     job={'model':model,'reasoning_effort':'high',
         'system':system or 'Execute the requested setup checks using your real native CLI tools. Do not guess results.',
         'prompt':prompt,'images':[{'mime_type':'image/jpeg' if p.suffix=='.jpg' else 'image/png',
