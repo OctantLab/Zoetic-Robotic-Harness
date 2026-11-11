@@ -46,6 +46,11 @@ def main():
     p.add_argument('--gripper-effort',type=float,default=30.,help='cloth_bench only: per-finger force limit N (asset 30, ARX X5 100)')
     p.add_argument('--bench-trials',type=str,help='cloth_bench only: JSON list of [arm,keypoint,depth_m,opening]')
     p.add_argument('--coarse-link-spheres',action='store_true',help='use the original 30 mm AABB cell spheres for the arm links and palm instead of the manufacturer-mesh fit')
+    p.add_argument('--no-line-motion',action='store_true',help='v0.4: keep the stock one-target move executor even when the robot profile enables line motion')
+    p.add_argument('--base-offset',default=None,help='B601 cell layout: "inward,forward,up" metres added to both robot bases (inward = toward the table centre line, forward = +y away from the robot side edge, up = pedestal height). Default: the robot profile value, else the upstream ARX placement')
+    p.add_argument('--scene-truth-todos',action='store_true',help='oracle runs: also offer scene_truth_todos (scene USD, every mesh, physics properties, layout, asset metadata and the task definition source in the policy workspace)')
+    p.add_argument('--no-program-tool',action='store_true',help='v0.4: do not offer run_program')
+    p.add_argument('--native-step-limit-scale',type=float,default=1.0,help='multiply the task\'s original native tick limit (step_lim); 1 = original episode length. Recorded as a deviation when not 1')
     p.add_argument('--coarse-finger-spheres',action='store_true',help='use the original 30 mm AABB finger spheres instead of the refined mesh fit')
     p.add_argument('--privileged-scene-info',action='store_true',help='ORACLE: expose live simulator ground truth via scene_truth (user-requested exception to isolation rules)')
     p.add_argument('--grasp-journal',action='store_true',help='require the policy to keep /memory/grasp-journal.md')
@@ -106,10 +111,24 @@ def main():
     config['reach_map_tool']=bool(args.reach_map)
     config['grasp_journal']=bool(args.grasp_journal)
     config['privileged_scene_info']=bool(args.privileged_scene_info)
+    if args.scene_truth_todos and not args.privileged_scene_info:raise ValueError('--scene-truth-todos needs --privileged-scene-info')
+    config['scene_truth_todos']=bool(args.scene_truth_todos)
     if args.no_depth and args.model_backends!='disabled':raise ValueError('--no-depth needs --model-backends disabled (SAM3 and the grasp model read depth)')
     config['depth_camera']=not args.no_depth
     config['refined_finger_spheres']=bool(profile['refined_finger_spheres']) and not args.coarse_finger_spheres
     config['refined_link_spheres']=bool(profile.get('refined_link_spheres')) and not args.coarse_link_spheres
+    # v0.4: straight-line streamed single-arm moves (line_motion.py); robot profile opts in.
+    config['line_motion']=bool(profile.get('line_motion')) and not args.no_line_motion
+    offset=args.base_offset if args.base_offset is not None else (profile.get('cell_layout') or {}).get('base_offset_inward_forward_up_m')
+    if offset is not None and profile['session']=='b601_swap':
+        dx,dy,dz=[float(v) for v in (offset.split(',') if isinstance(offset,str) else offset)]
+        if abs(dx)>.3 or abs(dy)>.3 or not -.05<=dz<=.4:raise ValueError('--base-offset outside the supported range')
+        if (dx,dy,dz)!=(0.,0.,0.):config['robot_base_offset_m']={'left':[dx,dy,dz],'right':[-dx,dy,dz]}
+    # v0.4: the policy may submit a closed-loop program of tool calls (program_tools.py); composite tool set only.
+    config['program_tool']=toolset=='composite' and not args.no_program_tool
+    # Original RoboDojo episodes end after step_lim native ticks (0.04 s each). A scale other than 1 is a declared deviation.
+    if args.native_step_limit_scale<=0:raise ValueError('--native-step-limit-scale must be positive')
+    config['native_step_limit_scale']=float(args.native_step_limit_scale)
     # Isaac Sim 5.1 SingleArticulation.dof_properties converts CUDA tensors with
     # numpy and fails under GPU physics; articulated layouts use CPU physics.
     if layout.is_file():

@@ -130,8 +130,9 @@ def public_feedback(receipt):
     keys=('action_id','action','execution_status','consumed','state_changed','motion_strategy',
           'failure_stage','failure_code','target_arms','native_actions','physics_steps',
           'native_action_budget','before','after','gripper_directives','gripper_targets_effective',
-          'controller_feedback','command_invariant','started_unix_s','finished_unix_s')
+          'controller_feedback','command_invariant','started_unix_s','finished_unix_s','line_motion')
     out={k:r[k] for k in keys if k in r}
+    if isinstance(out.get('line_motion'),dict):out['line_motion']={k:v for k,v in out['line_motion'].items() if k!='plan_timing'}  # host timing stays private
     out['arms']={arm:{k:v for k,v in detail.items() if k in
         ('targeted','interaction','pose_error','gripper_error','gripper_outcome','inactive_arm_drift','motion_progress')}
         for arm,detail in r.get('arms',{}).items()}

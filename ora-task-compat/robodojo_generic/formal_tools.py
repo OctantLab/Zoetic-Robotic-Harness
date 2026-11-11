@@ -132,12 +132,16 @@ class TaskTools:
         if session.config.get('privileged_scene_info'):
             import truth_tools
             self._definitions+=truth_tools.definitions(definition)
+            if session.config.get('scene_truth_todos'):self._definitions+=truth_tools.todos_definitions(definition)
         self.composite=None
         if self.toolset=='composite':
             import composite_tools
             self.composite=composite_tools.Composite(self)
             self._definitions=[d for d in self._definitions if d['name'] not in ('action_query','action_cancel')]
             self._definitions+=composite_tools.definitions(definition,bool(getattr(session.environment,'interact',False)))
+            if session.config.get('program_tool'):
+                import program_tools
+                self._definitions+=program_tools.definitions(definition)
         save(run/'robot-profile.json',{'profile':dict(self.profile),'ora_descriptor_check':self.profile.verify_against_ora(),'toolset':self.toolset})
         save(run/'tool-definitions.json',self._definitions)
         save(publisher.public/'task/tools.json',self._definitions)
@@ -187,6 +191,12 @@ class TaskTools:
         definitions={x['name']:x for x in self._definitions}
         if name not in definitions:raise ValueError('tool_disabled')
         validate_schema_instance(arguments,definitions[name]['inputSchema'])
+        if name=='run_program':
+            import program_tools
+            def pump():
+                try:self.session.environment.render()
+                except Exception:pass
+            return self.project(program_tools.run_program(self,arguments,pump))
         return self.composite.invoke(name,arguments)
 
     def _invoke_inner(self,name,arguments):
@@ -220,6 +230,12 @@ class TaskTools:
         if name=='scene_truth':
             import truth_tools
             return self.project(truth_tools.scene_truth(self.session,arguments))
+        if name=='scene_truth_todos':
+            # User decision 2026-11-10: the complete scene description goes to the policy unfiltered (prim paths included).
+            import truth_tools
+            from pathlib import Path as _P
+            source=_P(__file__).resolve().parents[3]/'ora-runtime/robodojo-runtime/source/RoboDojo/task/RoboDojo'
+            return truth_tools.scene_truth_todos(self.session,self.publisher.public,arguments,task_source_root=source)
         if name in ('reach_map','surface_pinch') and name in definitions:
             import pinch_tools
             origin=lambda arm:mounting_origin(self.session,arm)

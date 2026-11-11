@@ -253,6 +253,19 @@ def build_environment(config: Mapping[str, Any]) -> tuple[Any, Any, dict[str, An
             raise RobodojoError("upstream task physics cadence has changed")
         from robot_adapter import install
         install(composed)
+        # Cell layout (v0.4): the robot bases may be placed differently from the ARX X5 layout the scenes were built for.
+        # Offsets are in the world frame, metres, added to the upstream base positions; recorded in the source manifest.
+        base_offsets = config.get('robot_base_offset_m') or {}
+        if base_offsets:
+            applied = {}
+            for robot in composed.robot.robots:
+                side = 'left' if float(robot.default_root_pos[0]) < 0 else 'right'
+                delta = base_offsets.get(side)
+                if delta:
+                    before = [float(v) for v in robot.default_root_pos]
+                    robot.default_root_pos = [before[i] + float(delta[i]) for i in range(3)]
+                    applied[side] = {'upstream': before, 'offset': [float(v) for v in delta], 'applied': list(robot.default_root_pos)}
+            manifest['robot_base_placement'] = {'applied': applied, 'note': 'departure from the upstream ARX X5 base placement; scene objects unchanged'}
         task_class = getattr(importlib.import_module(f"task.RoboDojo.tasks.{task}"), task)
         cls = type("HarnessRoboDojoTask", (EvaluationLifecycle, task_class), {})
         if config.get('calibration_gauges'):

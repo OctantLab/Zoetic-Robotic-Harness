@@ -17,6 +17,18 @@ from scipy.spatial.transform import Rotation
 from ora.environment.controllers.joint_path_clearance import SphereSelfCollisionModel
 
 
+#: v0.4: link pairs whose bounding spheres are farther apart than this are not evaluated, and clearances are reported
+#: as at most this value. Every decision threshold (0 for self, the inter-arm minimum) is below it, so admission is unchanged;
+#: only the reported number saturates. Saves most of the inter-arm sweep when the arms are apart.
+CLEARANCE_CAP_M = .03
+#: Exact link3/link5 hull distance at which the screen starts refusing. Joint states the arm physically occupied in the
+#: Codex direct-control runs (4047 states, 2026-11-10) reach -1.08 mm on the manufacturer hulls (PhysX colliders are
+#: simplified and contacts compress), so 0 refused real poses; beyond the allowance physics itself stops the arm.
+ELBOW_HULL_ALLOWANCE_M = .001
+START_TOLERANCE_M = .0003     # a path may be this much deeper than its start when the start is already at the boundary
+DEEPEST_TOLERATED_M = .001   # ...but never deeper than this in the model
+
+
 class B601SelfCollisionModel(SphereSelfCollisionModel):
     def configure_source_mesh_guard(self, urdf_text):
         tree = ET.fromstring(urdf_text)
@@ -45,11 +57,30 @@ class B601SelfCollisionModel(SphereSelfCollisionModel):
             normals /= np.linalg.norm(normals, axis=1)[:, None]
             hulls[name] = (points[hull.vertices], normals)
         self._b601_guard_hulls = hulls
+        # v0.4: exact convex-hull distance (GJK/EPA, hpp-fcl) instead of the face-normal separating-axis bound, which
+        # under-estimated the gap by up to 1.5 mm and refused poses the arm physically occupies. 30x cheaper as well.
+        self._b601_exact_hulls = None
+        try:
+            import hppfcl
+            exact = {}
+            for name, (vertices, _) in hulls.items():
+                points = hppfcl.StdVec_Vec3f()
+                for vertex in vertices: points.append(np.asarray(vertex, float))
+                exact[name] = hppfcl.Convex.convexHull(points, True, None)
+            self._b601_exact_hulls = (hppfcl, exact, hppfcl.DistanceRequest())
+        except Exception as exc:  # the face-axis bound stays as the fallback
+            self._b601_exact_error = repr(exc)
         return self
 
     @lru_cache(maxsize=32768)
     def _mesh_gap(self, angles):
         frames = self._link_frames(angles)
+        if getattr(self, '_b601_exact_hulls', None) is not None:
+            fcl, hulls, request = self._b601_exact_hulls
+            a, b = frames['link3'], frames['link5']
+            return float(fcl.distance(hulls['link3'], fcl.Transform3f(np.ascontiguousarray(a[:3, :3]), np.ascontiguousarray(a[:3, 3])),
+                                      hulls['link5'], fcl.Transform3f(np.ascontiguousarray(b[:3, :3]), np.ascontiguousarray(b[:3, 3])),
+                                      request, fcl.DistanceResult()))
         # Express both hulls in link3 coordinates: its translation/rotation
         # cannot change self-clearance, and this keeps numbers small.
         inv = np.linalg.inv(frames['link3'])
@@ -86,17 +117,19 @@ class B601SelfCollisionModel(SphereSelfCollisionModel):
                 world[link] = (centers @ frame[:3, :3].T + frame[:3, 3], radii)
             return world[link]
         for lower, a, b in order:
-            if lower >= worst: break
+            if lower >= min(worst, CLEARANCE_CAP_M): break
             (ca, ra), (cb, rb) = placed(a), placed(b)
             value = float((np.linalg.norm(ca[:, None, :] - cb[None, :, :], axis=-1) - ra[:, None] - rb[None, :]).min())
             if value < worst: worst, pair = value, (a, b)
-        return worst, pair
+        return min(worst, CLEARANCE_CAP_M), pair
 
     def clearance(self, joints):
         gap, pair = self._sphere_clearance(joints)
         narrow = self._mesh_gap(tuple(float(v) for v in joints))
-        # 0.5mm planning margin, independent of PhysX contact offsets.
-        narrow -= .0005
+        # v0.4: no planning margin on the exact hull distance (physics stops real contact; measured states reach -1 mm).
+        # The face-axis fallback keeps its 0.5 mm margin.
+        if getattr(self, '_b601_exact_hulls', None) is None: narrow -= .0005
+        else: narrow += ELBOW_HULL_ALLOWANCE_M
         return (narrow, ('link3', 'link5')) if narrow < gap else (gap, pair)
 
     def straight_path(self, start, end, **kwargs):
@@ -104,6 +137,12 @@ class B601SelfCollisionModel(SphereSelfCollisionModel):
         # is still a discrete screen, not continuous-collision certification.
         kwargs.setdefault('max_step_rad', .02)
         result = super().straight_path(start, end, **kwargs)
+        # A start already at the model boundary (elbow nearly touching) must be able to move away or along it: tracking
+        # noise of a few 0.01 mm otherwise blocks every move, including the way back.
+        if result.get('status') == 'self_collision' and result.get('min_clearance_m') is not None \
+                and result['min_clearance_m'] >= result.get('start_clearance_m', 0.) - START_TOLERANCE_M \
+                and result['min_clearance_m'] >= -DEEPEST_TOLERATED_M:
+            result['status'] = 'clear'; result['boundary_tolerance_applied'] = True
         result['claim_boundary'] = (
             'B601 source robot spheres plus link3/link5 convex-hull face-axis '
             'guard sampled along straight joint interpolation; finger spheres '
@@ -130,9 +169,10 @@ class B601InterArmScreen(InterArmSphereScreen):
         a, b = self._placed(first, joints[first]), self._placed(second, joints[second])
         order = sorted(((float(np.linalg.norm(x[3] - y[3])) - x[4] - y[4], i, j) for i, x in enumerate(a) for j, y in enumerate(b)))
         worst, links = np.inf, {first: a[0][0], second: b[0][0]}
+        cap = max(CLEARANCE_CAP_M, float(self.minimum_clearance_m) + .01)
         for lower, i, j in order:
-            if lower >= worst: break
+            if lower >= min(worst, cap): break
             x, y = a[i], b[j]
             value = float((np.linalg.norm(x[1][:, None, :] - y[1][None, :, :], axis=-1) - x[2][:, None] - y[2][None, :]).min())
             if value < worst: worst, links = value, {first: x[0], second: y[0]}
-        return worst, links
+        return min(worst, cap), links

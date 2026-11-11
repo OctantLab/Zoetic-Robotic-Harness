@@ -28,6 +28,7 @@ DEGRADE_MAX_M = .12          # only short single-arm translations are retried sh
 ABOVE_TOLERANCE_M = .015
 FINE_DESCENT_M = .03         # final part of a placement descent uses settled 1 cm steps
 OK = ('reached', 'completed')
+RECOVER_WINDOWS = 3
 PHYSICAL = ('move_pose', 'move_to', 'rotate_wrist', 'rotate_pitch', 'recover_pose', 'wait_ticks', 'set_gripper',
             'surface_pinch', 'grasp_execute')
 COMPOSITES = ('grasp_and_verify', 'carry_to', 'place_and_release', 'end_turn')
@@ -37,14 +38,16 @@ def is_composite(config):
     return config.get('toolset') == 'composite' or config.get('harness_version') == 'v2'
 
 
-def notes(names):
+def notes(names, line=False):
     """Policy-manual paragraph describing exactly the composite behaviours that are present."""
     parts = ['Composite tool set:']
     if 'grasp_and_verify' in names:
         parts.append('grasp_and_verify closes, lifts in short steps, holds, and reports a grip_state from the measured fingers '
                      '(holding / thin_or_uncertain / empty); it keeps the gripper closed unless you set reopen_if_empty.')
     if 'carry_to' in names:
-        parts.append('carry_to moves a held object gently: a straight translation in 2 cm steps with a settle tick each, orientation '
+        parts.append('carry_to moves a held object gently: one straight translation at half speed, orientation unchanged; use it '
+                     'instead of move_to/move_pose when holding something.' if line else
+                     'carry_to moves a held object gently: a straight translation in 2 cm steps with a settle tick each, orientation '
                      'unchanged; use it instead of one long move_to/move_pose when holding something.')
     if 'place_and_release' in names:
         parts.append('place_and_release moves the fingertip above a point, descends until contact or a clearance above the support '
@@ -56,10 +59,16 @@ def notes(names):
     if 'reach_map' in names:
         parts.append(f'Identical reach_map calls in an unchanged state return the cached answer; at most {REACH_PER_STATE} distinct '
                      'reach_map calls between motions.')
-    parts.append(f'A single-arm translation of at most {int(DEGRADE_MAX_M*100)} cm that fails planning before moving is retried at '
-                 '66% and 40% of the displacement (reported as auto_degraded). After a move that failed to plan or was shortened, '
-                 'the remaining tool calls of that round are skipped so you can re-plan from the measured state. '
-                 'Action results are returned directly; action_query and action_cancel are not provided.')
+    if line:
+        parts.append('After a move that stopped part-way or could not start, the remaining tool calls of that round are skipped so you '
+                     'can re-plan from the measured state (inside run_program your program decides instead). recover_pose continues '
+                     'by itself while the arm is still on its way home. '
+                     'Action results are returned directly; action_query and action_cancel are not provided.')
+    else:
+        parts.append(f'A single-arm translation of at most {int(DEGRADE_MAX_M*100)} cm that fails planning before moving is retried at '
+                     '66% and 40% of the displacement (reported as auto_degraded). After a move that failed to plan or was shortened, '
+                     'the remaining tool calls of that round are skipped so you can re-plan from the measured state. '
+                     'Action results are returned directly; action_query and action_cancel are not provided.')
     return ' '.join(parts)
 
 
@@ -117,13 +126,15 @@ def status(out):
 
 def planning_failure(code):
     code = str(code or '')
-    return code.startswith('ik_failed') or 'branch_jump' in code or code.startswith('plan') or code.startswith('workspace')
+    return code.startswith('ik_failed') or 'branch_jump' in code or code.startswith('plan') or code.startswith('workspace') \
+        or code.startswith('line_')
 
 
 class Composite:
     def __init__(self, tools):
         self.t = tools; self.s = tools.session; self.p = tools.profile; self.gen = 0
         self.reach_cache = {}; self.reach_count = 0; self.last_grip = {}
+        self.line = bool(tools.session.config.get('line_motion'))
         self.interrupt_round = None  # set when the rest of a round should not run open-loop
 
     # -- bookkeeping ---------------------------------------------------------
@@ -176,6 +187,11 @@ class Composite:
     def move(self, name, args):
         out = self.raw(name, args)
         res, inner = parts(out); code = inner.get('failure_code')
+        if str(code or '').startswith('line_'):
+            # v0.4 line executor: it already executed as much of the straight segment as could be planned and says what stopped it.
+            self.interrupt_round = (f'{name} stopped part-way along its straight path ({code})' if (res.get('executed_physics_steps') or 0) > 0
+                                    else f'{name} could not start along its straight path ({code}); nothing moved')
+            return out
         if not planning_failure(code) or (res.get('executed_physics_steps') or 0) > 0:
             return out
         out = dict(out)
@@ -197,6 +213,21 @@ class Composite:
                 return again
         out['auto_degraded'] = {'original_failure': code, 'attempts': tried, 'applied_fraction': None}
         self.interrupt_round = f'{name} failed planning ({code}); nothing moved'
+        return out
+
+    def recover(self, args):
+        """recover_pose, continued while its fixed tick window ends with the arm still on its way (v0.4).
+
+        A long way home (for example joint6 unwinding 3 rad) does not fit one window; v0.3.3 reported
+        native_action_budget_exhausted nine times in six runs and the policy spent a round re-sending it.
+        """
+        out = self.raw('recover_pose', args); windows = 1
+        while windows < RECOVER_WINDOWS:
+            res, inner = parts(out)
+            if inner.get('failure_code') != 'native_action_budget_exhausted' or (res.get('executed_physics_steps') or 0) <= 0: break
+            out = self.raw('recover_pose', args); windows += 1
+        if windows > 1 and isinstance(out, dict):
+            out = dict(out, recover_windows=windows, recover_note='continued automatically: the previous window ended while the arm was still moving')
         return out
 
     def degradable(self, name, args):
@@ -231,18 +262,33 @@ class Composite:
         which lags the command at the end of an action, so a lift lost several mm per step (calibration 2026-11-09).
         """
         p0 = [float(x) for x in self.ee(arm)['pose_xyz_xyzw'][:3]]; step = float(self.p['motion']['max_step_m']); done = 0.; total = float(distance)
-        while abs(total - done) > 1e-4:
-            d = math.copysign(min(step, abs(total - done)), total)
-            st = self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
-                            'position_m': [round(p0[0], 5), round(p0[1], 5), round(p0[2] + done + d, 5)],
-                            'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
-            if st['execution_status'] not in OK: break
-            done += d
+        if self.line: step = abs(total) + 1.  # one streamed straight move; the executor keeps whatever part it can do
+        if self.line: self.s.line_speed_scale = .5
+        try:
+            while abs(total - done) > 1e-4:
+                d = math.copysign(min(step, abs(total - done)), total)
+                st = self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
+                                'position_m': [round(p0[0], 5), round(p0[1], 5), round(p0[2] + done + d, 5)],
+                                'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
+                if st['execution_status'] not in OK: break
+                done += d
+        finally:
+            self.s.line_speed_scale = 1.
         return self.ee(arm)['pose_xyz_xyzw'][2] - p0[2]
 
     def carry(self, stages, label, arm, target):
         """Gentle straight translation: short local steps with a settle tick each. Returns the remaining distance."""
         step = float(self.p['motion']['max_step_m']); settle = int(self.p['motion']['settle_ticks']); target = np.array(target, float)
+        if self.line:
+            # v0.4: one gentle streamed straight move instead of 2 cm actions (each action costs an observation publish).
+            self.s.line_speed_scale = .5
+            try:
+                self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'absolute', 'position_m': target.round(5).tolist(),
+                           'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
+            finally:
+                self.s.line_speed_scale = 1.
+            self.raw('wait_ticks', {'ticks': settle})
+            return float(np.linalg.norm(target - np.array(self.ee(arm)['pose_xyz_xyzw'][:3])))
         for _ in range(200):
             cur = np.array(self.ee(arm)['pose_xyz_xyzw'][:3]); delta = target - cur; dist = float(np.linalg.norm(delta))
             if dist < 2e-3: break
@@ -339,7 +385,7 @@ class Composite:
             cz = self.ee(arm)['pose_xyz_xyzw'][2]
             if cz <= floor + .0015: stop = 'reached_clearance'; break
             fine = cz - floor <= FINE_DESCENT_M + 1e-6
-            nz = max(floor, cz - .01) if fine else max(floor + FINE_DESCENT_M, cz - 2*float(m['max_step_m']))
+            nz = max(floor, cz - .01) if fine else (floor + FINE_DESCENT_M if self.line else max(floor + FINE_DESCENT_M, cz - 2*float(m['max_step_m'])))
             st = self.stage(stages, 'descend', 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
                             'position_m': [float(ctrl[0]), float(ctrl[1]), round(float(nz), 5)], 'orientation_mode': 'hold_current',
                             'interaction': 'contact_approach' if fine else 'precision'}}})
@@ -391,5 +437,6 @@ class Composite:
         if name == 'reach_map': return self.reach_map(arguments)
         if name == 'set_gripper': return self.set_gripper(arguments)
         if name in ('move_pose', 'move_to'): return self.move(name, arguments)
+        if name == 'recover_pose': return self.recover(arguments)
         if name in COMPOSITES: return self.t.project(getattr(self, name)(arguments))
         return self.raw(name, arguments)

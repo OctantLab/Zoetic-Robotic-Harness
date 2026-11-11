@@ -43,6 +43,18 @@ def main():
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
         guard=OfflineEvaluation(session);recorder=Recorder(run,session)
         channel=ActionChannel(run,session);channel.capture=recorder
+        # v0.4 host-side motion options (robot-only; nothing here reads scene truth)
+        _cfg=session.config;_env=session.environment;_motion={'line_motion':None}
+        _original_limit=int(_env.step_lim);_scale=float(_cfg.get('native_step_limit_scale',1.0))
+        if _scale!=1.0:_env.step_lim=int(round(_original_limit*_scale))
+        _motion['native_step_limit']={'original':_original_limit,'scale':_scale,'applied':int(_env.step_lim),
+            'deviation_from_original_episode_length':_scale!=1.0}
+        if _cfg.get('line_motion'):
+            import line_motion,robot_profile as _rp
+            _p=_rp.load(_cfg.get('robot') or 'b601')
+            _motion['line_motion']=line_motion.install(session,{'approach_axis':_p.get('approach_axis_local',[1,0,0]),
+                'symmetric_jaw':bool((_p.get('line_motion_options') or {}).get('symmetric_jaw',True))})
+        save(run/'motion-options.json',_motion)
         import formal_io
         formal_io.MISSION=session._task_instruction()
         formal_io.ROBOT=session.config.get('robot') or 'b601'

@@ -1,5 +1,51 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.0 — 2026-11-10 (straight-line motion, closed-loop programs, complete scene truth, cell layout)
+
+Trigger: the six-scene B601 truth batch on v0.3.3 (`_ops/b601-oracle-v033`, analyses in `_ops/b601-oracle-v033-analysis/`) reached a mean
+progress of 41.5 (v0.3.2: 30, ARX: 92). Its main blockers were wrist turns that swung the hand into the table while the action ended
+"reached", 560-1130 s per run spent in `reach_map`, joint-jump refusals with joint6 at its limit, and the tool-per-round interface.
+User decisions 2026-11-10: fix those three, let the policy submit closed-loop programs, give the policy the complete scene description
+(`scene_truth_todos`), and redesign the cell layout for B601. Upstream ORA conventions may be departed from when the user is told.
+
+Added
+- `line_motion.py` (B601 profile `line_motion: true`; `--no-line-motion` restores the stock executor). A single-arm `move_pose` now moves
+  the controlled frame on a straight Cartesian line (slerp orientation): IK is chained in 10 mm / 0.06 rad hops, each screened by the
+  existing self and other-arm path screen, and the joint waypoints are streamed one per native tick, paced by measured tracking and
+  stopped when the arm stops progressing. The part of the line that can be planned is executed (`line_partial:<reason>`), with the
+  blocking joint or link pair in the result. With open jaws a line blocked by a wrist joint range is retried turned 180 degrees about the
+  approach axis. Fallback for free-space reconfigurations: the stock joint-space choice, refused when the hand would dip more than 15 mm
+  below both ends. Bench `line_motion` (`generic/push_T/calibration-ad4a05ba`, `-5d296355`): off-line deviation at most 6 mm, no dip,
+  10 cm in about 10 ticks, press on the table ends `controller_stalled` with the fingertip 1.9 mm above the surface.
+- `carry_to`, the lift of `grasp_and_verify` and the coarse descent of `place_and_release` are one streamed half-speed move each instead
+  of 2 cm actions (every action costs an observation publish). `recover_pose` continues by itself while its fixed window ends with the
+  arm still moving (up to 3 windows).
+- `reach_map` answers from the endpoint only when line motion is on (every SDK seed, joint limits, self and other-arm clearance) and
+  reports the joint-limit margin of each admitted pose: 0.06 s per solve (bench `reach_timing`) instead of 3-7 s for far targets.
+- `program_tools.py`: tool `run_program` (composite tool set; `--no-program-tool` removes it). Policy-written Python runs in a
+  bubblewrap sandbox (no network, no host files, stdlib only) and can only call the policy's own tools through the same validated
+  entry; limits 80 tool calls, 20 s of computation between calls. Every program, call and result is saved under `program-runs/`.
+- `truth_tools.scene_truth_todos` (`--scene-truth-todos`, oracle runs only): writes to the policy workspace `/task/scene_truth_todos/`
+  the flattened scene USD, each object's USD, every mesh of every object, the table, room and robots (metres, object frame, collider
+  flags and approximations, analytic collider shapes), measured mesh sizes and current world extents, mass, friction, contact offsets,
+  joints, the layout records, full asset metadata and the task definition source. Live reward is still not reported. Checked on push_T
+  and deposit_coin (`calibration-5d296355`, `-76b69318`): T block 80 x 60 x 15 mm resting at the table height; piggy bank mesh
+  148 x 209 x 115 mm against 159 x 204 x 146 mm in its metadata. About 200-300 MB per run.
+- Cell layout: `--base-offset inward,forward,up` and profile `cell_layout.base_offset_inward_forward_up_m` place the B601 bases away from
+  the upstream ARX positions (recorded as `robot_base_placement` in the source manifest). Bench plan `reach_grid` and
+  `tools/layout_fit.py` compare placements against task layouts; procedure in `CELL_LAYOUT_PROCEDURE.md`.
+- `--native-step-limit-scale K` multiplies the task's original native tick limit (300-1050 ticks of 0.04 s); recorded in
+  `motion-options.json` as a deviation when not 1.
+
+Changed (B601)
+- link3/link5 elbow guard uses the exact convex-hull distance (hpp-fcl GJK/EPA) instead of the face-normal separating-axis bound, with
+  an allowance of 1.0 mm (joint states the arm physically occupied in the Codex runs reach -1.08 mm) and a start-at-boundary
+  tolerance. Self and inter-arm sphere sweeps stop at 30 mm (reported clearances saturate there; decisions unchanged).
+- The planner's fixed-base/table exemption accepts a table top below the base plane (pedestal).
+- Kit's hang detector is switched off at session start (it opened a blocking dialog during a 174 s tool call).
+
+Not changed: held-object and scene collision checking (still none), the 15-18 tick cost of a full gripper stroke, ARX profile.
+
 ## v0.3.3 — 2026-11-10 (B601 collision model fitted to the manufacturer meshes; fingertip definition; contact log)
 
 Trigger: Codex's direct-control study (`.isaac-test-data/work/codex-direct-six/study-20261110-ed60b0fe`) completed 5 of the 6 scenes with

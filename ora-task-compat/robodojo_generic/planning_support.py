@@ -55,8 +55,9 @@ def install():
         if isinstance(scene,list) or len(scene.objects)!=1 or scene.objects[0].name!='table':
             raise RuntimeError('Fixed-base support exception is restricted to the original table-only world')
         table=scene.objects[0]
-        if not hasattr(table,'dims') or abs(float(table.pose[2])+float(table.dims[2])/2)>1e-6:
-            raise RuntimeError('Fixed-base support exception requires table top at fixed base z=0')
+        # v0.4: the base may stand on a pedestal (cell layout option), so the table top may also lie below the base plane.
+        if not hasattr(table,'dims') or float(table.pose[2])+float(table.dims[2])/2>1e-6:
+            raise RuntimeError('Fixed-base support exception requires the table top at or below the fixed base plane')
         if any(abs(float(v))>1e-6 for v in table.pose[3:][1:]) or abs(abs(float(table.pose[3]))-1)>1e-6:
             raise RuntimeError('Support exception requires an untilted static table')
         mask=(descriptor.link_sphere_idx_map==index).view(1,1,-1,1)
