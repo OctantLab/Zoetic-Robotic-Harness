@@ -1,5 +1,18 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.10 — 2026-11-11 (hand-off task T4: prompt-cache misses inside a round)
+
+- Audited gateway (`ora-codex-cli/runtime/native_codex.py`): six CLI session-routing request headers (`session_id`,
+  `conversation_id`, `x-client-request-id`, `x-codex-turn-state`, `x-codex-routing-hint`, `x-codex-window-id`) are passed to
+  the Codex backend and four response headers (`x-codex-turn-state`, `x-models-etag`, `x-openai-request-id`, `x-request-id`)
+  are passed back to the CLI. Before, the gateway sent only its own Authorization / Content-Type and returned only
+  Content-Type. Request bodies are unchanged; nothing the model sees changes.
+- New audit event `native_gateway_request_headers` (values of forwarded headers, names only of all others);
+  `native_response_status` carries `returned_headers`. Credentials are never forwarded from the CLI nor written to the audit;
+  the gateway's own Authorization, account id and User-Agent cannot be overridden. Nothing is forwarded to DeepSeek.
+- The header names come from the CLI binary, not from documentation. Whether the backend uses them for cache routing is
+  checked by a short run; see the T4 report.
+
 ## v0.4.9 — 2026-11-11 (hidden table height removed from runs without scene truth; hand-off task T1)
 
 - Runs without `--privileged-scene-info` no longer read the table from the running scene. Two places did, in every mode:
