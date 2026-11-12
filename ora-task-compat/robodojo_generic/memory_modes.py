@@ -21,7 +21,7 @@ ALL_RUNS = 'todos_run_memory_hindsight'
 #: A switch may start a run only when its whole path is finished and checked.
 IMPLEMENTED = {SINGLE: False, ALL_RUNS: False}
 REMAINING = {
-    SINGLE: 'prompt layout for later rounds (send only what is new), restore of the conversation after a voided CLI attempt, DeepSeek check',
+    SINGLE: 'prompt layout for later rounds (send only what is new), DeepSeek check, one short run with the simulator',
     ALL_RUNS: 'experience dataset, selection rule, read-only mount in the sandbox, isolation check; user decisions on outcome labels and coordinates'}
 
 
