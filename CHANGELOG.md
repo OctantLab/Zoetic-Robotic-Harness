@@ -1,5 +1,20 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.9 — 2026-11-11 (hidden table height removed from runs without scene truth; hand-off task T1)
+
+- Runs without `--privileged-scene-info` no longer read the table from the running scene. Two places did, in every mode:
+  `line_motion.install` took the table top from `scene_truth` for the dip rule (since v0.4.5), and the planner table slab took
+  its thickness from the composed scene config (since the table-proxy correction). Both now use the declared cell constant in
+  `workstation.py` (top 0.765 m, thickness 0.05 m; source text included). Truth runs keep reading the scene.
+- The numbers are the same as before in every readable RoboDojo layout (2,525 files), so motion decisions do not change; what
+  changes is where the number comes from. `test_v049.py` fails if a layout's table differs from the declared constant.
+- `config.json` carries `table_plane` (kind, top, thickness, source); `motion-options.json` carries the plane the executor
+  used; `source-manifest` carries what the planner slab was built from (`table_proxy`).
+- `truth_tools.scene_truth` raises `SceneTruthNotAllowed` unless the run is a truth run or the caller is a host bench without a
+  policy model (`host_bench=True`: calibration bench, physics device bench).
+- A real or differently built cell sets `table_plane_override` (`table_top_z_m`, `source`) in the run config.
+- Not done: estimating the plane from the run's own depth images. No formal run has exercised the non-truth path since v0.4.5.
+
 ## v0.4.8 — 2026-11-11 (findings of the v0.4.6 three-model batch, each confirmed by a second analyst)
 
 - `place_and_release`: if the fingers close further than at the start of the tool (object no longer between them) during the

@@ -43,7 +43,7 @@ def main():
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
         guard=OfflineEvaluation(session);recorder=Recorder(run,session)
         channel=ActionChannel(run,session);channel.capture=recorder
-        # v0.4 host-side motion options (robot-only; nothing here reads scene truth)
+        # v0.4 host-side motion options. Robot-only; the table plane comes from workstation.py (scene only in a truth run).
         _cfg=session.config;_env=session.environment;_motion={'line_motion':None}
         _original_limit=int(_env.step_lim);session.original_native_step_limit=_original_limit;_scale=float(_cfg.get('native_step_limit_scale',1.0))
         if _scale!=1.0:

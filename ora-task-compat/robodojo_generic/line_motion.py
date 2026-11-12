@@ -456,14 +456,14 @@ def execute(execution, targets, interactions, original, config):
 def install(session, config):
     """Route single-arm move_pose through the line executor; everything else keeps the stock path."""
     from ora.environment.backends.robodojo import sparse_motion
-    if getattr(sparse_motion, '_rehearsal_line_installed', False): return {'installed': True, 'already': True}
+    if getattr(sparse_motion, '_rehearsal_line_installed', False):
+        return {'installed': True, 'already': True, 'table_plane': getattr(session, 'table_plane', None)}
     original = sparse_motion._execute_pose_targets
-    try:  # table top height for the dip rule; the planner world already contains the table
-        import truth_tools
-        table = truth_tools.scene_truth(session, {}).get('table')
-        session.line_table_z = float(table['height']) if isinstance(table, dict) and table.get('height') is not None else None
-    except Exception:
-        session.line_table_z = None
+    # Table top for the dip rule. v0.4.9: read from the scene only in a truth run; otherwise the declared cell constant
+    # (workstation.py). v0.4.5-v0.4.8 read scene_truth here in every mode.
+    import workstation
+    session.table_plane = workstation.resolve(session)
+    session.line_table_z = session.table_plane['table_top_z_m']
 
     def routed(execution, targets, interactions):
         if execution.session is session and execution.action['action'] == 'move_pose' and len(execution.arms) == 1 \
@@ -472,6 +472,6 @@ def install(session, config):
         return original(execution, targets, interactions)
 
     sparse_motion._execute_pose_targets = routed; sparse_motion._rehearsal_line_installed = True
-    return {'installed': True, 'hop_m': HOP_M, 'hop_rad': HOP_RAD, 'hop_joint_limit_rad': HOP_JOINT_LIMIT_RAD,
+    return {'installed': True, 'table_plane': session.table_plane, 'hop_m': HOP_M, 'hop_rad': HOP_RAD, 'hop_joint_limit_rad': HOP_JOINT_LIMIT_RAD,
             'speed_rad_per_tick': SPEED_RAD_PER_TICK, 'lead_rad': LEAD_RAD, 'stall_ticks': STALL_TICKS,
             'dip_limit_m': DIP_LIMIT_M, 'symmetric_jaw': bool(config.get('symmetric_jaw', True))}

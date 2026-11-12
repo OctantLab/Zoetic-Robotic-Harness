@@ -115,6 +115,8 @@ def main():
     config['privileged_scene_info']=bool(args.privileged_scene_info)
     if args.scene_truth_todos and not args.privileged_scene_info:raise ValueError('--scene-truth-todos needs --privileged-scene-info')
     config['scene_truth_todos']=bool(args.scene_truth_todos)
+    import workstation
+    config['table_plane']=workstation.for_config(config)
     if args.no_depth and args.model_backends!='disabled':raise ValueError('--no-depth needs --model-backends disabled (SAM3 and the grasp model read depth)')
     config['depth_camera']=not args.no_depth
     config['refined_finger_spheres']=bool(profile['refined_finger_spheres']) and not args.coarse_finger_spheres
