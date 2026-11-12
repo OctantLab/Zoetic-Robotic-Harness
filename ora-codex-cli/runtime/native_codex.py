@@ -271,8 +271,12 @@ def validate_provider_request(method, path, body, model, allowed_encrypted=()):
 #: the previous prefix). The names come from the CLI binary's strings, not from documentation: which of them the CLI really
 #: sends is recorded per request in the audit (`native_gateway_request_headers`). Only ids the CLI generates for its own
 #: session are listed; nothing here carries model-visible content, and the gateway's own credentials always win.
-FORWARD_REQUEST_HEADERS = ('session_id', 'conversation_id', 'x-client-request-id', 'x-codex-turn-state', 'x-codex-routing-hint',
-                           'x-codex-window-id')
+FORWARD_REQUEST_HEADERS = ('session-id', 'thread-id', 'session_id', 'conversation_id', 'x-client-request-id', 'x-codex-turn-state',
+                           'x-codex-routing-hint', 'x-codex-window-id')
+#: v0.4.11: the first short run (deposit_coin/smoke-c830506f) showed the CLI sends `session-id` and `thread-id` (hyphens), which
+#: the first list missed, plus the four headers below. Those four are not forwarded (it is not known what the backend does
+#: with them); their values go to the private audit only so that the decision can be made on evidence.
+AUDIT_ONLY_REQUEST_HEADERS = ('originator', 'x-codex-beta-features', 'x-codex-turn-metadata', 'x-openai-internal-codex-responses-lite')
 FORWARD_RESPONSE_HEADERS = ('x-codex-turn-state', 'x-models-etag', 'x-openai-request-id', 'x-request-id')
 #: Never forwarded and never written to the audit with their values, whatever the lists above say.
 NEVER_FORWARD = ('authorization', 'chatgpt-account-id', 'cookie', 'set-cookie', 'proxy-authorization', 'content-type', 'content-length',
@@ -294,7 +298,7 @@ def select_headers(source, names):
 
 def other_header_names(source):
     """Names (never values) of the headers that are not forwarded, for the audit."""
-    listed = {n.lower() for n in FORWARD_REQUEST_HEADERS}
+    listed = {n.lower() for n in FORWARD_REQUEST_HEADERS + AUDIT_ONLY_REQUEST_HEADERS}
     return sorted({str(name).lower() for name in (source.keys() if source is not None else [])} - listed)
 
 
@@ -358,7 +362,7 @@ class AuditedGateway:
     def usage_summary(self):
         return token_usage_summary(self.usage_requests.values())
 
-    def exchange(self, method, path, authorization, body, emit_status, emit_chunk, request_headers=None, other_names=()):
+    def exchange(self, method, path, authorization, body, emit_status, emit_chunk, request_headers=None, other_names=(), audit_only=None):
         if authorization != 'Bearer ' + self.token:
             raise NativeError('gateway_auth_failed')
         if len(body) > MAX_INPUT:
@@ -407,6 +411,7 @@ class AuditedGateway:
         forwarded = select_headers(request_headers or {}, FORWARD_REQUEST_HEADERS) if getattr(self.transport, 'accepts_headers', False) else {}
         # Values of forwarded headers and the names of everything else the CLI sent; credentials are in neither.
         self.audit.record('native_gateway_request_headers', canonical({'forwarded': forwarded, 'not_forwarded_names': list(other_names),
+            'not_forwarded_recorded_for_audit': select_headers(audit_only or {}, AUDIT_ONLY_REQUEST_HEADERS),
             'transport_accepts_headers': bool(getattr(self.transport, 'accepts_headers', False))}), context)
         result = self.transport(method, route, body, auth, headers=forwarded) if getattr(self.transport, 'accepts_headers', False) \
             else self.transport(method, route, body, auth)
@@ -538,6 +543,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 raise NativeError('incomplete_request')
             self.server.gateway.exchange(self.command, self.path, self.headers.get('Authorization'), body, status, chunk,
                                          request_headers=select_headers(self.headers, FORWARD_REQUEST_HEADERS),
+                                         audit_only=select_headers(self.headers, AUDIT_ONLY_REQUEST_HEADERS),
                                          other_names=[n for n in (self.headers.get('x-relay-other-header-names') or '').split(',') if n]
                                                      or other_header_names(self.headers))
         except Exception:
@@ -637,7 +643,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 raise NativeError('invalid_request')
             body = self.rfile.read(size)
             # T4: allow-listed session-routing headers go to the gateway; the names of the rest go along for the audit only.
-            relayed = select_headers(self.headers, FORWARD_REQUEST_HEADERS)
+            relayed = select_headers(self.headers, FORWARD_REQUEST_HEADERS + AUDIT_ONLY_REQUEST_HEADERS)   # the gateway forwards only the first list
             relayed['x-relay-other-header-names'] = ','.join(other_header_names(self.headers))[:MAX_HEADER_VALUE]
             connection.request(self.command, self.path, body=body or None,
                                headers={**relayed, 'Authorization': self.headers.get('Authorization', ''),
