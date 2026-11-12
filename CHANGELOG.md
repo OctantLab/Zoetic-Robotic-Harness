@@ -1,5 +1,13 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.11 — 2026-11-12 (T4 follow-up after the first short run, `deposit_coin/smoke-c830506f`)
+
+- Gateway: `session-id` and `thread-id` (the names the CLI really sends; v0.4.10 listed `session_id` / `conversation_id`,
+  which never occur) are forwarded too. The values of `originator`, `x-codex-beta-features`, `x-codex-turn-metadata` and
+  `x-openai-internal-codex-responses-lite` are written to the private audit but not forwarded.
+- Measured with v0.4.10: `x-codex-turn-state` is returned on the first request of a call and sent back from the second
+  on; 1 of 8 follow-up requests reused the previous prefix (before: 0 of 62).
+
 ## v0.4.10 — 2026-11-11 (hand-off task T4: prompt-cache misses inside a round)
 
 - Audited gateway (`ora-codex-cli/runtime/native_codex.py`): six CLI session-routing request headers (`session_id`,
