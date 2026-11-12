@@ -35,6 +35,8 @@ def main():
     import budget;budget.bind(run)
     from ora.environment.backends.robodojo import start_gate
     cache=run/'runtime/cache/start-gate';cache.mkdir(parents=True,exist_ok=True);start_gate.root=lambda:cache
+    import private_marker
+    if json.loads((run/'config.json').read_text()).get('private_marker_test'):private_marker.enable(run)
     from adapter import make_session
     from formal_execution import ActionChannel,Recorder,OfflineEvaluation
     from formal_tools import TaskTools
@@ -70,7 +72,7 @@ def main():
         import workstation as _ws
         save(run/'table-plane-estimate.json',_ws.apply_estimate(session,publisher.public/'observations'/publisher.current['observation_id']/'head'))
         os.chdir(ROOT/'ORA')
-        tools=TaskTools(run,publisher,session,channel)
+        tools=private_marker.wrap(TaskTools(run,publisher,session,channel))
         if args.mode=='cloth_bench':
             from cloth_bench import run_bench
             cfg=json.loads((run/'config.json').read_text())
@@ -203,6 +205,12 @@ def main():
         report.setdefault('termination','run_error')
     finally:
         if recorder:recorder.close()
+        if private_marker.STATE['marker']:
+            if getattr(session,'drive_diagnostics',None):
+                try:session.drive_diagnostics.stream.flush()
+                except Exception:pass
+            report['private_marker_test']=private_marker.scan(run);save(run/'private-marker-scan.json',report['private_marker_test'])
+            if not report['private_marker_test']['passed']:report['passed']=False
         cfg_now=json.loads((run/'config.json').read_text())
         report.update(fingerprint=initial_fingerprint,model_calls=len(calls),forbidden_operations=denied,
                       raw_evidence_retained=True,formal_benchmark=False,

@@ -143,3 +143,45 @@ def test_apply_estimate_only_changes_the_dip_rule_when_asked(tmp_path):
 def test_scene_truth_todos_guard(tmp_path):
     with pytest.raises(truth_tools.SceneTruthNotAllowed):
         truth_tools.scene_truth_todos(_session(privileged_scene_info=False), tmp_path, {})
+
+
+# --- A3: private-marker test ------------------------------------------------------------------------------------------
+def _marker_run(tmp_path):
+    import gzip
+    import private_marker as M
+    marker = M.enable(tmp_path)
+    for name in ('public/observations/obs-1/head', 'action-results', 'receipts', 'private-drive-diagnostics'): (tmp_path / name).mkdir(parents=True)
+    row = M.tag({'kind': 'contact', 'actor0': '/World/table'}, 'contact_report')
+    with gzip.open(tmp_path / 'private-drive-diagnostics/physics.jsonl.gz', 'wt') as stream: stream.write(json.dumps(row) + '\n')
+    (tmp_path / 'public/observations/obs-1/packet.json').write_text(json.dumps({'observation_id': 'obs-1'}))
+    (tmp_path / 'action-results/action-1.json').write_text(json.dumps({'execution_status': 'reached'}))
+    tools = M.wrap(types.SimpleNamespace(invoke=lambda name, arguments: arguments.get('result', {'ok': True})))
+    return M, marker, row, tools
+
+
+def test_private_marker_passes_when_private_rows_stay_private(tmp_path):
+    M, marker, row, tools = _marker_run(tmp_path)
+    tools.invoke('move_pose', {})
+    report = M.scan(tmp_path)
+    assert report['passed'] is True and report['private_files_with_marker']['private-drive-diagnostics'] == 1 and report['tool_results_checked'] == 1
+
+
+def test_private_marker_catches_a_leak_through_a_tool_result_or_a_file(tmp_path):
+    import numpy as np
+    M, marker, row, tools = _marker_run(tmp_path)
+    tools.invoke('move_pose', {'result': {'action_result': {'debug': [row]}}})                  # a private row passed on whole
+    assert M.scan(tmp_path)['tool_results_with_marker'] == [{'tool': 'move_pose', 'at': 1}]
+    (tmp_path / "second").mkdir(); M, marker, row, tools = _marker_run(tmp_path / "second"); tools.invoke('move_pose', {})
+    (tmp_path / 'second/receipts/action-0001.json').write_text(json.dumps({'contacts': [row]}))
+    np.savez_compressed(tmp_path / 'second/public/observations/obs-1/head/extra.npz', note=np.frombuffer(marker.encode(), np.uint8))
+    report = M.scan(tmp_path / 'second')
+    assert report['passed'] is False and sorted(report['visible_files_with_marker']) == ['public/observations/obs-1/head/extra.npz', 'receipts/action-0001.json']
+
+
+def test_private_marker_needs_its_positive_control(tmp_path):
+    import private_marker as M
+    M.enable(tmp_path); (tmp_path / 'public').mkdir(); tools = M.wrap(types.SimpleNamespace(invoke=lambda n, a: {}))
+    tools.invoke('observe', {})
+    assert M.scan(tmp_path)['passed'] is False        # nothing was tagged: "not found" would prove nothing
+    M.STATE['marker'] = None
+    assert M.tag({'a': 1}, 'x') == {'a': 1} and M.scan(tmp_path) == {'enabled': False}

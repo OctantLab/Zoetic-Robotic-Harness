@@ -198,7 +198,8 @@ def install_stability_diagnostic(output_root):
                 'first_m':P[0].tolist(),'final_m':P[-1].tolist(),'max_abs_delta_m':np.abs(P-P[0]).max(0).tolist(),
                 'max_rotation_deg':float(ang.max()),'min_z_m':float(P[:,2].min()),
                 'would_fail_rule':bool((np.abs(P-P[0])>.04).any() or ang.max()>30 or P[:,2].min()<self.table_info[0].get('height',.765)-.05)})
-        (output_root/'layout-stability-diagnostic.json').write_text(json.dumps({'result':str(result),'table_info':str(self.table_info[0]),'actors':rows},indent=1))
+        import private_marker
+        (output_root/'layout-stability-diagnostic.json').write_text(json.dumps(private_marker.tag({'result':str(result),'table_info':str(self.table_info[0]),'actors':rows},'layout_stability'),indent=1))
         return result
     LayoutManager.check_layout_stability=wrapped;LayoutManager._b601_stability_diag=True
 

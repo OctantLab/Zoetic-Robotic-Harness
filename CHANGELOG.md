@@ -17,9 +17,14 @@
   head depth image, searched within 0.10 m of the declared height (without that window a badly tilted calibration made it
   return the floor). Every run writes `table-plane-estimate.json` whether or not the estimate is used. The planner slab keeps
   the declared constant (it is built before the first observation). Offline check on recorded runs (`table_plane_eval.py`,
-  host only): 16 estimates on 8 runs / 6 layouts, error +0.8 mm, none refused — with the simulator's exact camera
+  host only): 16 estimates on 8 runs / 7 layouts, error +0.8 mm, none refused — with the simulator's exact camera
   calibration and noise-free depth, so this is a lower bound for a real camera.
 - `scene_truth_todos` carries the same guard as `scene_truth`.
+- New host check `--private-marker-test` (acceptance, v2check, calibration, mechanism modes): every row of the private
+  contact-report, drive-sample, stop-diagnosis, layout-stability, per-step physics and offline-evaluation channels carries a
+  unique marker; the run fails if the marker is in any tool result or in a file under `public/`, `action-results/`,
+  `receipts/`, and also if the marker never reached the private files (`private-marker-scan.json`). It cannot see a number
+  copied out of a private row into a new object. Not run in a simulator yet.
 - Not exercised in a simulator yet: the launcher resolves the project root from its own location and cannot start from a
   worktree. No formal run has used the non-truth path since v0.4.5.
 
