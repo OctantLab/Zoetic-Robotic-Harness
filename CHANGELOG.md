@@ -1,5 +1,27 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.13 — 2026-11-12 (groundwork for the memory switches; user request 2026-11-12. No switch can start a run yet)
+
+Modules (plain groups): 模型, 调度, 观测与工具, 记录与检查.
+
+- 模型 (`ora-codex-cli/runtime/native_codex.py`): a model call may carry `conversation` = the CLI home of this task run
+  (host directory inside the run, mounted as the sandbox CLI home) and the thread to resume. First round: the session is
+  kept instead of `--ephemeral`; later rounds: `exec resume <thread>`. The reported thread id is audited
+  (`native_conversation`) and returned. The command line is built by `cli_argv()`; without `conversation` it is item for
+  item the v0.4.11 one (test). Measured without the simulator (`_ops/resume-probe-20261112T153511-gpt-6-astra`): a new
+  process resumed the conversation and answered from it; with an unchanged output format 15,872 of 16,128 input tokens
+  were cached. A different output format between two calls gave 0 cached tokens: the reply format must stay the same.
+- 调度 (`memory_modes.py`, new; `launch_formal.py`; `formal_worker.py`): `--single-run-memory-hindsight` and
+  `--todos-run-memory-hindsight` exist and are written to `config.json` with a plain description, but the launcher refuses
+  to start a run with either until its path is finished (message names what is missing). `Conversation`: thread state per
+  run, a copy of the CLI home after each finished round, rollback before a retry. `Experience`: contract only.
+- 观测与工具 (`formal_io.py`): the memory statement of `public/task/manifest.json` comes from `memory_modes`; with both
+  switches off the two values are the ones written since v0.2.
+- 模型 / 调度 (`formal_cli.py`): the conversation is passed to the model call; a failed or voided attempt is rolled back.
+- 记录与检查: a run with model calls builds its `ledger/` at the end (`ledger-status.json`; a failure there does not
+  change the run's result); the ledger records the conversation state of each round.
+- Tests: `test_memory.py` (11). Key code changed: qualification proofs from before v0.4.13 no longer apply.
+
 ## v0.4.12 — 2026-11-12 (backend interface shell, complete tool-call record, run ledger; user approved 2026-11-12)
 
 Modules (6 plain groups; old numbers in brackets): 仿真与机器人 (M10), 观测与工具 (M05), 记录与检查 (M13).
