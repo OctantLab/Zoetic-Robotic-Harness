@@ -1,5 +1,25 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.12 — 2026-11-12 (backend interface shell, complete tool-call record, run ledger; user approved 2026-11-12)
+
+Modules (6 plain groups; old numbers in brackets): 仿真与机器人 (M10), 观测与工具 (M05), 记录与检查 (M13).
+
+- 仿真与机器人 · 后端接口 (`robodojo_generic/backend_protocol.py`, `backend_isaac.py`; T2 step 1): narrow protocol types
+  (PolicyBackend, KinematicsService, HostPrivate, capability table, backend time, episode budget) and an Isaac/RoboDojo
+  backend that only forwards to the calls the harness already makes. `formal_worker` attaches it after `session.start()` and
+  writes `backend-info.json` (host file). No call site uses it yet: behaviour unchanged. The files sit flat next to the other
+  modules (not in a `backends/` folder) so the source fingerprint covers them.
+- 观测与工具 · 工具层 (`formal_tools.TaskTools.invoke`): every tool call, including the ones a model-submitted program makes,
+  is written with arguments and result (or the exception) to the host-private `private-tool-calls.jsonl`. Before, calls made
+  inside `run_program` to harness tools had a name and timing only (130 of 187 calls in `sweep_blocks/formal-b27c32a8`).
+  Nothing the model sees changes. Older runs cannot be completed after the fact.
+- 记录与检查 · `tools/run_ledger.py`: joins a finished run's audit, call records, round history and tool logs into
+  `ledger/index.json` and `ledger/round-NNNN.json` (what the host sent, each single request with new input / produced items /
+  commands and outputs / time / tokens, the reply, tools run at top level and inside programs). Provider numbers only;
+  a number that was not returned is `unknown`. Flags a rewritten earlier context and encrypted-only reasoning.
+- Tests: `test_backend.py` (15), `test_ledger.py` (5). `test_formal.py` still has the 2 failures it had on v0.4.8.
+- Key code changed (`formal_worker.py`, `formal_tools.py`): qualification proofs from before v0.4.12 no longer apply.
+
 ## v0.4.11 — 2026-11-12 (T4 follow-up after the first short run, `deposit_coin/smoke-c830506f`)
 
 - Gateway: `session-id` and `thread-id` (the names the CLI really sends; v0.4.10 listed `session_id` / `conversation_id`,
