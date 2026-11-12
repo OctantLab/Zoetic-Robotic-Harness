@@ -265,12 +265,47 @@ def validate_provider_request(method, path, body, model, allowed_encrypted=()):
     return UPSTREAM_PREFIX + route
 
 
-def upstream_transport(method, path, body, auth):
-    """Exact body to the documented Codex backend; no redirects/proxy env."""
+#: Session-routing headers passed through the gateway (hand-off task T4). Until then the gateway sent the provider only its
+#: own Authorization / Content-Type and returned only Content-Type, so whatever the CLI and the Codex backend use to keep
+#: one call's requests on the same cache never crossed it (deposit_coin/formal-5aa2b348: 0 of 62 follow-up requests reused
+#: the previous prefix). The names come from the CLI binary's strings, not from documentation: which of them the CLI really
+#: sends is recorded per request in the audit (`native_gateway_request_headers`). Only ids the CLI generates for its own
+#: session are listed; nothing here carries model-visible content, and the gateway's own credentials always win.
+FORWARD_REQUEST_HEADERS = ('session_id', 'conversation_id', 'x-client-request-id', 'x-codex-turn-state', 'x-codex-routing-hint',
+                           'x-codex-window-id')
+FORWARD_RESPONSE_HEADERS = ('x-codex-turn-state', 'x-models-etag', 'x-openai-request-id', 'x-request-id')
+#: Never forwarded and never written to the audit with their values, whatever the lists above say.
+NEVER_FORWARD = ('authorization', 'chatgpt-account-id', 'cookie', 'set-cookie', 'proxy-authorization', 'content-type', 'content-length',
+                 'host', 'connection', 'transfer-encoding', 'upgrade', 'accept', 'user-agent', 'openai-beta')
+MAX_HEADER_VALUE = 2048
+
+
+def select_headers(source, names):
+    """Allow-listed headers with plain printable values (no control characters, bounded length); anything else is dropped."""
+    chosen = {}
+    for name in names:
+        if name.lower() in NEVER_FORWARD: continue
+        value = source.get(name) if source is not None else None
+        if value is None: continue
+        value = str(value)
+        if 0 < len(value) <= MAX_HEADER_VALUE and all(32 <= ord(c) < 127 for c in value): chosen[name] = value
+    return chosen
+
+
+def other_header_names(source):
+    """Names (never values) of the headers that are not forwarded, for the audit."""
+    listed = {n.lower() for n in FORWARD_REQUEST_HEADERS}
+    return sorted({str(name).lower() for name in (source.keys() if source is not None else [])} - listed)
+
+
+def upstream_transport(method, path, body, auth, headers=None):
+    """Exact body to the documented Codex backend; no redirects/proxy env. `headers`: allow-listed session-routing headers
+    from the CLI; the gateway's own headers below cannot be overridden by them."""
     token, account = auth
-    headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
-               'Accept': 'text/event-stream, application/json', 'User-Agent': 'codex-cli/0.160.0',
-               'OpenAI-Beta': 'responses=experimental'}
+    own = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
+           'Accept': 'text/event-stream, application/json', 'User-Agent': 'codex-cli/0.160.0',
+           'OpenAI-Beta': 'responses=experimental'}
+    headers = {**select_headers(headers or {}, FORWARD_REQUEST_HEADERS), **own}
     if account:
         headers['ChatGPT-Account-ID'] = account
     connection = http.client.HTTPSConnection(UPSTREAM_HOST, timeout=None, context=ssl.create_default_context())
@@ -290,7 +325,11 @@ def upstream_transport(method, path, body, auth):
         finally:
             response.close()
             connection.close()
-    return response.status, response.getheader('Content-Type', 'application/octet-stream'), chunks()
+    return (response.status, response.getheader('Content-Type', 'application/octet-stream'), chunks(),
+            select_headers(response.headers, FORWARD_RESPONSE_HEADERS))
+
+
+upstream_transport.accepts_headers = True
 
 
 #: Model requests allowed inside one model call (one round). Every shell command the CLI runs costs one request.
@@ -319,7 +358,7 @@ class AuditedGateway:
     def usage_summary(self):
         return token_usage_summary(self.usage_requests.values())
 
-    def exchange(self, method, path, authorization, body, emit_status, emit_chunk):
+    def exchange(self, method, path, authorization, body, emit_status, emit_chunk, request_headers=None, other_names=()):
         if authorization != 'Bearer ' + self.token:
             raise NativeError('gateway_auth_failed')
         if len(body) > MAX_INPUT:
@@ -365,9 +404,17 @@ class AuditedGateway:
                 'service_tier': json.loads(body).get('service_tier'),
                 'status': 'attempted_usage_unknown'}
             save_usage(self.audit.root / 'token_usage.json', self.usage_summary())
-        status, content_type, chunks = self.transport(method, route, body, auth)
-        self.audit.record('native_response_status', canonical({'status': status, 'content_type': content_type}), context)
-        emit_status(status, content_type)
+        forwarded = select_headers(request_headers or {}, FORWARD_REQUEST_HEADERS) if getattr(self.transport, 'accepts_headers', False) else {}
+        # Values of forwarded headers and the names of everything else the CLI sent; credentials are in neither.
+        self.audit.record('native_gateway_request_headers', canonical({'forwarded': forwarded, 'not_forwarded_names': list(other_names),
+            'transport_accepts_headers': bool(getattr(self.transport, 'accepts_headers', False))}), context)
+        result = self.transport(method, route, body, auth, headers=forwarded) if getattr(self.transport, 'accepts_headers', False) \
+            else self.transport(method, route, body, auth)
+        status, content_type, chunks = result[:3]
+        returned = select_headers(result[3], FORWARD_RESPONSE_HEADERS) if len(result) > 3 else {}
+        self.audit.record('native_response_status', canonical({'status': status, 'content_type': content_type, 'returned_headers': returned}), context)
+        if returned: emit_status(status, content_type, returned)
+        else: emit_status(status, content_type)
         total = 0
         buffer = b''
         completed = False
@@ -468,10 +515,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _forward(self):
         self.connection.settimeout(None)
         started = False
-        def status(code, content_type):
+        def status(code, content_type, returned=None):
             nonlocal started
             self.send_response(code)
             self.send_header('Content-Type', content_type)
+            for name, value in (returned or {}).items():
+                self.send_header(name, value)
             self.send_header('Connection', 'close')
             self.end_headers()
             started = True
@@ -487,7 +536,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             body = self.rfile.read(size)
             if len(body) != size:
                 raise NativeError('incomplete_request')
-            self.server.gateway.exchange(self.command, self.path, self.headers.get('Authorization'), body, status, chunk)
+            self.server.gateway.exchange(self.command, self.path, self.headers.get('Authorization'), body, status, chunk,
+                                         request_headers=select_headers(self.headers, FORWARD_REQUEST_HEADERS),
+                                         other_names=[n for n in (self.headers.get('x-relay-other-header-names') or '').split(',') if n]
+                                                     or other_header_names(self.headers))
         except Exception:
             if not started:
                 import sys as _sys
@@ -584,12 +636,17 @@ class RelayHandler(BaseHTTPRequestHandler):
             if self.headers.get('Transfer-Encoding') or not 0 <= size <= MAX_INPUT:
                 raise NativeError('invalid_request')
             body = self.rfile.read(size)
+            # T4: allow-listed session-routing headers go to the gateway; the names of the rest go along for the audit only.
+            relayed = select_headers(self.headers, FORWARD_REQUEST_HEADERS)
+            relayed['x-relay-other-header-names'] = ','.join(other_header_names(self.headers))[:MAX_HEADER_VALUE]
             connection.request(self.command, self.path, body=body or None,
-                               headers={'Authorization': self.headers.get('Authorization', ''),
+                               headers={**relayed, 'Authorization': self.headers.get('Authorization', ''),
                                         'Content-Type': 'application/json'})
             response = connection.getresponse()
             self.send_response(response.status)
             self.send_header('Content-Type', response.getheader('Content-Type', 'application/octet-stream'))
+            for name, value in select_headers(response.headers, FORWARD_RESPONSE_HEADERS).items():
+                self.send_header(name, value)
             self.send_header('Connection', 'close')
             self.end_headers()
             if 'text/event-stream' in response.getheader('Content-Type', ''):
