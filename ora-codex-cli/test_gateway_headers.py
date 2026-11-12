@@ -26,10 +26,13 @@ def test_only_allow_listed_plain_values_pass():
                       x_dash_codex_dash_routing_dash_hint='bad\x01value', x_dash_codex_dash_turn_dash_metadata='{"cwd":"/workspace"}')
     chosen = N.select_headers(source, N.FORWARD_REQUEST_HEADERS)
     assert chosen == {'session_id': 'sess-1', 'x-codex-turn-state': 'abc'}
+    hyphen = _headers(session_dash_id='s-2', thread_dash_id='t-2', originator='codex_exec')
+    assert N.select_headers(hyphen, N.FORWARD_REQUEST_HEADERS) == {'session-id': 's-2', 'thread-id': 't-2'}
+    assert N.select_headers(hyphen, N.AUDIT_ONLY_REQUEST_HEADERS) == {'originator': 'codex_exec'} and N.other_header_names(hyphen) == []
     assert N.select_headers(source, ('Authorization', 'Cookie', 'session_id')) == {'session_id': 'sess-1'}      # never, even if listed
     assert N.select_headers({'session_id': 'x' * 5000}, N.FORWARD_REQUEST_HEADERS) == {}
     names = N.other_header_names(source)
-    assert 'authorization' in names and 'x-codex-turn-metadata' in names and 'session_id' not in names
+    assert 'authorization' in names and 'cookie' in names and 'session_id' not in names and 'x-codex-turn-metadata' not in names
 
 
 def _gateway(transport, monkeypatch, tmp_path):
@@ -47,12 +50,13 @@ def test_exchange_forwards_and_returns_headers_and_audits_them(monkeypatch, tmp_
     gateway, audit = _gateway(transport, monkeypatch, tmp_path); emitted = []
     gateway.exchange('GET', N.UPSTREAM_PREFIX + '/models', 'Bearer gateway-token', b'', lambda *a: emitted.append(a), lambda chunk: None,
                      request_headers={'session_id': 'sess-1', 'x-codex-turn-state': 'state-1', 'Authorization': 'Bearer CLI'},
-                     other_names=['authorization', 'user-agent'])
+                     other_names=['authorization', 'user-agent'], audit_only={'originator': 'codex_exec', 'x-codex-turn-metadata': '{"a":1}'})
     assert seen['headers'] == {'session_id': 'sess-1', 'x-codex-turn-state': 'state-1'} and seen['auth'] == ('upstream-token', 'acct')
     assert emitted == [(200, 'application/json', {'x-codex-turn-state': 'state-2'})]
     kinds = [k for k, _ in audit.rows]; assert 'native_gateway_request_headers' in kinds
     recorded = json.loads(dict(audit.rows)['native_gateway_request_headers'])
     assert recorded['forwarded'] == seen['headers'] and recorded['not_forwarded_names'] == ['authorization', 'user-agent']
+    assert recorded['not_forwarded_recorded_for_audit'] == {'originator': 'codex_exec', 'x-codex-turn-metadata': '{"a":1}'} and 'originator' not in seen['headers']
     everything = b' '.join(p if isinstance(p, bytes) else str(p).encode() for _, p in audit.rows)
     assert b'upstream-token' not in everything and b'Bearer CLI' not in everything and b'gateway-token' not in everything
 
