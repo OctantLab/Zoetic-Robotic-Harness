@@ -1,4 +1,5 @@
 """Online execution without private scoring; persistent queryable terminal states."""
+import private_marker
 from copy import deepcopy
 import gzip
 import hashlib
@@ -87,7 +88,7 @@ class OfflineEvaluation:
             'evaluator_readout':'v0.4.2: conditions are not re-registered before the final read; v0.4.8: first-met tick and original limit recorded',
             'scoring':'original RoboDojo reward manager; transitions recorded privately every tick, read once at the end',
             'not_official_benchmark':True}
-        save(self.session.output_root/'private-offline-evaluation.json',value)
+        private_marker.tag(value,'offline_evaluation');save(self.session.output_root/'private-offline-evaluation.json',value)
         return value
 
 
@@ -244,6 +245,7 @@ class Recorder:
             if self.active:
                 row={'step':session._clock(),'action_id':self.active,'blocks':self.blocks(),
                      'robot':session._proprioception(),'previous_sha256':self.chain}
+                private_marker.tag(row,'private_physics')
                 data=json.dumps(row,sort_keys=True,separators=(',',':'),default=lambda o:o.item() if hasattr(o,'item') else str(o))
                 self.chain=hashlib.sha256(data.encode()).hexdigest();self.private.write(data+'\n');self.steps+=1
                 self.take()

@@ -85,7 +85,19 @@ def _usd_pose(lm, inst):
     return (t - origin).tolist(), [float(q.GetReal()), *[float(x) for x in q.GetImaginary()]]
 
 
-def scene_truth(session, args):
+class SceneTruthNotAllowed(PermissionError):
+    pass
+
+
+def require_truth_access(session, host_bench=False):
+    """v0.4.9 runtime guard: scene truth is read only in a truth run (`privileged_scene_info`) or by a host bench that has
+    no policy model (calibration, device benches). Anything else is a leak of hidden scene state and stops the caller."""
+    if session.config.get('privileged_scene_info') or host_bench: return
+    raise SceneTruthNotAllowed('scene_truth called in a run without privileged_scene_info (not a truth run, not a host bench)')
+
+
+def scene_truth(session, args, *, host_bench=False):
+    require_truth_access(session, host_bench)
     env = session.environment; lm = env.scene_manager.layout_manager
     wanted = set(args.get('labels') or [])
     known = list(lm.get_labels_by_prefix(0, ''))
@@ -325,6 +337,7 @@ def _mass_properties(root_prim, mods):
 
 
 def scene_truth_todos(session, public_root, args, task_source_root=None):
+    require_truth_access(session)
     import shutil
     from pathlib import Path
     import omni.usd

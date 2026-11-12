@@ -44,7 +44,7 @@ class Bench:
         session.max_sim_steps = 10 ** 9   # host bench: lift the per-episode physics cap (no reward is evaluated)
         channel.capture = None            # no motion frames, no per-step physics log
         import truth_tools
-        truth = truth_tools.scene_truth(session, {})
+        truth = truth_tools.scene_truth(session, {}, host_bench=True)   # no policy model in this mode
         table = truth.get('table') if isinstance(truth.get('table'), dict) else {}
         self.table_z = float(table.get('height', .765))
         self.obstacles = [np.asarray(o['position_m'][:2], float) for o in truth.get('objects', []) if o.get('position_m')]

@@ -35,6 +35,8 @@ def main():
     import budget;budget.bind(run)
     from ora.environment.backends.robodojo import start_gate
     cache=run/'runtime/cache/start-gate';cache.mkdir(parents=True,exist_ok=True);start_gate.root=lambda:cache
+    import private_marker
+    if json.loads((run/'config.json').read_text()).get('private_marker_test'):private_marker.enable(run)
     from adapter import make_session
     from formal_execution import ActionChannel,Recorder,OfflineEvaluation
     from formal_tools import TaskTools
@@ -43,7 +45,7 @@ def main():
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
         guard=OfflineEvaluation(session);recorder=Recorder(run,session)
         channel=ActionChannel(run,session);channel.capture=recorder
-        # v0.4 host-side motion options (robot-only; nothing here reads scene truth)
+        # v0.4 host-side motion options. Robot-only; the table plane comes from workstation.py (scene only in a truth run).
         _cfg=session.config;_env=session.environment;_motion={'line_motion':None}
         _original_limit=int(_env.step_lim);session.original_native_step_limit=_original_limit;_scale=float(_cfg.get('native_step_limit_scale',1.0))
         if _scale!=1.0:
@@ -65,8 +67,12 @@ def main():
         formal_io.ROBOT=session.config.get('robot') or 'b601'
         save(run/'task-instruction.json',{'task':session.config['task'],'instruction':formal_io.MISSION,'source':'original RoboDojo obs_manager.instruction'})
         publisher=Publisher(run,session);publisher.publish()
+        # v0.4.9 (E1): table plane estimated from the first published head depth image; host record, used for the dip
+        # rule only when the run asked for it (--table-plane depth_estimate) and is not a truth run.
+        import workstation as _ws
+        save(run/'table-plane-estimate.json',_ws.apply_estimate(session,publisher.public/'observations'/publisher.current['observation_id']/'head'))
         os.chdir(ROOT/'ORA')
-        tools=TaskTools(run,publisher,session,channel)
+        tools=private_marker.wrap(TaskTools(run,publisher,session,channel))
         if args.mode=='cloth_bench':
             from cloth_bench import run_bench
             cfg=json.loads((run/'config.json').read_text())
@@ -199,6 +205,12 @@ def main():
         report.setdefault('termination','run_error')
     finally:
         if recorder:recorder.close()
+        if private_marker.STATE['marker']:
+            if getattr(session,'drive_diagnostics',None):
+                try:session.drive_diagnostics.stream.flush()
+                except Exception:pass
+            report['private_marker_test']=private_marker.scan(run);save(run/'private-marker-scan.json',report['private_marker_test'])
+            if not report['private_marker_test']['passed']:report['passed']=False
         cfg_now=json.loads((run/'config.json').read_text())
         report.update(fingerprint=initial_fingerprint,model_calls=len(calls),forbidden_operations=denied,
                       raw_evidence_retained=True,formal_benchmark=False,

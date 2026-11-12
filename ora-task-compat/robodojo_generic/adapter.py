@@ -5,12 +5,14 @@ _installed=False
 COOKING_SETTINGS={}
 FINGER_SUPPORT_MARGIN_M=.0015
 REFINED_FINGERS={}
+#: v0.4.9: what the planner table slab was built from (declared cell constant or, in truth runs, the scene).
+TABLE_PROXY={}
 CONTACT_PROCESSING={}
 from pathlib import Path as _Path
 HERE=_Path(__file__).resolve().parent
 
 
-def install(*,correct_table_proxy=False,support_base_contact=False,native_robot=False):
+def install(*,correct_table_proxy=False,support_base_contact=False,native_robot=False,table_top_offset_m=None):
     global _installed
     if _installed:return
     _installed=True
@@ -68,7 +70,10 @@ print(json.dumps(value))
         if correct_table_proxy:
             from env.robot_manager import robot_manager as rm
             original_planner=rm.CuroboPlanner
-            half_thickness=float(composed.scene.Table.scale[2])/2
+            # v0.4.9: the slab top comes from the declared cell constant (workstation.py) unless this is a truth run;
+            # before, every mode read the table thickness from the composed scene.
+            half_thickness=float(composed.scene.Table.scale[2])/2 if table_top_offset_m is None else float(table_top_offset_m)
+            TABLE_PROXY.update(top_offset_m=half_thickness,from_scene=table_top_offset_m is None)
             class TableSurfacePlanner(original_planner):
                 def _build_robot_and_scene_cfg(self,data,table_height):
                     if REFINED_FINGERS.get('enabled'):
@@ -193,7 +198,8 @@ def install_stability_diagnostic(output_root):
                 'first_m':P[0].tolist(),'final_m':P[-1].tolist(),'max_abs_delta_m':np.abs(P-P[0]).max(0).tolist(),
                 'max_rotation_deg':float(ang.max()),'min_z_m':float(P[:,2].min()),
                 'would_fail_rule':bool((np.abs(P-P[0])>.04).any() or ang.max()>30 or P[:,2].min()<self.table_info[0].get('height',.765)-.05)})
-        (output_root/'layout-stability-diagnostic.json').write_text(json.dumps({'result':str(result),'table_info':str(self.table_info[0]),'actors':rows},indent=1))
+        import private_marker
+        (output_root/'layout-stability-diagnostic.json').write_text(json.dumps(private_marker.tag({'result':str(result),'table_info':str(self.table_info[0]),'actors':rows},'layout_stability'),indent=1))
         return result
     LayoutManager.check_layout_stability=wrapped;LayoutManager._b601_stability_diag=True
 
@@ -224,8 +230,11 @@ def make_session(config,output_root):
     if not arx and profile.get('planning',{}).get('finger_table_radius_m') is not None and not config.get('no_finger_table_contact'):
         import planning_support
         planning_support.FINGER_TABLE['radius_m']=float(profile['planning']['finger_table_radius_m'])
+    import workstation
+    config.setdefault('table_plane',workstation.for_config(config))
     install(correct_table_proxy=bool(config.get('correct_table_proxy',False)),
-            support_base_contact=bool(config.get('support_base_contact',False)),native_robot=arx)
+            support_base_contact=bool(config.get('support_base_contact',False)),native_robot=arx,
+            table_top_offset_m=workstation.planner_top_offset_m(config))
     if arx:
         from ora.environment.backends.robodojo.session import RobodojoSession
         from bootstrap import build_environment
@@ -328,6 +337,7 @@ def make_session(config,output_root):
                 'contact_instrumentation':'zero threshold reporting on original rigid objects',
                 'original_object_shapes_materials_masses_retained':True,
                 'table_proxy_top_correction_requested':bool(config.get('correct_table_proxy',False)),
+                'table_proxy':dict(TABLE_PROXY),'table_plane':config.get('table_plane'),
                 'fixed_base_table_allowed_contact':bool(config.get('support_base_contact',False)),
                 'official_benchmark':False,'host_diagnostics_not_policy_memory':True}
             write_json(self.output_root/'source-manifest.json',self.source)

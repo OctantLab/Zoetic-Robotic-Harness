@@ -10,6 +10,15 @@ from pathlib import Path
 import numpy as np
 
 
+def _tag(row, channel):
+    """Private-marker test (robodojo_generic/private_marker.py); no effect unless that test is enabled."""
+    try:
+        import private_marker
+        return private_marker.tag(row, channel)
+    except Exception:
+        return row
+
+
 def array(value):
     if hasattr(value, 'detach'):
         value = value.detach().cpu().numpy()
@@ -205,7 +214,7 @@ class DriveDiagnostics:
                     separation = float(c.separation) if hasattr(c, 'separation') else None
                     row['contacts'].append({'separation_m': separation if separation is not None and np.isfinite(separation) else None,
                                             'impulse': list(c.impulse), 'normal': list(c.normal), 'position': list(c.position)})
-                self.contacts.append(row)
+                self.contacts.append(_tag(row, 'contact_report'))
                 self.stream.write(json.dumps({'kind': 'contact', **row})+'\n')
         except Exception as exc: self.errors.append({'contact_callback': repr(exc)})
 
@@ -235,7 +244,7 @@ class DriveDiagnostics:
                 except Exception:
                     value['measured_joint_force_unavailable'] = True
                 row['arms'][arm] = value
-            self.samples.append(row)
+            self.samples.append(_tag(row, 'drive_sample'))
             self.stream.write(json.dumps(row, allow_nan=False)+'\n')
             self.count += 1
         except Exception as exc:
@@ -251,7 +260,7 @@ class DriveDiagnostics:
                  'physics_step':self.session._clock(),'actor0':body_paths[i],'actor1':filters[j],
                  'contacts':[{'normal_force_N':float(forces[k].item()),'position':points[k].tolist(),
                     'normal':normals[k].tolist(),'separation_m':float(separations[k].item())} for k in range(start,end)]}
-            self.contacts.append(row)
+            self.contacts.append(_tag(row, 'contact_tensor'))
             self.stream.write(json.dumps(row,allow_nan=False)+'\n')
 
     def receipt(self, value):
@@ -259,7 +268,7 @@ class DriveDiagnostics:
         samples = [s for s in self.samples if s['action_id']==aid]
         contacts = [c for c in self.contacts if c['action_id']==aid]
         diagnosis = explain(value, samples, contacts, contact_available=self.subscription is not None)
-        diagnosis['recorder_errors'] = self.errors
+        diagnosis['recorder_errors'] = self.errors; _tag(diagnosis, 'stop_diagnosis')
         with (self.root/'actions.jsonl').open('a') as stream:
             stream.write(json.dumps(diagnosis)+'\n')
         self.samples = []; self.contacts = []
