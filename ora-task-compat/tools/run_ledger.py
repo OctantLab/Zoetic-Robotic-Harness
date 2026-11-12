@@ -211,6 +211,8 @@ def round_record(run, index, call, texts, observation_images):
             'earlier_context_rewritten': bool(rewritten and number != min(n for n in received if n is not None)),
             'received_new': [view(item, texts, observation_images) for item in new], 'produced': produced})
     record['cli_thread_id'] = thread
+    conversation = session.first('native_conversation')
+    record['conversation'] = json.loads(conversation) if conversation else None
     record['requests'] = requests
     commands = []
     for request in requests:
@@ -334,7 +336,7 @@ def build(run, out=None, write=True):
             'elapsed_seconds': (record['call'] or {}).get('elapsed_seconds', 'unknown'), 'requests': len(record['requests']),
             'commands': len(record['commands']), 'tokens': record['tokens'], 'tools_executed': [entry['name'] for entry in record['tools_executed']],
             'host_tool_log': record['host_tool_log_summary'],
-            'reasoning': record['reasoning'], 'earlier_context_rewritten': any(r['earlier_context_rewritten'] for r in record['requests']),
+            'conversation': record['conversation'], 'reasoning': record['reasoning'], 'earlier_context_rewritten': any(r['earlier_context_rewritten'] for r in record['requests']),
             'checks_passed': all(record['checks'].values()), 'checks': record['checks']})
     audit_root = run / 'private-cli-audit'
     unmatched = []

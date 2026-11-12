@@ -104,6 +104,8 @@ def main():
             def progress(state,turn):
                 save(run/'trial-status.json',{'state':state,'round':turn,'elapsed_wall_s':time.monotonic()-started,
                     'elapsed_policy_s':elapsed(),'model_calls':len(calls),'tools_executed':len(executed)})
+            import memory_modes
+            conversation=memory_modes.Conversation(run) if memory_modes.switches(session.config)[memory_modes.SINGLE] else None
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 for turn in range(40):
                     if elapsed()>=BUDGET_S:reason='new_call_time_budget';break
@@ -117,7 +119,7 @@ def main():
                         'native_control_ticks_used':int(env_.take_action_cnt[0]),'native_control_ticks_allowed':int(env_.step_lim),
                         'note':'no new round starts after the time or round limit; one tick is 0.04 s of simulation'},
                         'earlier_rounds':digest}
-                    future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke',context)
+                    future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke',context,conversation)
                     progress('waiting_for_cli',turn)
                     while not future.done():session.environment.render();time.sleep(.05)
                     response=future.result();calls.append(response['message'])
@@ -221,6 +223,12 @@ def main():
                       admission_waived=(run/'admission-waiver.json').exists())
         save(run/({'mechanism':'mechanism','cloth_bench':'cloth-bench','v2check':'acceptance','acceptance':'acceptance','calibration':'calibration'}.get(args.mode,'trial')+'-report.json'),report)
         print('RESULT',json.dumps({k:v for k,v in report.items() if k not in ('fingerprint','checks','offline_evaluation')})[:2200],flush=True)
+        if calls:
+            # Per-round ledger of a model run (host file under ledger/; reads the records only). A failure here never changes the run's result.
+            try:
+                sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'));import run_ledger
+                _ledger=run_ledger.build(run);save(run/'ledger-status.json',{'built':True,'checks':_ledger['checks'],'totals':_ledger['totals']})
+            except BaseException:save(run/'ledger-status.json',{'built':False,'error':traceback.format_exc()[-1500:]})
         if session:
             # Kit can hang in extension teardown after evidence is flushed.
             # Bound teardown only; never interrupt an in-flight model call.
