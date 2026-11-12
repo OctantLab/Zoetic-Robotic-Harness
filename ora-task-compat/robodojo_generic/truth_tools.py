@@ -337,6 +337,7 @@ def _mass_properties(root_prim, mods):
 
 
 def scene_truth_todos(session, public_root, args, task_source_root=None):
+    require_truth_access(session)
     import shutil
     from pathlib import Path
     import omni.usd

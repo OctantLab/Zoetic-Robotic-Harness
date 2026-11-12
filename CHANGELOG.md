@@ -13,7 +13,15 @@
 - `truth_tools.scene_truth` raises `SceneTruthNotAllowed` unless the run is a truth run or the caller is a host bench without a
   policy model (`host_bench=True`: calibration bench, physics device bench).
 - A real or differently built cell sets `table_plane_override` (`table_top_z_m`, `source`) in the run config.
-- Not done: estimating the plane from the run's own depth images. No formal run has exercised the non-truth path since v0.4.5.
+- New `--table-plane depth_estimate` (runs without scene truth): the dip rule uses the largest horizontal plane in the first
+  head depth image, searched within 0.10 m of the declared height (without that window a badly tilted calibration made it
+  return the floor). Every run writes `table-plane-estimate.json` whether or not the estimate is used. The planner slab keeps
+  the declared constant (it is built before the first observation). Offline check on recorded runs (`table_plane_eval.py`,
+  host only): 16 estimates on 8 runs / 6 layouts, error +0.8 mm, none refused — with the simulator's exact camera
+  calibration and noise-free depth, so this is a lower bound for a real camera.
+- `scene_truth_todos` carries the same guard as `scene_truth`.
+- Not exercised in a simulator yet: the launcher resolves the project root from its own location and cannot start from a
+  worktree. No formal run has used the non-truth path since v0.4.5.
 
 ## v0.4.8 — 2026-11-11 (findings of the v0.4.6 three-model batch, each confirmed by a second analyst)
 

@@ -88,3 +88,58 @@ def test_declared_constant_matches_every_readable_layout():
         import yaml
         table = yaml.safe_load(SCENE_DEFAULT.read_text())['Table']
         assert table['default_pos'][2] + table['scale'][2] / 2 == pytest.approx(top) and table['scale'][2] == pytest.approx(thickness)
+
+
+# --- E1: depth estimate -------------------------------------------------------------------------------------------------
+def _synthetic_depth(table_z, tilt_deg=0., noise_m=0., box=True, seed=0):
+    """Head camera 1.31 m up looking 30 degrees below... the same pose as the RoboDojo head camera; table plus a box and floor."""
+    import numpy as np
+    rng = np.random.default_rng(seed); K = np.array([[288.13, 0, 320.], [0, 288.13, 240.], [0, 0, 1.]])
+    T = np.array([[1., 0, 0, 0], [0, -.8660254, .5, -.41], [0, -.5, -.8660254, 1.308], [0, 0, 0, 1.]])
+    v, u = np.mgrid[0:480, 0:640]; rays = np.stack([(u - 320.) / 288.13, (v - 240.) / 288.13, np.ones_like(u, float)], -1) @ T[:3, :3].T
+    origin = T[:3, 3]; n = np.array([np.sin(np.radians(tilt_deg)), 0., np.cos(np.radians(tilt_deg))])
+    t_table = (table_z * n[2] - origin @ n) / (rays @ n); hit = origin + rays * t_table[..., None]
+    on_table = (np.abs(hit[..., 0]) < .7) & (hit[..., 1] > -.6) & (hit[..., 1] < .5) & (t_table > 0)
+    t_floor = (0. - origin[2]) / rays[..., 2]; depth = np.where(on_table, t_table, np.where(t_floor > 0, t_floor, np.nan))
+    if box:
+        t_box = (table_z + .12 - origin[2]) / rays[..., 2]; top = origin + rays * t_box[..., None]
+        depth = np.where((np.abs(top[..., 0] - .1) < .08) & (np.abs(top[..., 1]) < .08), t_box, depth)
+    return (depth + rng.normal(0, noise_m, depth.shape) if noise_m else depth).astype(np.float32), K, T
+
+
+@pytest.mark.parametrize('table_z,tilt,noise,tolerance', [(.765, 0., 0., 2e-4), (.812, 0., .002, 1.5e-3), (.765, 1.0, .001, 4e-3)])
+def test_depth_estimate_finds_the_table(table_z, tilt, noise, tolerance):
+    depth, K, T = _synthetic_depth(table_z, tilt, noise)
+    plane = W.estimate_from_depth(depth, K, T)
+    assert plane.get('refused') is None and plane['kind'] == 'depth_estimate'
+    assert abs(plane['table_top_z_m'] - (table_z + (0 if not tilt else plane['plane_centre_m'][0] * -__import__('math').tan(__import__('math').radians(tilt))))) < tolerance
+    assert abs(plane['tilt_from_vertical_deg'] - tilt) < .2
+
+
+def test_depth_estimate_refuses_a_tilted_calibration():
+    depth, K, T = _synthetic_depth(.765, tilt_deg=8.)
+    free = W.estimate_from_depth(depth, K, T)            # no expected height: the floor is the densest height, a wrong answer
+    assert free.get('refused') is None and abs(free['table_top_z_m']) < .01
+    guarded = W.estimate_from_depth(depth, K, T, expected_z=.765)
+    assert guarded['table_top_z_m'] is None and guarded['refused'] in ('plane_tilted_against_calibration_vertical', 'largest_horizontal_plane_too_small')
+
+
+def test_apply_estimate_only_changes_the_dip_rule_when_asked(tmp_path):
+    import numpy as np
+    depth, K, T = _synthetic_depth(.80)
+    head = tmp_path / 'obs-1' / 'head'; head.mkdir(parents=True); np.savez(head / 'depth.npz', depth=depth)
+    (head / 'calibration.json').write_text(json.dumps({'intrinsic_cv': K.tolist(), 'cam2world_cv': T.tolist(), 'source': 'synthetic'}))
+    def session(**config): return types.SimpleNamespace(config=config, line_table_z=.765, table_plane=W.declared())
+    kept = session(); report = W.apply_estimate(kept, head)
+    assert report['used_for_dip_rule'] is False and kept.line_table_z == .765 and abs(report['estimate']['table_top_z_m'] - .80) < 5e-4
+    used = session(table_plane_source='depth_estimate'); report = W.apply_estimate(used, head)
+    assert report['used_for_dip_rule'] is True and abs(used.line_table_z - .80) < 5e-4 and used.table_plane['kind'] == 'depth_estimate'
+    truth = session(table_plane_source='depth_estimate', privileged_scene_info=True)
+    assert W.apply_estimate(truth, head)['used_for_dip_rule'] is False and truth.line_table_z == .765
+    missing = session(table_plane_source='depth_estimate'); report = W.apply_estimate(missing, tmp_path / 'nowhere')
+    assert report['used_for_dip_rule'] is False and missing.line_table_z == .765 and 'fallback' in report
+
+
+def test_scene_truth_todos_guard(tmp_path):
+    with pytest.raises(truth_tools.SceneTruthNotAllowed):
+        truth_tools.scene_truth_todos(_session(privileged_scene_info=False), tmp_path, {})

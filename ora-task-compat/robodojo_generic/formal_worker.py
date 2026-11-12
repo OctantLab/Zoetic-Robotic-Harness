@@ -65,6 +65,10 @@ def main():
         formal_io.ROBOT=session.config.get('robot') or 'b601'
         save(run/'task-instruction.json',{'task':session.config['task'],'instruction':formal_io.MISSION,'source':'original RoboDojo obs_manager.instruction'})
         publisher=Publisher(run,session);publisher.publish()
+        # v0.4.9 (E1): table plane estimated from the first published head depth image; host record, used for the dip
+        # rule only when the run asked for it (--table-plane depth_estimate) and is not a truth run.
+        import workstation as _ws
+        save(run/'table-plane-estimate.json',_ws.apply_estimate(session,publisher.public/'observations'/publisher.current['observation_id']/'head'))
         os.chdir(ROOT/'ORA')
         tools=TaskTools(run,publisher,session,channel)
         if args.mode=='cloth_bench':
