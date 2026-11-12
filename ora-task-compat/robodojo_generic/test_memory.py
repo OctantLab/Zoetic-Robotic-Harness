@@ -78,8 +78,11 @@ def test_manifest_statement_is_unchanged_with_both_switches_off():
 def test_public_manifest_file_is_the_same_as_before(tmp_path):
     import formal_io
     run = tmp_path / 'run'; run.mkdir(); (run / 'config.json').write_text(json.dumps({'task': 't'}))
+    # The manifest is written before the robot design is published; publishing hard-links meshes from the data container,
+    # which cannot work into pytest's temporary directory (other device) or in a git worktree without the robot files.
     try: formal_io.initialize_public(run)
-    except FileNotFoundError: pytest.skip('robot files are not present in this checkout (git worktree)')
+    except OSError: pass
+    if not (run / 'public/task/manifest.json').is_file(): pytest.skip('manifest was not reached in this checkout')
     manifest = json.loads((run / 'public/task/manifest.json').read_text())
     assert list(manifest) == ['run_id', 'prior_history_imported', 'cameras', 'native_resolution', 'memory_scope']
     assert manifest['prior_history_imported'] is False and manifest['memory_scope'] == 'this run only'
