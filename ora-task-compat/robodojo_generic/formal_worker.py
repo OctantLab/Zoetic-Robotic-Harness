@@ -43,6 +43,8 @@ def main():
     session=None;recorder=None;guard=None;calls=[];code=1;report={'mode':args.mode,'passed':False}
     try:
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
+        # T2 step 1: narrow backend protocol, forwarding only. Nothing reads session.backend yet; the host-private face stays here.
+        import backend_isaac;_policy_backend,_host_backend=backend_isaac.attach(session,run,args.mode)
         guard=OfflineEvaluation(session);recorder=Recorder(run,session)
         channel=ActionChannel(run,session);channel.capture=recorder
         # v0.4 host-side motion options. Robot-only; the table plane comes from workstation.py (scene only in a truth run).
