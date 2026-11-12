@@ -1,0 +1,173 @@
+"""Isaac Sim / RoboDojo backend behind the narrow protocol (T2 step 1): forwarding only.
+
+Every method calls exactly what the harness calls today on the ORA RobodojoSession; nothing is re-implemented with a
+different rule. In this step no caller is switched over: ``session.backend`` exists and is recorded in
+``backend-info.json``, the tool layer and the execution channel still use their old paths. ``COVERAGE`` says which
+methods forward now and which wait for a later migration step.
+
+The policy-face object still holds the session internally (it has to, while it forwards); what the structure guarantees
+from this step on is only that the host-private face is a separate object that the policy face does not reference.
+"""
+import json
+import time
+from pathlib import Path
+
+import backend_protocol as P
+
+#: method -> state in this step. 'forwarding' = same call as today's code path; anything else names the step that adds it.
+COVERAGE = {'describe': 'forwarding', 'observe': 'forwarding', 'proprioception': 'forwarding', 'joint_feedback': 'forwarding',
+            'clock': 'forwarding', 'budget': 'forwarding', 'run_control': 'forwarding_legacy_arguments (request object: step 5)',
+            'hold': 'forwarding (callers move in step 4)', 'idle_begin': 'forwarding', 'idle_pump': 'forwarding', 'idle_end': 'forwarding',
+            'kinematics': 'not_yet (step 10)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding'}
+HOST_COVERAGE = {'scoring': 'not_yet (step 7)', 'physics_record': 'not_yet (step 6)', 'motion_camera': 'not_yet (step 6)',
+                 'scene_truth': 'not_yet (step 12)', 'task_events': 'not_yet (step 11)', 'bench': 'not_yet (step 2)',
+                 'receipt_hooks': 'not_yet (step 7)'}
+CAMERAS = ('head', 'left_wrist', 'right_wrist')
+
+
+class IsaacRobodojoBackend:
+    kind = 'isaac_robodojo'
+
+    def __init__(self, session, mode=None):
+        self._session, self._mode = session, mode
+
+    # --- description -------------------------------------------------------------------------------------------------
+    def describe(self):
+        s = self._session; config = s.config; env = s.environment
+        direct_read = bool(config.get('privileged_scene_info'))
+        bench = self._mode in ('calibration', 'cloth_bench')
+        available = {'pause_between_actions': True, 'stream_joint_targets': True, 'hold_measured': True,
+                     'depth_camera': config.get('depth_camera') is not False, 'effort_feedback': True, 'kinematics_local': True,
+                     'episode_reset': True, 'scene_truth': direct_read, 'official_scoring': True, 'physics_record': True,
+                     'scripted_task_events': bool(getattr(env, 'interact', False)), 'host_bench_override': bench,
+                     'emergency_stop': False}
+        reasons = {'depth_camera': 'run configured without the depth camera',
+                   'scene_truth': 'simulator direct read is off for this run (--privileged-scene-info not set)',
+                   'scripted_task_events': 'this task has no scripted opponent',
+                   'host_bench_override': 'only in calibration and cloth_bench modes',
+                   'emergency_stop': 'simulation has no physical stop'}
+        return {'protocol': P.PROTOCOL_VERSION, 'backend_id': 'isaac_robodojo', 'kind': self.kind,
+                'embodiment': config.get('robot') or 'b601', 'task': config.get('task'), 'mode': self._mode,
+                'arms': list(s.robots), 'cameras': list(CAMERAS), 'control_period_s': P.CONTROL_PERIOD_S,
+                'physics_step_s': P.PHYSICS_STEP_S, 'time_model': 'paused_between_actions',
+                'capabilities': P.capability_table(available, reasons), 'coverage': dict(COVERAGE),
+                'note': 'T2 step 1: forwarding only; no call site uses this object yet'}
+
+    # --- observation and state ---------------------------------------------------------------------------------------
+    def observe(self, destination):
+        return self._session.observe(destination)
+
+    def proprioception(self):
+        return self._session._proprioception()
+
+    def joint_feedback(self):
+        """Per arm: joint velocities and the simulator's applied-effort buffer, exactly as formal_io.publish reads them."""
+        s = self._session; manager = s.environment.robot_manager; out = {}
+        for arm, robot in s.robots.items():
+            art = manager.robot_key[manager.robot_list.index(robot)]; state = {}
+            for kind, ids in (('arm', robot.arm_joint_indices), ('gripper', robot.gripper_joint_indices)):
+                state[kind + '_joint_velocity'] = art.data.joint_vel[0, ids].detach().cpu().tolist()
+                state[kind + '_applied_drive_effort'] = art.data.applied_torque[0, ids].detach().cpu().tolist()
+            state['additional_feedback_source'] = {'velocity': 'live simulated joint velocities; rad/s arm, m/s fingers',
+                'effort': 'simulator applied actuator effort buffer; Nm arm, N fingers; not calibrated fingertip force'}
+            out[arm] = state
+        return out
+
+    # --- time and budget ---------------------------------------------------------------------------------------------
+    def clock(self):
+        s = self._session; step = int(s._clock())
+        return P.BackendTime(ticks=int(s.environment.take_action_cnt[0]), backend_s=step * .004, kind='sim_physics',
+                             wall_unix_s=time.time(), physics_step=step)
+
+    def budget(self):
+        s = self._session; env = s.environment; allowed = int(env.step_lim)
+        original = int(getattr(s, 'original_native_step_limit', allowed))
+        return P.EpisodeBudget(ticks_used=int(env.take_action_cnt[0]), ticks_allowed=allowed, original_ticks_allowed=original,
+                               scale=float(s.config.get('native_step_limit_scale', 1.0)), kind='native_control_ticks')
+
+    # --- control -----------------------------------------------------------------------------------------------------
+    def run_control(self, **request):
+        """Legacy keyword form (action_id, control, held_targets, journal, tracking, segment, reached, budget). Looked up
+        on the session at call time, so the execution channel's deadline / cancel wrapper stays in the path."""
+        return self._session._run_native_control(**request)
+
+    def hold(self, arms, parts='arm'):
+        """Set the drive target of each arm (or its gripper) to the measured value. Same writes as
+        ActionChannel.hold_measured; a partly closed gripper keeps its measured finger positions."""
+        if parts not in ('arm', 'gripper', 'both'): raise ValueError("parts must be 'arm', 'gripper' or 'both'")
+        import torch
+        s = self._session; m = s.environment.robot_manager; measured = s._proprioception()['end_effectors']
+        for arm in arms:
+            robot = s.robots[arm]; art = m.robot_key[m.robot_list.index(robot)]
+            for gripper in ((False,) if parts == 'arm' else (True,) if parts == 'gripper' else (False, True)):
+                if gripper:
+                    values = measured[arm]['gripper_finger_qpos']; ids = robot.gripper_joint_indices
+                    key = m.process_name(robot.gripper_name)
+                    s.gripper_directives[arm] = float(measured[arm]['gripper'])
+                else:
+                    values = measured[arm]['arm_joint_qpos']; ids = robot.arm_joint_indices
+                    key = m.process_name(robot.arm_name); s.pose_targets[arm] = list(measured[arm]['pose_xyz_xyzw'])
+                m.control_manager.prev_control[0][key]['position'] = list(values)
+                art.set_joint_position_target(torch.tensor([values], device=art.device), joint_ids=ids)
+        return s._proprioception()['end_effectors']
+
+    # --- waiting for the model ---------------------------------------------------------------------------------------
+    def idle_begin(self):
+        return P.IdleToken(physics_step=int(self._session._clock()), wall_s=time.monotonic())
+
+    def idle_pump(self, token):
+        self._session.environment.render()
+
+    def idle_end(self, token):
+        steps = int(self._session._clock()) - token.physics_step
+        return P.IdleReport(physics_advanced=steps != 0, physics_steps=steps, seconds=time.monotonic() - token.wall_s)
+
+    # --- robot model and work cell -----------------------------------------------------------------------------------
+    def kinematics(self):
+        raise NotImplementedError('kinematics handle is wrapped in T2 step 10; callers still use the ORA ik module directly')
+
+    def workcell(self):
+        """Table plane the executor uses. The plane line_motion.install resolved (declared constant, depth estimate, or
+        the scene in a simulator-direct-read run) when present; otherwise resolved the same way."""
+        s = self._session; plane = getattr(s, 'table_plane', None)
+        if plane is None:
+            import workstation
+            plane = workstation.resolve(s)
+        return {'table_plane': dict(plane), 'workspace_bounds_m': s.config.get('workspace_bounds_m'),
+                'robot_base_offset_m': s.config.get('robot_base_offset_m')}
+
+    # --- lifecycle ---------------------------------------------------------------------------------------------------
+    def status(self):
+        return self._session.status()
+
+    @property
+    def is_terminal(self):
+        return self._session.is_terminal
+
+    def abort(self, reason):
+        return self._session.abort(reason)
+
+
+class IsaacHostPrivate:
+    """Coordinator-only face. Step 1 is a placeholder that records what later steps move here."""
+
+    def __init__(self, session, mode=None):
+        self._session, self._mode = session, mode
+
+    def describe(self):
+        return {'protocol': P.PROTOCOL_VERSION, 'kind': IsaacRobodojoBackend.kind, 'members': dict(HOST_COVERAGE),
+                'visibility': 'host only; never passed to TaskTools'}
+
+    def subscribe_physics(self, callback, priority=0):
+        raise NotImplementedError('per-step subscription is added in T2 step 6; Recorder and diagnostics still wrap sim_step')
+
+
+def attach(session, run=None, mode=None):
+    """Create both faces for a started session. Sets ``session.backend`` (policy face) and returns (policy, host).
+    Writes ``backend-info.json`` (host file, outside public/) when a run directory is given."""
+    policy = IsaacRobodojoBackend(session, mode); host = IsaacHostPrivate(session, mode)
+    session.backend = policy
+    if run is not None:
+        info = {'policy_backend': policy.describe(), 'host_private': host.describe()}
+        Path(run, 'backend-info.json').write_text(json.dumps(info, indent=1, ensure_ascii=False))
+    return policy, host

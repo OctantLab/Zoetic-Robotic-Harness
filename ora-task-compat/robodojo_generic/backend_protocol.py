@@ -1,0 +1,134 @@
+"""Narrow backend protocol (T2 step 1). Pure Python: no simulator, ORA or GPU imports.
+
+Two faces of one backend:
+
+* ``PolicyBackend``  what the tool layer and the execution channel may use. A real robot can implement it.
+* ``HostPrivate``    what only the coordinator (formal_worker) holds: scoring, per-step physics record, simulator direct
+                     read. Never passed into TaskTools.
+
+Step 1 only defines the types and adds a forwarding backend (backend_isaac.py). No caller is switched yet, so behaviour is
+unchanged. Later steps move the call sites over one group at a time (design: collab/notes/20261111-claude-T2-后端协议设计草案.md).
+
+Time has two clocks that are never mixed: backend time (simulation: physics step x 0.004 s; real robot: driver monotonic
+clock) and wall time. A "tick" is always one 0.04 s control period.
+"""
+from dataclasses import asdict, dataclass
+from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
+
+PROTOCOL_VERSION = 'zoetic.backend.v0'
+CONTROL_PERIOD_S = 0.04
+PHYSICS_STEP_S = 0.004
+
+#: Capability names a backend reports in describe()['capabilities'].
+CAPABILITIES = ('pause_between_actions', 'stream_joint_targets', 'hold_measured', 'depth_camera', 'effort_feedback',
+                'kinematics_local', 'episode_reset', 'scene_truth', 'official_scoring', 'physics_record',
+                'scripted_task_events', 'host_bench_override', 'emergency_stop')
+
+#: Methods of the policy face, in the order of the design note.
+POLICY_METHODS = ('describe', 'observe', 'proprioception', 'joint_feedback', 'clock', 'budget', 'run_control', 'hold',
+                  'idle_begin', 'idle_pump', 'idle_end', 'kinematics', 'workcell', 'status', 'abort')
+
+
+class CapabilityUnavailable(RuntimeError):
+    """The backend does not have this capability. Tools report ``code`` unchanged; nothing degrades silently."""
+
+    def __init__(self, capability, backend_kind, reason=''):
+        self.capability, self.backend_kind, self.reason = str(capability), str(backend_kind), str(reason)
+        self.code = f'capability_unavailable:{self.capability}'
+        super().__init__(f'{self.code} on backend {self.backend_kind}' + (f' ({self.reason})' if self.reason else ''))
+
+
+@dataclass(frozen=True)
+class BackendTime:
+    ticks: int                 # native control periods executed in this episode
+    backend_s: float           # simulation: physics step x 0.004 s; real robot: driver clock since episode start
+    kind: str                  # 'sim_physics' | 'robot_monotonic'
+    wall_unix_s: float
+    physics_step: int | None = None   # simulation only: raw PhysX step index (the value session._clock() returns)
+
+    def as_dict(self): return asdict(self)
+
+
+@dataclass(frozen=True)
+class EpisodeBudget:
+    ticks_used: int
+    ticks_allowed: int
+    original_ticks_allowed: int
+    scale: float
+    kind: str                  # 'native_control_ticks'
+
+    @property
+    def ticks_left(self): return max(0, self.ticks_allowed - self.ticks_used)
+
+    def as_dict(self): return {**asdict(self), 'ticks_left': self.ticks_left}
+
+
+@dataclass(frozen=True)
+class IdleToken:
+    physics_step: int
+    wall_s: float
+
+
+@dataclass(frozen=True)
+class IdleReport:
+    physics_advanced: bool
+    physics_steps: int
+    seconds: float
+    max_joint_drift_rad: float | None = None   # real robot; None in simulation (physics is paused)
+
+    def as_dict(self): return asdict(self)
+
+
+@runtime_checkable
+class PolicyBackend(Protocol):
+    def describe(self) -> dict: ...
+    def observe(self, destination) -> tuple[dict, list]: ...
+    def proprioception(self) -> dict: ...
+    def joint_feedback(self) -> dict: ...
+    def clock(self) -> BackendTime: ...
+    def budget(self) -> EpisodeBudget: ...
+    def run_control(self, **request) -> int: ...
+    def hold(self, arms: Sequence[str], parts: str = 'arm') -> dict: ...
+    def idle_begin(self) -> IdleToken: ...
+    def idle_pump(self, token: IdleToken) -> None: ...
+    def idle_end(self, token: IdleToken) -> IdleReport: ...
+    def kinematics(self) -> Any: ...
+    def workcell(self) -> dict: ...
+    def status(self) -> Mapping[str, Any]: ...
+    def abort(self, reason: str) -> None: ...
+
+
+@runtime_checkable
+class KinematicsService(Protocol):
+    """Robot-only kinematics and collision queries (no scene objects). Wrapped in step 10, split out in T3."""
+    def fk(self, arm: str, q: Sequence[float]) -> list: ...
+    def ik_candidates(self, arm: str, pose: Sequence[float], seed_q: Sequence[float]) -> list: ...
+    def limits(self, arm: str) -> tuple: ...
+    def self_clearance(self, arm: str, q: Sequence[float]) -> dict: ...
+    def inter_arm_clearance(self, joints_by_arm: Mapping[str, Sequence[float]]) -> dict: ...
+    def path_screen(self, arm: str, q0: Sequence[float], q1: Sequence[float], other_arm: Any = 'measured') -> dict: ...
+    def base_origin(self, arm: str) -> list: ...
+
+
+@runtime_checkable
+class HostPrivate(Protocol):
+    """Coordinator only. Members are filled in by later steps (scoring: 7, physics_record: 6, scene_truth: 12)."""
+    def describe(self) -> dict: ...
+    def subscribe_physics(self, callback: Callable[[], None], priority: int = 0) -> None: ...
+
+
+def capability_table(available, reasons=None):
+    """Complete table: every known capability appears, with a reason when it is not available."""
+    unknown = set(available) - set(CAPABILITIES)
+    if unknown: raise ValueError(f'unknown capability names: {sorted(unknown)}')
+    reasons = reasons or {}
+    return {name: ({'available': True} if available.get(name) else {'available': False, 'reason': reasons.get(name, 'not provided by this backend')})
+            for name in CAPABILITIES}
+
+
+def require(info, capability):
+    """Raise CapabilityUnavailable unless describe() output ``info`` lists the capability as available."""
+    entry = info.get('capabilities', {}).get(capability)
+    if not entry or not entry.get('available'):
+        raise CapabilityUnavailable(capability, info.get('kind', 'unknown'), (entry or {}).get('reason', 'not listed'))
+    return True
