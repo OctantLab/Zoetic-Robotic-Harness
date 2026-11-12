@@ -39,7 +39,7 @@ CLI_RSS_LIMIT=8*1024**3
 CLI_HOST_MIN_AVAILABLE=4*1024**3
 
 
-def call(run,public,prompt,*,system=None,images=(),schema=None):
+def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None,round_index=None):
     initialize_imports()
     from isaac_storage import ipc_directory
     from native_codex import NativeCodexSession
@@ -84,7 +84,14 @@ def call(run,public,prompt,*,system=None,images=(),schema=None):
     for attempt in range(len(delays)+4):
         started=_time.time()
         try:
-            result=NativeCodexSession(run/'private-cli-audit',run_root=public).run(job)
+            # Single-run memory (memory_modes.Conversation): the call continues this run's CLI conversation. A voided or
+            # failed attempt is rolled back to the state after the last finished round before the retry.
+            if conversation is not None:job=dict(job,conversation=conversation.request())
+            try:result=NativeCodexSession(run/'private-cli-audit',run_root=public).run(job)
+            except BaseException:
+                if conversation is not None:conversation.restore()
+                raise
+            if conversation is not None:conversation.update(result.message,round_index);conversation.checkpoint()
             return {'output':result.output,'message':result.message}
         except NativeError as exc:
             # The 4 GiB CLI process-tree limit is kept; an over-limit analysis
@@ -144,7 +151,7 @@ ENVELOPE={'type':'object','properties':{'report':{'type':'object','properties':
     'required':['report','tool_calls'],'additionalProperties':False}
 
 
-def policy_call(run,publisher,tools,round_index,feedback,smoke=False,context=None):
+def policy_call(run,publisher,tools,round_index,feedback,smoke=False,context=None,conversation=None):
     packet=publisher.current;public=publisher.public
     paths=[public/packet['cameras'][c]['files']['rgb']['path'].lstrip('/') for c in packet['cameras']]
     body={'round':round_index,'latest_observation':packet,'previous_tool_results':feedback,
@@ -184,6 +191,6 @@ def policy_call(run,publisher,tools,round_index,feedback,smoke=False,context=Non
             'is lost, so keep the analysis of one round short and return the JSON reply. The robot tools are NOT functions of your CLI: you request them only through '
             'tool_calls in your JSON reply, and the host runs them after the round.')
     system+='\nReturn the JSON report and your NEXT external tool calls. Arguments is JSON encoded text. Host executes external calls; do not invent results. Use CLI freely for approved data analysis and save your own code in /work.'
-    result=call(run,public,json.dumps(body,ensure_ascii=False),system=system,images=paths,schema=ENVELOPE)
+    result=call(run,public,json.dumps(body,ensure_ascii=False),system=system,images=paths,schema=ENVELOPE,conversation=conversation,round_index=round_index)
     save(run/'calls'/f'{round_index:03d}.json',result)
     return result

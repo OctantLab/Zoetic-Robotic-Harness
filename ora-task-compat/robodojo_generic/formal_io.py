@@ -42,8 +42,13 @@ def initialize_public(run):
         (public/name).mkdir(mode=0o700)
     (public/'robot/tools').mkdir()
     save(public/'task/mission.json', {'task': MISSION, 'environment': 'simulation'})
-    save(public/'task/manifest.json', {'run_id':uuid.uuid4().hex, 'prior_history_imported':False,
-        'cameras':CAMERAS, 'native_resolution':[640,480], 'memory_scope':'this run only'})
+    import memory_modes
+    try:_config=json.loads((run/'config.json').read_text())
+    except Exception:_config={}
+    _memory=memory_modes.manifest_fields(_config)
+    save(public/'task/manifest.json', {'run_id':uuid.uuid4().hex, 'prior_history_imported':_memory['prior_history_imported'],
+        'cameras':CAMERAS, 'native_resolution':[640,480], 'memory_scope':_memory['memory_scope'],
+        **{k:v for k,v in _memory.items() if k not in ('prior_history_imported','memory_scope')}})
     save(public/'history/index.json', [])
     save(public/'calibration/index.json', {'source':'current simulated renderer and robot links',
         'physical_independent_calibration':False, 'per_observation_calibration':True})

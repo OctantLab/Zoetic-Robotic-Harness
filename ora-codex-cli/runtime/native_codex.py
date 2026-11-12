@@ -167,10 +167,38 @@ def provider_for(model):
     return 'codex', upstream_transport, load_chatgpt_auth
 
 
+def validate_conversation(conversation):
+    """Optional continuous conversation (single-run memory). ``home`` is a host directory private to one task run that
+    becomes the CLI home inside the sandbox; ``thread_id`` is None for the first round and the CLI thread to resume after."""
+    import re
+    if not isinstance(conversation, dict) or set(conversation) != {'home', 'thread_id'}:
+        raise NativeError('invalid_conversation')
+    home, thread = conversation['home'], conversation['thread_id']
+    if not isinstance(home, str) or not Path(home).is_absolute() or Path(home).is_symlink():
+        raise NativeError('invalid_conversation')
+    if thread is not None and (not isinstance(thread, str) or not re.fullmatch(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', thread)):
+        raise NativeError('invalid_conversation')
+
+
+def conversation_thread(events_path):
+    """Thread id the CLI reported for this call (first thread.started event), or None."""
+    try:
+        with Path(events_path).open('rb') as stream:
+            for line in stream:
+                try: event = json.loads(line)
+                except ValueError: continue
+                if event.get('type') == 'thread.started' and isinstance(event.get('thread_id'), str): return event['thread_id']
+    except OSError:
+        pass
+    return None
+
+
 def validate_generate(value):
     required = {'model', 'system', 'prompt', 'images', 'episode_id', 'context'}
-    if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {'reasoning_effort', 'output_schema', 'service_tier'}:
+    if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {'reasoning_effort', 'output_schema', 'service_tier', 'conversation'}:
         raise NativeError('invalid_native_request')
+    if 'conversation' in value:
+        validate_conversation(value['conversation'])
     if 'reasoning_effort' in value and value['reasoning_effort'] not in EFFORTS:
         raise NativeError('reasoning_effort_not_allowed')
     if 'service_tier' in value and value['service_tier'] not in SERVICE_TIERS:
@@ -671,19 +699,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
 
-def inner_run():
-    """Only invoked by our external sandbox command; has no real credentials."""
-    job = json.loads(Path('/workspace/job.json').read_text())
-    assert not Path('/home').exists() and not Path('/run/media').exists()
-    assert all(name == 'lo' for _, name in socket.if_nameindex())
-    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_OUTPUT, MAX_OUTPUT))
-    # V8 reserves a large sparse address cage. Physical RSS is bounded externally.
-    resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**4, 4 * 1024**4))
-    server = HTTPServer(('127.0.0.1', 0), RelayHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    base = f'http://127.0.0.1:{server.server_address[1]}' + UPSTREAM_PREFIX
-    argv = [os.environ.get('B601_NATIVE_BINARY','/native-codex'), 'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral',
+def cli_argv(job, base, binary):
+    """Command line of the CLI inside the sandbox. Without ``conversation`` in the job it is the same as before v0.4.13."""
+    argv = [binary, 'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral',
             '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '--json',
             '--color', 'never', '--cd', '/workspace', '--output-last-message', '/workspace/final.txt',
             '--model', job['model']]
@@ -701,14 +719,40 @@ def inner_run():
         settings['model_reasoning_effort'] = job['reasoning_effort']
     if job.get('service_tier'):
         settings['service_tier'] = job['service_tier']
+    conversation = job.get('conversation')
+    resume = conversation.get('thread_id') if conversation else None
+    if conversation:
+        # Single-run memory: the session is kept in the run's own CLI home; later rounds resume the same thread.
+        argv.remove('--ephemeral')
+        if resume:
+            for flag in ('--color', '--cd'):      # not accepted by `exec resume`; the working directory is already /workspace
+                at = argv.index(flag); del argv[at:at + 2]
+            argv[2:2] = ['resume', resume]
     for key, value in settings.items():
         argv += ['-c', key + '=' + json.dumps(value)]
     for name in job['image_names']:
         argv += ['--image', '/workspace/' + name]
     if job.get('output_schema'):
-        Path('/workspace/output-schema.json').write_text(json.dumps(job['output_schema']))
         argv += ['--output-schema', '/workspace/output-schema.json']
     argv += ['-']
+    return argv
+
+
+def inner_run():
+    """Only invoked by our external sandbox command; has no real credentials."""
+    job = json.loads(Path('/workspace/job.json').read_text())
+    assert not Path('/home').exists() and not Path('/run/media').exists()
+    assert all(name == 'lo' for _, name in socket.if_nameindex())
+    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_OUTPUT, MAX_OUTPUT))
+    # V8 reserves a large sparse address cage. Physical RSS is bounded externally.
+    resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**4, 4 * 1024**4))
+    server = HTTPServer(('127.0.0.1', 0), RelayHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f'http://127.0.0.1:{server.server_address[1]}' + UPSTREAM_PREFIX
+    if job.get('output_schema'):
+        Path('/workspace/output-schema.json').write_text(json.dumps(job['output_schema']))
+    argv = cli_argv(job, base, os.environ.get('B601_NATIVE_BINARY','/native-codex'))
     prompt = job['prompt']
     for index, label in enumerate(job.get('image_labels', [])):
         prompt += f'\nApproved attached image {index}: {label}'
@@ -726,7 +770,7 @@ def inner_run():
         server.server_close()
 
 
-def sandbox_command(workspace, gateway_socket, token, *, binary=CODEX_BINARY, run_root=None):
+def sandbox_command(workspace, gateway_socket, token, *, binary=CODEX_BINARY, run_root=None, conversation_home=None):
     source = Path(__file__).resolve()
     command = ['/usr/bin/bwrap', '--unshare-all', '--die-with-parent', '--new-session',
                '--cap-drop', 'ALL', '--hostname', 'b601-native-codex', '--ro-bind', '/usr', '/usr']
@@ -746,6 +790,9 @@ def sandbox_command(workspace, gateway_socket, token, *, binary=CODEX_BINARY, ru
                 '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8',
                 '--setenv', 'PYTHONPATH', '/', '--setenv', 'B601_DUMMY_GATEWAY_TOKEN', token,
                 '--chdir', '/workspace', '--', '/usr/bin/python3', '-B', '/native_codex.py', '--inner-run']
+    if conversation_home is not None:
+        # The CLI home (session files of this task run only) persists between rounds instead of living in the sandbox tmpfs.
+        at = command.index('/codexhome'); command[at - 1:at + 1] = ['--bind', str(conversation_home), '/codexhome']
     if os.environ.get('B601_RUNTIME_TRACE')=='1':
         wrapper=Path(workspace)/'helper-wrapper'
         wrapper.write_text('#!/bin/sh\nexec /actual-code-mode-host "$@" 2>> /workspace/helper-stderr.txt\n')
@@ -845,6 +892,10 @@ class NativeCodexSession:
                 images.append(name)
             job = dict(value, image_names=images, image_labels=[image['label'] for image in value['images']])
             job.pop('images')
+            conversation = value.get('conversation'); conversation_home = None
+            if conversation:
+                conversation_home = Path(conversation['home']); conversation_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+                job['conversation'] = {'thread_id': conversation['thread_id']}   # the sandbox never learns the host path
             (workspace / 'job.json').write_bytes(canonical(job))
             token = secrets.token_urlsafe(32)  # Local gateway credential, not account auth.
             gateway = UnixHTTPServer(str(gateway_socket), GatewayHandler)
@@ -864,7 +915,8 @@ class NativeCodexSession:
             process = None
             try:
                 with (root / 'bootstrap.log').open('wb') as log:
-                    process = subprocess.Popen(sandbox_command(workspace, gateway_socket, token, binary=self.binary, run_root=self.run_root),
+                    process = subprocess.Popen(sandbox_command(workspace, gateway_socket, token, binary=self.binary, run_root=self.run_root,
+                                                               conversation_home=conversation_home),
                                                env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
                                                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                                close_fds=True, start_new_session=True)
@@ -895,10 +947,14 @@ class NativeCodexSession:
                 audit.record('native_final_output', text.encode(), {'session': session})
                 usage = gateway.gateway.usage_summary()
                 raw = canonical({'text': text, 'audit_session': session, 'usage': usage})
-                return ModelResult(provider, value['model'], parse_output(text), text, raw,
-                                   {'role': 'assistant', 'content': text, 'audit_session': session,
-                                    'reasoning_effort': value.get('reasoning_effort'),
-                                    'service_tier': value.get('service_tier'), 'usage': usage})
+                message = {'role': 'assistant', 'content': text, 'audit_session': session,
+                           'reasoning_effort': value.get('reasoning_effort'),
+                           'service_tier': value.get('service_tier'), 'usage': usage}
+                if conversation:
+                    state = {'thread_id': conversation_thread(workspace / 'cli-events.jsonl'), 'resumed_thread_id': conversation['thread_id']}
+                    audit.record('native_conversation', canonical(state), {'session': session})
+                    message['conversation'] = state
+                return ModelResult(provider, value['model'], parse_output(text), text, raw, message)
             finally:
                 if process is not None and process.poll() is None:
                     os.killpg(process.pid, signal.SIGKILL)

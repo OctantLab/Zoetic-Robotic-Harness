@@ -56,6 +56,8 @@ def main():
     p.add_argument('--coarse-finger-spheres',action='store_true',help='use the original 30 mm AABB finger spheres instead of the refined mesh fit')
     p.add_argument('--privileged-scene-info',action='store_true',help='ORACLE: expose live simulator ground truth via scene_truth (user-requested exception to isolation rules)')
     p.add_argument('--grasp-journal',action='store_true',help='require the policy to keep /memory/grasp-journal.md')
+    p.add_argument('--single-run-memory-hindsight',action='store_true',help='memory: one continuous model conversation for the whole task run (every earlier round and request stays in context). Off = last round in full + digest of earlier rounds')
+    p.add_argument('--todos-run-memory-hindsight',action='store_true',help='memory: give the model experience from other task runs (explicit exception to run isolation; sources are listed in the run manifest)')
     p.add_argument('--reach-map',action='store_true',help='add only the generic robot-kinematics reach_map tool')
     p.add_argument('--thin-object-tools',action='store_true',help='add generic reach_map and surface_pinch tools')
     p.add_argument('--model-backends',choices=('disabled','isolated'),default='isolated')
@@ -117,6 +119,9 @@ def main():
     config['privileged_scene_info']=bool(args.privileged_scene_info)
     if args.scene_truth_todos and not args.privileged_scene_info:raise ValueError('--scene-truth-todos needs --privileged-scene-info')
     config['scene_truth_todos']=bool(args.scene_truth_todos)
+    import memory_modes
+    config[memory_modes.SINGLE]=bool(args.single_run_memory_hindsight);config[memory_modes.ALL_RUNS]=bool(args.todos_run_memory_hindsight)
+    memory_modes.require_implemented(config);config['memory']=memory_modes.describe(config)
     import workstation
     if args.table_plane=='depth_estimate' and (args.privileged_scene_info or args.no_depth):raise ValueError('--table-plane depth_estimate is for runs without scene truth and needs the depth camera')
     config['table_plane_source']=args.table_plane
