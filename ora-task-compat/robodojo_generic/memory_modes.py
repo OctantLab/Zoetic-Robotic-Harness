@@ -19,9 +19,9 @@ from pathlib import Path
 SINGLE = 'single_run_memory_hindsight'
 ALL_RUNS = 'todos_run_memory_hindsight'
 #: A switch may start a run only when its whole path is finished and checked.
-IMPLEMENTED = {SINGLE: False, ALL_RUNS: False}
+IMPLEMENTED = {SINGLE: True, ALL_RUNS: False}
 REMAINING = {
-    SINGLE: 'prompt layout for later rounds (send only what is new), DeepSeek check, one short run with the simulator',
+    SINGLE: '',
     ALL_RUNS: 'experience dataset, selection rule, read-only mount in the sandbox, isolation check; user decisions on outcome labels and coordinates'}
 
 

@@ -114,3 +114,43 @@ def test_worker_passes_the_conversation_only_when_the_switch_is_on():
     source = (HERE / 'formal_worker.py').read_text()
     assert "memory_modes.Conversation(run) if memory_modes.switches(session.config)[memory_modes.SINGLE] else None" in source
     assert M.switches({}) == {M.SINGLE: False, M.ALL_RUNS: False} and M.describe({})['earlier_rounds'].startswith('last round in full')
+
+
+def _round_fakes(tmp_path):
+    import types
+    public = tmp_path / 'public'; (public / 'task').mkdir(parents=True); (public / 'task/mission.json').write_text(json.dumps({'task': 'put the coin in'}))
+    packet = {'observation_id': 'obs-1', 'cameras': {'head': {'files': {'rgb': {'path': '/observations/obs-1/head/rgb.jpg'}}}}}
+    publisher = types.SimpleNamespace(current=packet, public=public)
+    profile = types.SimpleNamespace(manual=lambda name, toolset: 'MANUAL ' + name, get=lambda key, default=None: default)
+    tools = types.SimpleNamespace(profile=profile, toolset='classic', models_enabled=False, definitions=lambda: [{'name': 'observe'}],
+                                  session=types.SimpleNamespace(config={'task': 'deposit_coin'}))
+    context = {'run_status': {'round': 1}, 'earlier_rounds': [{'round': 0, 'judgement': 'j'}]}
+    return publisher, tools, context
+
+
+def test_round_input_without_memory_keeps_the_digest_and_the_tool_list(tmp_path):
+    import formal_cli
+    publisher, tools, context = _round_fakes(tmp_path)
+    system, body, paths = formal_cli.policy_input(tmp_path, publisher, tools, 1, [{'name': 'observe'}], False, context, None)
+    assert list(body) == ['round', 'latest_observation', 'previous_tool_results', 'available_tools', 'history_index', 'run_status', 'earlier_rounds']
+    assert 'earlier_rounds, a digest of what you decided' in system and 'one continuous conversation' not in system
+    assert paths == [publisher.public / 'observations/obs-1/head/rgb.jpg']
+
+
+def test_round_input_with_memory_sends_only_what_is_new_after_the_first_round(tmp_path):
+    import formal_cli
+    publisher, tools, context = _round_fakes(tmp_path); conversation = M.Conversation(tmp_path)
+    first_system, first, _ = formal_cli.policy_input(tmp_path, publisher, tools, 0, [], False, dict(context), conversation)
+    assert 'available_tools' in first and 'earlier_rounds' not in first and 'one continuous conversation' in first_system
+    conversation.update({'conversation': {'thread_id': THREAD, 'resumed_thread_id': None}, 'audit_session': 'a0'}, 0)
+    later_system, later, _ = formal_cli.policy_input(tmp_path, publisher, tools, 1, [{'name': 'observe'}], False, dict(context), conversation)
+    assert list(later) == ['round', 'latest_observation', 'previous_tool_results', 'run_status', 'unchanged']
+    assert later_system == first_system               # the start of the conversation must not change, or nothing is cached
+    lost = M.Conversation(tmp_path / 'lost'); (tmp_path / 'lost').mkdir()
+    _, again, _ = formal_cli.policy_input(tmp_path, publisher, tools, 5, [], False, dict(context), lost)
+    assert 'available_tools' in again                 # no conversation to continue: the tool list is sent again
+
+
+def test_single_run_memory_can_start_a_run_and_all_runs_memory_cannot():
+    M.require_implemented({M.SINGLE: True})
+    with pytest.raises(ValueError): M.require_implemented({M.ALL_RUNS: True})

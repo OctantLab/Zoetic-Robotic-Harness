@@ -190,13 +190,14 @@ def round_record(run, index, call, texts, observation_images):
     received = session.by_request('native_gateway_received'); usage = session.by_request('native_token_usage')
     status = session.by_request('native_response_status'); terminal = session.by_request('native_stream_terminal')
     chunks = session.by_request('native_response_chunk'); headers = session.by_request('native_gateway_request_headers')
-    requests, previous, outputs_by_call, thread = [], [], {}, None
+    requests, previous, outputs_by_call, thread = [], [], {}, None; first_signatures = None
     for number in sorted(received, key=lambda n: (n is None, n)):
         event = received[number][0]; raw = session.blob(event)
         try: request = json.loads(raw)
         except Exception: request = {}
         items = request.get('input') or request.get('messages') or []
         signatures = [sha(json.dumps(item, sort_keys=True).encode()) for item in items]
+        if first_signatures is None: first_signatures = signatures
         rewritten = signatures[:len(previous)] != previous
         new = items if rewritten else items[len(previous):]
         previous = signatures
@@ -218,6 +219,7 @@ def round_record(run, index, call, texts, observation_images):
             'earlier_context_rewritten': bool(rewritten and number != min(n for n in received if n is not None)),
             'received_new': [view(item, texts, observation_images) for item in new], 'produced': produced})
     record['cli_thread_id'] = thread
+    record['_signatures'] = {'first': first_signatures or [], 'last': previous}
     conversation = session.first('native_conversation')
     record['conversation'] = json.loads(conversation) if conversation else None
     record['requests'] = requests
@@ -333,6 +335,14 @@ def build(run, out=None, write=True):
         call = load(path, {}); record = round_record(run, int(path.stem), call, texts, observation_images)
         used.add(record['audit_session']); records.append(record)
     tool_log = host_tool_log(run, records)
+    earlier = None
+    for record in records:
+        marks = record.pop('_signatures'); first = record['requests'][0]['tokens'] if record['requests'] else {}
+        # True when this round's first request starts with everything the previous round's last request contained (one conversation)
+        record['continues_previous_round'] = bool(earlier) and marks['first'][:len(earlier)] == earlier
+        numbers = isinstance(first.get('input_tokens'), (int, float)) and isinstance(first.get('cached_input_tokens'), (int, float)) and first['input_tokens'] > 0
+        record['first_request_cached_share'] = round(first['cached_input_tokens'] / first['input_tokens'], 4) if numbers else 'unknown'
+        earlier = marks['last']
     requested = sum(len(record['tools_executed']) for record in records)
     executed = sum(entry.get('run_by_host', True) for record in records for entry in record['tools_executed'])
     for record in records:
@@ -343,7 +353,8 @@ def build(run, out=None, write=True):
             'elapsed_seconds': (record['call'] or {}).get('elapsed_seconds', 'unknown'), 'requests': len(record['requests']),
             'commands': len(record['commands']), 'tokens': record['tokens'], 'tools_executed': [entry['name'] for entry in record['tools_executed']],
             'host_tool_log': record['host_tool_log_summary'],
-            'conversation': record['conversation'], 'reasoning': record['reasoning'], 'earlier_context_rewritten': any(r['earlier_context_rewritten'] for r in record['requests']),
+            'conversation': record['conversation'], 'continues_previous_round': record['continues_previous_round'],
+            'first_request_cached_share': record['first_request_cached_share'], 'reasoning': record['reasoning'], 'earlier_context_rewritten': any(r['earlier_context_rewritten'] for r in record['requests']),
             'checks_passed': all(record['checks'].values()), 'checks': record['checks']})
     audit_root = run / 'private-cli-audit'
     unmatched = []
