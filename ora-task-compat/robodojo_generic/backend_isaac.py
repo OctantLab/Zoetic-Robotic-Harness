@@ -22,7 +22,7 @@ COVERAGE = {'describe': 'forwarding', 'observe': 'forwarding', 'proprioception':
             'hold': 'forwarding', 'retain_arm_target': 'forwarding', 'idle_begin': 'forwarding', 'idle_pump': 'forwarding', 'idle_end': 'forwarding',
             'kinematics': 'not_yet (step 10)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding',
             'physics_step': 'forwarding', 'backend_seconds': 'forwarding'}
-HOST_COVERAGE = {'scoring': 'not_yet (step 7)', 'physics_record': 'not_yet (step 6)', 'motion_camera': 'not_yet (step 6)',
+HOST_COVERAGE = {'scoring': 'not_yet (step 7)', 'physics_record': 'in_backend (subscribe_physics, object_poses)', 'motion_camera': 'in_backend (camera_frames)',
                  'scene_truth': 'not_yet (step 12)', 'task_events': 'not_yet (step 11)', 'bench': 'not_yet (step 2)',
                  'receipt_hooks': 'not_yet (step 7)'}
 CAMERAS = ('head', 'left_wrist', 'right_wrist')
@@ -182,17 +182,54 @@ class IsaacRobodojoBackend:
 
 
 class IsaacHostPrivate:
-    """Coordinator-only face. Step 1 is a placeholder that records what later steps move here."""
+    """Coordinator-only face: what only the host may use (per-step physics callbacks, simulator object poses, raw camera
+    frames for the motion record). Never passed to TaskTools. Scoring (step 7), scene direct read (step 12) and task
+    events (step 11) are still to move here."""
 
     def __init__(self, session, mode=None):
-        self._session, self._mode = session, mode
+        self._session, self._mode = session, mode; self._physics_callbacks = []; self._labels = None
 
     def describe(self):
         return {'protocol': P.PROTOCOL_VERSION, 'kind': IsaacRobodojoBackend.kind, 'members': dict(HOST_COVERAGE),
                 'visibility': 'host only; never passed to TaskTools'}
 
     def subscribe_physics(self, callback, priority=0):
-        raise NotImplementedError('per-step subscription is added in T2 step 6; Recorder and diagnostics still wrap sim_step')
+        """Call ``callback()`` after every physics step (250 Hz), in priority order, then in subscription order (T2 step 6).
+        The first subscription wraps the simulator's step function at that moment, which is where the Recorder wrapped it
+        until v0.4.19: hooks installed earlier (the B601 drive diagnostics) stay inside and run before the callbacks."""
+        if not self._physics_callbacks:
+            environment = self._session.environment; original = environment.sim_step; callbacks = self._physics_callbacks
+            def step(*args, **kwargs):
+                out = original(*args, **kwargs)
+                for _, _, registered in callbacks: registered()
+                return out
+            environment.sim_step = step
+        self._physics_callbacks.append((int(priority), len(self._physics_callbacks), callback))
+        self._physics_callbacks.sort(key=lambda row: row[:2])
+
+    def object_poses(self):
+        """Pose of every scene object, read from the simulator (host private: the per-step physics record and host checks).
+        The label list is fixed at the first call, as before."""
+        lm = self._session.environment.scene_manager.layout_manager; rows = []
+        if self._labels is None:
+            self._labels = []
+            for label in lm.get_labels_by_prefix(0, ''):
+                try:
+                    lm.get_instance_pose(label=label, env_idx=0); self._labels.append(label)
+                except Exception: pass
+        def arr(v):
+            v = v.detach().cpu().numpy() if hasattr(v, 'detach') else v
+            return [float(x) for x in (v.reshape(-1) if hasattr(v, 'reshape') else v)]
+        for label in self._labels:
+            try:
+                pos, quat = lm.get_instance_pose(label=label, env_idx=0)
+                rows.append({'label': label, 'position_m': arr(pos), 'orientation_wxyz': arr(quat)})
+            except Exception: pass
+        return rows
+
+    def camera_frames(self):
+        """Raw observation of the three cameras for the motion record (the environment's own get_obs())."""
+        return self._session.environment.get_obs()
 
 
 def attach(session, run=None, mode=None):

@@ -175,7 +175,7 @@ def test_lifecycle_forwards_and_unwrapped_parts_say_so():
     assert b.observe('/x')[0]['destination'] == '/x' and b.proprioception()['end_effectors']['left']['gripper'] == .37
     b.abort('test'); assert s._state['aborted'] == 'test'
     with pytest.raises(NotImplementedError): b.kinematics()
-    with pytest.raises(NotImplementedError): B.IsaacHostPrivate(s).subscribe_physics(lambda: None)
+    assert B.IsaacHostPrivate(s)._physics_callbacks == []            # per-step subscription: test_backend_step6.py
 
 
 def test_attach_keeps_the_two_faces_apart_and_writes_the_host_file(tmp_path):

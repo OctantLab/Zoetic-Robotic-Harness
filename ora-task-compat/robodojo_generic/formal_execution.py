@@ -227,40 +227,25 @@ class ActionChannel:
 
 
 class Recorder:
-    def __init__(self,run,session):
-        self.run,self.session=run,session;self.active=None;self.started=time.monotonic();self.last=0;self.count=0
+    def __init__(self,run,session,host):
+        """host: the coordinator-only backend face (per-step callback, simulator object poses, raw camera frames)."""
+        self.run,self.session,self.host=run,session,host;self.active=None;self.started=time.monotonic();self.last=0;self.count=0
         self.private=gzip.open(run/'private-physics.jsonl.gz','wt');self.chain='0'*64;self.steps=0;self.errors=[]
         (run/'motion-frames').mkdir()
-        original=session.environment.sim_step
-        def step(*a,**k):
-            out=original(*a,**k)
-            if self.active:
-                row={'step':session.backend.physics_step(),'action_id':self.active,'blocks':self.blocks(),
-                     'robot':session.backend.proprioception(),'previous_sha256':self.chain}
-                private_marker.tag(row,'private_physics')
-                data=json.dumps(row,sort_keys=True,separators=(',',':'),default=lambda o:o.item() if hasattr(o,'item') else str(o))
-                self.chain=hashlib.sha256(data.encode()).hexdigest();self.private.write(data+'\n');self.steps+=1
-                self.take()
-            return out
-        session.environment.sim_step=step
+        host.subscribe_physics(self.on_step)   # T2 step 6: the recorder used to wrap the simulator's step function here
+
+    def on_step(self):
+        """After every physics step: one row of the private physics record while an action runs, then a motion frame if due."""
+        if self.active:
+            row={'step':self.session.backend.physics_step(),'action_id':self.active,'blocks':self.blocks(),
+                 'robot':self.session.backend.proprioception(),'previous_sha256':self.chain}
+            private_marker.tag(row,'private_physics')
+            data=json.dumps(row,sort_keys=True,separators=(',',':'),default=lambda o:o.item() if hasattr(o,'item') else str(o))
+            self.chain=hashlib.sha256(data.encode()).hexdigest();self.private.write(data+'\n');self.steps+=1
+            self.take()
 
     def blocks(self):
-        lm=self.session.environment.scene_manager.layout_manager;rows=[]
-        if not hasattr(self,'_labels'):
-            self._labels=[]
-            for label in lm.get_labels_by_prefix(0,''):
-                try:
-                    lm.get_instance_pose(label=label,env_idx=0);self._labels.append(label)
-                except Exception:pass
-        def arr(v):
-            v=v.detach().cpu().numpy() if hasattr(v,'detach') else v
-            return [float(x) for x in (v.reshape(-1) if hasattr(v,'reshape') else v)]
-        for label in self._labels:
-            try:
-                pos,quat=lm.get_instance_pose(label=label,env_idx=0)
-                rows.append({'label':label,'position_m':arr(pos),'orientation_wxyz':arr(quat)})
-            except Exception:pass
-        return rows
+        return self.host.object_poses()
 
     def take(self,force=False):
         # v0.4.3: besides the 0.1 s wall interval, an unforced frame needs one native tick (0.04 s) of simulation since the
@@ -270,7 +255,7 @@ class Recorder:
         if not force and (time.monotonic()-self.last<.1 or self.session.backend.physics_step()-getattr(self,'last_clock',-10**9)<10):return
         import numpy as np
         from PIL import Image,ImageDraw
-        raw=self.session.environment.get_obs()
+        raw=self.host.camera_frames()
         row={'index':self.count,'action_id':self.active,'simulation_seconds':self.session.backend.backend_seconds(),
              'project_wall_seconds':time.monotonic()-self.started,'paths':{}}
         for camera,source in (('head','cam_head'),('left_wrist','cam_left_wrist'),('right_wrist','cam_right_wrist')):
