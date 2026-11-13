@@ -110,6 +110,7 @@ def test_ledger_joins_requests_commands_tokens_and_tools(tmp_path):
     assert (totals['rounds'], totals['requests'], totals['commands'], totals['tools_requested'], totals['tools_executed'], totals['tools_skipped_by_host']) == (1, 2, 1, 3, 2, 1)
     assert totals['tokens']['input_tokens'] == 250 and totals['tokens']['cached_input_tokens'] == 100
     assert totals['tokens']['reasoning_tokens'] == 'unknown'          # the second request did not report it: never filled with 0
+    assert totals['tokens']['known_sum']['reasoning_tokens'] == 4 and totals['tokens']['rows_without_numbers'] == 1
     record = json.loads((run / 'ledger/round-0000.json').read_text())
     assert record['host_input']['images'][0]['observation_file'] == '/observations/obs-1/head/rgb.jpg'
     assert record['host_input']['system']['file'].startswith('texts/') and (run / 'ledger' / record['host_input']['system']['file']).read_text().startswith('MANUAL')

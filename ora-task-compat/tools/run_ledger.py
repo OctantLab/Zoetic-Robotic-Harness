@@ -151,10 +151,17 @@ def tokens(usage):
 
 
 def add_tokens(rows):
-    total = {}
+    """Sum per field. A field is 'unknown' as soon as one row did not report it; the sum of the rows that did is kept
+    beside it (known_sum, with the number of rows it leaves out), so a single failed request does not hide the rest."""
+    total = {}; known = {}
     for field in TOKEN_FIELDS:
-        values = [row[field] for row in rows]
-        total[field] = sum(values) if values and all(isinstance(v, (int, float)) for v in values) else 'unknown'
+        values = [row.get(field, 'unknown') for row in rows]
+        numbers = [v for v in values if isinstance(v, (int, float))]
+        total[field] = sum(numbers) if values and len(numbers) == len(values) else 'unknown'
+        # a row that is itself a sum with gaps (a round) contributes what it knows
+        known[field] = sum(numbers) + sum(row['known_sum'][field] for row in rows if not isinstance(row.get(field), (int, float)) and 'known_sum' in row)
+    missing = sum(row.get('rows_without_numbers', 0 if all(isinstance(row.get(f), (int, float)) for f in TOKEN_FIELDS) else 1) for row in rows)
+    if missing: total['known_sum'] = known; total['rows_without_numbers'] = missing
     return total
 
 
