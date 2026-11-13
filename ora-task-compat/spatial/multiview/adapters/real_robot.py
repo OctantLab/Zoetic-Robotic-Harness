@@ -152,6 +152,17 @@ class RecordedFolderSource:
         return [self.frame(c, t) for c in self.cameras() for t in self.stamps(c)]
 
 
+def _link_or_copy(src, dst):
+    """Hard-link robot design files where the file system allows it (no second copy), else copy."""
+    import os
+    import shutil
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+    return dst
+
+
 def export_recorded_folder(folder, frames, rig, joint_rows, depth_scale_m=0.001, color_ext='.png'):
     """Write frames in the recorded-folder layout (used for tests and to hand
     simulated captures to the same reader a real recording would use).
@@ -164,7 +175,7 @@ def export_recorded_folder(folder, frames, rig, joint_rows, depth_scale_m=0.001,
     for arm in rig.arms.values():
         src = Path(arm.urdf).parent
         if not (robot_dir / Path(arm.urdf).name).exists():
-            shutil.copytree(src, robot_dir, dirs_exist_ok=True)
+            shutil.copytree(src, robot_dir, dirs_exist_ok=True, copy_function=_link_or_copy)
         arm.urdf = str(robot_dir / Path(arm.urdf).name)
     rig.save(folder / 'rig.json')
     for f in frames:
