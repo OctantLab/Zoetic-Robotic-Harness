@@ -725,17 +725,17 @@ class Bench:
                 save(self.run/f'stop-conditions-rows-{arm}.json', rows)
             self.grip(arm, 'open')
             rows.append({'case': 'to_top', 'status': self.move(arm, top, q)})
-            lateral = {'targets': {arm: target(side)}}
+            lateral = {'targets': {arm: target(side)}}   # 10 cm toward the other arm; on B601 the straight line ends early by itself (kept as the reference row)
             run('reference_lateral_10cm_not_stopped', 'move_pose', lateral)
             run('cancel_1_lateral_precision', 'move_pose', lateral, cancel=1)
             run('cancel_4_lateral_precision', 'move_pose', lateral, cancel=4)
             run('cancel_3_lateral_free_space', 'move_pose', {'targets': {arm: target(side, None, 'free_space')}}, cancel=3)
-            run('tick_limit_10_down_8cm', 'move_pose', {'targets': {arm: target(low)}}, tick_limit=10)
+            run('tick_limit_3_down_8cm', 'move_pose', {'targets': {arm: target(low)}}, tick_limit=3)
             run('wall_limit_0_lateral', 'move_pose', lateral, wall_limit=0.)
             turned = (Rotation.from_rotvec(math.radians(30)*R.as_matrix()[:, 1])*R).as_quat()
             run('cancel_3_tilt_30deg_in_place', 'move_pose', {'targets': {arm: target(top, turned, 'free_space')}}, cancel=3)
             run('cancel_3_recover_home', 'recover_pose', {'targets': {arm: 'home'}}, cancel=3)
-            run('cancel_5_wait_30', 'wait_ticks', {'ticks': 30}, cancel=5)
+            run('cancel_5_wait_20', 'wait_ticks', {'ticks': 20}, cancel=5)
             run('cancel_1_close', 'set_gripper', {'targets': {arm: 'close'}}, cancel=1, inner=True)
             # The arm moves after a cancelled close must keep the fingers where they stopped (old mechanism check).
             def after_close():
@@ -748,7 +748,7 @@ class Bench:
             run('cancel_6_carry_to_12cm', 'carry_to', {'arm': arm, 'position_m': [round(float(x), 4) for x in top + inward*.12]}, cancel=6)
             run('cancel_2_grasp_and_verify', 'grasp_and_verify', {'arm': arm, 'lift_m': .03, 'hold_ticks': 4}, cancel=2)
             rows.append({'case': 'open_after_grasp', 'status': self.grip(arm, 'open')})
-            run('tick_limit_10_carry_to_12cm', 'carry_to', {'arm': arm, 'position_m': [round(float(x), 4) for x in top + inward*.12]}, tick_limit=10)
+            run('tick_limit_3_carry_to_12cm', 'carry_to', {'arm': arm, 'position_m': [round(float(x), 4) for x in top + inward*.12]}, tick_limit=3)
             save(self.run/f'stop-conditions-rows-{arm}.json', rows); out[arm] = rows
         if len(arms) >= 2:
             # Two arms in one action go through the stock executor (one segment per arm), not the line executor.
@@ -756,7 +756,7 @@ class Bench:
             for a in pair: self.move(a, *tops[a])
             both = {'targets': {a: {'position_mode': 'delta', 'translation_m': [0., 0., -.04], 'position_frame': 'world',
                                     'orientation_mode': 'hold_current', 'interaction': 'precision'} for a in pair}}
-            for label, kw in (('reference_two_arm_down_4cm_not_stopped', {}), ('cancel_2_two_arm_down_4cm', {'cancel': 2}), ('tick_limit_6_two_arm_down_4cm', {'tick_limit': 6})):
+            for label, kw in (('reference_two_arm_down_4cm_not_stopped', {}), ('cancel_2_two_arm_down_4cm', {'cancel': 2}), ('tick_limit_2_two_arm_down_4cm', {'tick_limit': 2})):
                 self.trial(rows, lambda: case(pair[0], label, 'move_pose', both, watch=pair, **kw))
                 rows[-1]['move_afterwards'] = [self.move(a, *tops[a]) for a in pair]
             save(self.run/'stop-conditions-rows-two-arm.json', rows); out['two_arm'] = rows
