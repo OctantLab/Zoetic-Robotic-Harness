@@ -1,5 +1,21 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.18 — 2026-11-12 (no-model check for stopping an action part-way; user: "好的")
+
+Modules (plain groups): 记录与检查.
+
+- 记录与检查 (`calibration_bench.py`): new bench plan `stop_conditions` (`--mode calibration --calibration-plans
+  stop_conditions`). It stops actions on purpose and records what the execution channel returns: cancel after N control
+  ticks, the per-action tick deadline (shortened for one call) and the wall-clock deadline (set to 0 for one call), on
+  single-arm moves through the line executor, a joint-space return, a two-arm move, the gripper, a wait and two
+  composites (`carry_to`, `grasp_and_verify`). Each row keeps the returned state and code, physics steps, where the arm
+  ended, how far the joints moved in the next 20 held ticks, and whether an ordinary move works afterwards.
+- Why: the cancel and deadline branches were not reached by the five standard no-model runs, and the old mechanism check
+  script no longer runs. This plan is the regression for moving the stop conditions behind the backend interface.
+- No behaviour change outside the bench. Not covered by this plan: skill sequences (need SAM3 / Contact-GraspNet), the
+  exception branch of `ActionChannel.execute`, ARX X5.
+- Tests: 125 pass, the 2 known `test_formal.py` failures unchanged.
+
 ## v0.4.17 — 2026-11-12 (holding at the measured position goes through the backend interface)
 
 Modules (plain groups): 动作, 仿真与机器人.
