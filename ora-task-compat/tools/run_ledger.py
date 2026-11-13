@@ -18,6 +18,7 @@ hash when there is one), not copied.
 import base64
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -165,6 +166,22 @@ def add_tokens(rows):
     return total
 
 
+def mark(item):
+    """Identity of one conversation item for the "same conversation continued" comparison.
+
+    Keys whose value is null are left out (v0.4.20): when the CLI resumes a conversation it writes reasoning items with
+    "content": null, while inside the round that produced them the key is absent; id and encrypted content are the same.
+    The strict comparison called that a rewrite in about half the rounds of the memory-on task runs of sensor-memory-A.
+    """
+    if isinstance(item, dict): item = {key: value for key, value in item.items() if value is not None}
+    return sha(json.dumps(item, sort_keys=True).encode())
+
+
+def put(path, text):
+    """Write through a temporary file and rename: the data container's mount does not shorten an existing file on rewrite."""
+    temporary = path.with_name(path.name + '.tmp'); temporary.write_text(text); os.replace(temporary, path)
+
+
 def round_record(run, index, call, texts, observation_images):
     message = call.get('message', {}); session_id = message.get('audit_session')
     session = Session(run / 'private-cli-audit' / str(session_id))
@@ -196,7 +213,7 @@ def round_record(run, index, call, texts, observation_images):
         try: request = json.loads(raw)
         except Exception: request = {}
         items = request.get('input') or request.get('messages') or []
-        signatures = [sha(json.dumps(item, sort_keys=True).encode()) for item in items]
+        signatures = [mark(item) for item in items]
         if first_signatures is None: first_signatures = signatures
         rewritten = signatures[:len(previous)] != previous
         new = items if rewritten else items[len(previous):]
@@ -218,6 +235,18 @@ def round_record(run, index, call, texts, observation_images):
                              'tools_declared': len(request.get('tools') or [])},
             'earlier_context_rewritten': bool(rewritten and number != min(n for n in received if n is not None)),
             'received_new': [view(item, texts, observation_images) for item in new], 'produced': produced})
+    # v0.4.20: a request with no response on record (none of status, stream end, token count) is named as such, with the time
+    # until the CLI's next request (or the end of the call) as the wait; timing comparisons can then leave it out.
+    finished = unix(((message.get('call_timing') or {}).get('finished_at')) or '')
+    for position, request in enumerate(requests):
+        silent = request['http_status'] == 'unknown' and request['response_status'] == 'unknown' and request['duration_s'] == 'unknown'
+        request['response_on_record'] = not silent
+        if silent:
+            following = requests[position + 1]['started_unix_s'] if position + 1 < len(requests) else finished
+            request['waited_without_response_s'] = 'unknown' if following is None else round(max(0., following - request['started_unix_s']), 3)
+    waits = [request['waited_without_response_s'] for request in requests if not request['response_on_record']]
+    record['requests_without_response'] = {'count': len(waits),
+        'waited_s': 'unknown' if any(w == 'unknown' for w in waits) else round(sum(waits), 3)}
     record['cli_thread_id'] = thread
     record['_signatures'] = {'first': first_signatures or [], 'last': previous}
     conversation = session.first('native_conversation')
@@ -348,9 +377,10 @@ def build(run, out=None, write=True):
     for record in records:
         if write:
             out.mkdir(parents=True, exist_ok=True)
-            (out / f"round-{record['round']:04d}.json").write_text(json.dumps(record, indent=1, ensure_ascii=False))
+            put(out / f"round-{record['round']:04d}.json", json.dumps(record, indent=1, ensure_ascii=False))
         rounds.append({'round': record['round'], 'file': f"round-{record['round']:04d}.json", 'audit_session': record['audit_session'],
             'elapsed_seconds': (record['call'] or {}).get('elapsed_seconds', 'unknown'), 'requests': len(record['requests']),
+            'requests_without_response': record['requests_without_response'],
             'commands': len(record['commands']), 'tokens': record['tokens'], 'tools_executed': [entry['name'] for entry in record['tools_executed']],
             'host_tool_log': record['host_tool_log_summary'],
             'conversation': record['conversation'], 'continues_previous_round': record['continues_previous_round'],
@@ -375,6 +405,9 @@ def build(run, out=None, write=True):
                    'host_tool_calls_inside_programs': sum(r['host_tool_log']['inside_program'] for r in rounds),
                    'host_tool_calls_without_recorded_arguments_and_result': sum(r['host_tool_log']['arguments_and_result_not_recorded'] for r in rounds),
                    'tokens': add_tokens([r['tokens'] for r in rounds]),
+                   'requests_without_response': sum(r['requests_without_response']['count'] for r in rounds),
+                   'seconds_waited_on_requests_without_response': 'unknown' if any(r['requests_without_response']['waited_s'] == 'unknown' for r in rounds)
+                       else round(sum(r['requests_without_response']['waited_s'] for r in rounds), 3),
                    'tokens_of_calls_without_a_round': add_tokens([u['tokens'] for u in unmatched]) if unmatched else None},
         'checks': {'all_round_checks_passed': all(r['checks_passed'] for r in rounds),
                    'every_host_tool_call_placed_in_a_round': tool_log['unplaced'] == 0 and tool_log['rows'] == sum(r['host_tool_log']['calls'] for r in rounds),
@@ -389,7 +422,7 @@ def build(run, out=None, write=True):
         'sources': ['private-cli-audit/<session>/events.jsonl + blobs', 'calls/NNN.json', 'public/history/round-NNNN.json',
                     tool_log['source'], 'public/observations/*/packet.json (time origin)', 'config.json', 'request.json'],
         'long_texts': {'files': len(texts.stored), 'bytes': sum(texts.stored.values())}, 'generated_unix_s': time.time()}
-    if write: (out / 'index.json').write_text(json.dumps(index, indent=1, ensure_ascii=False))
+    if write: put(out / 'index.json', json.dumps(index, indent=1, ensure_ascii=False))
     return index
 
 

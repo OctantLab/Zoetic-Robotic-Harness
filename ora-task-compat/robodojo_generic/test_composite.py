@@ -234,3 +234,31 @@ if __name__ == '__main__':
         except Exception as e:
             failed += 1; import traceback; print('FAIL', f.__name__); traceback.print_exc()
     print(f'{len(fns)-failed}/{len(fns)} passed'); raise SystemExit(1 if failed else 0)
+
+
+def test_carry_to_is_not_reached_when_a_step_stopped_even_inside_the_tolerance():
+    # v0.4.20 (sensor-memory-A): a carry cut short 11-14 mm from the target came back reached=true next to a failed_step.
+    w, t, c = make(); w.pos['left'] = [.55, 0., 1.0]
+    r = c.carry_to({'arm': 'left', 'position_m': [.604, 0., 1.0]})      # the last short step is beyond what can be planned
+    assert r['failed_step'] is not None and r['remaining_m'] <= ct.ABOVE_TOLERANCE_M, r
+    assert r['reached'] is False and r['within_tolerance'] is True and r['stop_reason'] == 'ik_failed:move', r
+    assert r['tolerance_m'] == ct.ABOVE_TOLERANCE_M and c.interrupt_round
+    w, t, c = make()
+    r = c.carry_to({'arm': 'left', 'position_m': [.05, 0., 1.0]})
+    assert r['reached'] is True and r['within_tolerance'] is True and r['failed_step'] is None and 'stop_reason' not in r and not c.interrupt_round, r
+
+
+def test_recover_pose_reports_what_the_way_home_costs():
+    # v0.4.20 (sensor-memory-A): a policy with 54 ticks left started the way home, which needed more.
+    w, t, c = make(); c.p = dict(c.p, motion=dict(c.p['motion'], recover_rad_per_tick=.065))
+    t.session.home_joints = {'left': [0., -1., -1.2, 0., 0., 0.], 'right': [0., -1., -1.2, 0., 0., 0.]}
+    w.feedback = {'left': {'arm_joint_qpos': [0., -1., -1.2, 0., 0., 2.6]}, 'right': {'arm_joint_qpos': [0., -1., -1.2, 0., 0., 0.]}}
+    env = t.session.environment; env.step_lim = 1000; env.take_action_cnt = [946]
+    r = c.recover({'targets': {'left': 'home', 'right': 'home'}})['recover_cost']
+    assert r['largest_joint_travel_rad'] == 2.6 and r['estimated_ticks'] == 41 and r['ticks_left_before'] == 54 and 'warning' not in r, r
+    env.take_action_cnt = [980]
+    r = c.recover({'targets': {'left': 'home', 'right': 'home'}})['recover_cost']
+    assert r['ticks_left_before'] == 20 and 'warning' in r, r
+    c.p = dict(c.p, motion={k: v for k, v in c.p['motion'].items() if k != 'recover_rad_per_tick'})
+    assert c.recover({'targets': {'left': 'home'}})['recover_cost']['estimated_ticks'] == 'unknown'      # no measured rate: not guessed
+    assert 'recover_cost' not in c.recover({'targets': {'left': 'previous'}})                               # only the way home is estimated

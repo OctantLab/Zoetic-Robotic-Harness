@@ -199,6 +199,10 @@ def main():
         report['offline_evaluation']=guard.finish()
         report['source_unchanged']=fingerprint(robot_id)==initial_fingerprint
         report['passed']=report['passed'] and report['source_unchanged'] and not denied
+        # v0.4.20: "passed" is about this harness run (it started, the model was called, the stop reason is an expected one,
+        # sources unchanged); it says nothing about the task. The same value is stored under a name that says so.
+        report['harness_checks_passed']=report['passed']
+        report['passed_means']='harness run checks only (started, model called, expected stop reason, sources unchanged); NOT task success - the task outcome is in offline_evaluation'
         code=0 if report['passed'] else 2
     except BaseException:
         report['error']=traceback.format_exc();print(report['error'],flush=True)

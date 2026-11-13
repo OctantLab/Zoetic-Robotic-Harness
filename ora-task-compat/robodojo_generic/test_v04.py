@@ -107,3 +107,22 @@ def test_program_reads_differently_shaped_results(tmp_path):
         '          "bad": status({"reached": False})["ok"]}\n'))
     assert out['termination'] == 'completed', out
     assert out['result'] == {'missing_is_empty': True, 'ok': True, 'noop_ok': True, 'bad': False}, out
+
+
+def test_status_reads_an_action_the_execution_layer_refused_as_not_ok(tmp_path):
+    # v0.4.20 (sensor-memory-A): recover_pose refused by a finished episode had no inner result and status() said ok.
+    refused = {'tool_result': {'status': 'submitted'}, 'action_result': {'action_id': 'a', 'state': 'failed', 'terminal': True,
+               'error': {'code': 'action_rejected_or_execution_failed'}, 'executed_physics_steps': 0}}
+    out, _ = run(tmp_path, f'bad = status({refused!r})\ngood = status(call("move_pose", {{"z": 1}}))\n'
+                           'result = [bad["ok"], bad["action_state"], bad["failure_code"], good["ok"]]\n')
+    assert out['result'] == [False, 'failed', 'action_rejected_or_execution_failed', True], out
+    row = P._brief('recover_pose', refused)
+    assert row == {'tool': 'recover_pose', 'action_state': 'failed', 'failure_code': 'action_rejected_or_execution_failed'}, row
+    assert 'action_state' not in P._brief('move_pose', {'action_result': {'state': 'completed', 'result': {'execution_status': 'reached'}}})
+
+
+def test_protocol_notes_state_the_lift_between_xylophone_strikes():
+    import protocol_notes as N
+    text = N.text('play_Xylophone')
+    assert '2.5 cm' in text and 'before striking the next key' in text and 'recover_pose home' not in text      # this task has no return-home condition
+    assert N.text('push_T') == N.GENERAL

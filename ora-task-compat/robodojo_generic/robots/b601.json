@@ -51,6 +51,8 @@
   "contact_lag_m": 0.004,
   "settle_ticks": 2,
   "max_step_m": 0.02,
+  "recover_rad_per_tick": 0.065,
+  "recover_rad_per_tick_note": "from 14 recover_motion receipts of the sensor-memory-A task runs (2026-11-13): largest joint travel per control tick 0.066 to 0.077 rad; the lower end is used so the estimate errs high",
   "note": "calibration 2026-11-09: error about 7 mm at action end, 1.9 mm after 2 settle ticks; contact_lag_m was never reached in the bench (not validated)"
  },
  "drive": {
