@@ -193,3 +193,23 @@ def test_links_planted_in_the_cli_home_are_removed(tmp_path):
     (c.home / 'sessions/host').symlink_to('/etc'); (c.home / 'passwd').symlink_to('/etc/passwd')
     assert c.sanitize() == 2 and (c.home / 'sessions/a.jsonl').read_text() == 'x'
     assert not any(p.is_symlink() for p in c.home.rglob('*')) and c.sanitize() == 0
+
+
+def test_gateway_accepts_opaque_content_of_earlier_rounds_only_for_a_conversation(tmp_path):
+    import hashlib
+    audit = tmp_path / 'run' / 'private-cli-audit'; audit.mkdir(parents=True)
+    assert N.load_observed(audit) == set()
+    assert N.save_observed(audit, set(), {'enc-round-0'}) == 1 and N.observed_file(audit) == (tmp_path / 'run').resolve() / 'private-cli-observed.json'
+    earlier = N.load_observed(audit); assert earlier == {hashlib.sha256(b'enc-round-0').hexdigest()}
+    allowed = N.ObservedEncrypted({'enc-this-call'}, earlier)
+    assert 'enc-this-call' in allowed and 'enc-round-0' in allowed and 'never-seen' not in allowed and 123 not in allowed
+    assert 'enc-round-0' not in N.ObservedEncrypted({'enc-this-call'})            # without a conversation: this call only, as before
+    assert N.save_observed(audit, earlier, {'enc-this-call'}) == 2
+    request = lambda value: json.dumps({'model': 'gpt-6-astra', 'input': [{'type': 'reasoning', 'encrypted_content': value}], 'stream': True}).encode()
+    path = N.UPSTREAM_PREFIX + '/responses'
+    with pytest.raises(N.NativeError) as refused: N.validate_provider_request('POST', path, request('enc-round-0'), 'gpt-6-astra', set())
+    assert str(refused.value) == 'opaque_context_not_observed'
+    try: N.validate_provider_request('POST', path, request('enc-round-0'), 'gpt-6-astra', allowed)
+    except N.NativeError as other: assert str(other) != 'opaque_context_not_observed'      # other request rules may still apply to this minimal body
+    with pytest.raises(N.NativeError) as still: N.validate_provider_request('POST', path, request('never-seen'), 'gpt-6-astra', allowed)
+    assert str(still.value) == 'opaque_context_not_observed'

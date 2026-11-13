@@ -379,6 +379,38 @@ upstream_transport.accepts_headers = True
 DEFAULT_MAX_REQUESTS = {'deepseek': 60}
 
 
+class ObservedEncrypted:
+    """Opaque provider content (encrypted reasoning) the CLI may send back: what this gateway saw in this call, plus, for a
+    continuous conversation, what the gateways of the earlier rounds of the same task run saw (kept host-side as SHA-256
+    values in ``private-cli-observed.json``; never mounted into the sandbox). Anything else is still rejected."""
+
+    def __init__(self, current, earlier_hashes=()):
+        self.current, self.earlier = current, frozenset(earlier_hashes)
+
+    def __contains__(self, value):
+        if value in self.current: return True
+        return bool(self.earlier) and isinstance(value, str) and hashlib.sha256(value.encode()).hexdigest() in self.earlier
+
+
+def observed_file(audit_root):
+    return Path(audit_root).resolve().parent / 'private-cli-observed.json'
+
+
+def load_observed(audit_root):
+    try:
+        values = json.loads(observed_file(audit_root).read_text())
+        return {v for v in values if isinstance(v, str) and re.fullmatch(r'[0-9a-f]{64}', v)}
+    except (OSError, ValueError):
+        return set()
+
+
+def save_observed(audit_root, earlier, current):
+    target = observed_file(audit_root); temporary = target.with_suffix('.tmp')
+    values = sorted(set(earlier) | {hashlib.sha256(v.encode()).hexdigest() for v in current if isinstance(v, str)})
+    temporary.write_text(json.dumps(values)); temporary.replace(target)
+    return len(values)
+
+
 class AuditedGateway:
     def __init__(self, audit, model, token, *, transport=upstream_transport, auth_loader=load_chatgpt_auth,
                  max_requests=24, deadline=None, reasoning_effort=None, service_tier=None):
@@ -390,6 +422,7 @@ class AuditedGateway:
         self.lock = threading.Lock()
         self.response_states = {}
         self.observed_encrypted = set()
+        self.earlier_observed = frozenset()      # SHA-256 of opaque content seen in earlier rounds of one conversation
         self.reasoning_effort = reasoning_effort
         # Requested speed tier (Codex config value) and the provider value the
         # relay must then see on every /responses request.
@@ -417,7 +450,8 @@ class AuditedGateway:
                    'method': method, 'route': path[:300]}
         self.audit.record('native_gateway_received', body, context)
         try:
-            route = validate_provider_request(method, path, body, self.model, self.observed_encrypted)
+            route = validate_provider_request(method, path, body, self.model,
+                                              ObservedEncrypted(self.observed_encrypted, self.earlier_observed) if self.earlier_observed else self.observed_encrypted)
             if method == 'POST' and route == UPSTREAM_PREFIX + '/responses' and self.reasoning_effort:
                 payload = json.loads(body)
                 if payload.get('reasoning', {}).get('effort') != self.reasoning_effort:
@@ -920,6 +954,8 @@ class NativeCodexSession:
                                             reasoning_effort=value.get('reasoning_effort'),
                                             service_tier=value.get('service_tier'),
                                             max_requests=int(value.get('max_requests') or DEFAULT_MAX_REQUESTS.get(provider, 24)))
+            if conversation:
+                gateway.gateway.earlier_observed = frozenset(load_observed(self.audit_root))
             thread = threading.Thread(target=gateway.serve_forever, daemon=True)
             thread.start()
             process = None
@@ -961,7 +997,8 @@ class NativeCodexSession:
                            'reasoning_effort': value.get('reasoning_effort'),
                            'service_tier': value.get('service_tier'), 'usage': usage}
                 if conversation:
-                    state = {'thread_id': conversation_thread(workspace / 'cli-events.jsonl'), 'resumed_thread_id': conversation['thread_id']}
+                    state = {'thread_id': conversation_thread(workspace / 'cli-events.jsonl'), 'resumed_thread_id': conversation['thread_id'],
+                             'opaque_items_known': save_observed(self.audit_root, gateway.gateway.earlier_observed, gateway.gateway.observed_encrypted)}
                     audit.record('native_conversation', canonical(state), {'session': session})
                     message['conversation'] = state
                 return ModelResult(provider, value['model'], parse_output(text), text, raw, message)
