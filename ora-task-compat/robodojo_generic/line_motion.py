@@ -453,23 +453,22 @@ def execute(execution, targets, interactions, original, config):
 
 def install(session, config):
     """Route single-arm move_pose through the line executor; everything else keeps the stock path."""
-    from ora.environment.backends.robodojo import sparse_motion
-    if getattr(sparse_motion, '_rehearsal_line_installed', False):
+    if session.backend.pose_strategy_installed():
         return {'installed': True, 'already': True, 'table_plane': getattr(session, 'table_plane', None)}
-    original = sparse_motion._execute_pose_targets
     # Table top for the dip rule. v0.4.9: read from the scene only in a truth run; otherwise the declared cell constant
     # (workstation.py). v0.4.5-v0.4.8 read scene_truth here in every mode.
     import workstation
     session.table_plane = workstation.resolve(session)
     session.line_table_z = session.table_plane['table_top_z_m']
 
-    def routed(execution, targets, interactions):
-        if execution.session is session and execution.action['action'] == 'move_pose' and len(execution.arms) == 1 \
-                and len(set(interactions.values())) == 1:
-            return execute(execution, targets, interactions, original, config)
-        return original(execution, targets, interactions)
+    def applies(execution, targets, interactions):
+        return execution.action['action'] == 'move_pose' and len(execution.arms) == 1 and len(set(interactions.values())) == 1
 
-    sparse_motion._execute_pose_targets = routed; sparse_motion._rehearsal_line_installed = True
+    def run(execution, targets, interactions, stock):
+        return execute(execution, targets, interactions, stock, config)
+
+    # T2 step 8: the backend owns the hook into its stock executor; this module only registers the strategy.
+    session.backend.route_pose_targets('line', applies, run)
     return {'installed': True, 'table_plane': session.table_plane, 'hop_m': HOP_M, 'hop_rad': HOP_RAD, 'hop_joint_limit_rad': HOP_JOINT_LIMIT_RAD,
             'speed_rad_per_tick': SPEED_RAD_PER_TICK, 'lead_rad': LEAD_RAD, 'stall_ticks': STALL_TICKS,
             'dip_limit_m': DIP_LIMIT_M, 'symmetric_jaw': bool(config.get('symmetric_jaw', True))}

@@ -28,7 +28,8 @@ CAPABILITIES = ('pause_between_actions', 'stream_joint_targets', 'hold_measured'
 #: Methods of the policy face, in the order of the design note.
 POLICY_METHODS = ('describe', 'observe', 'proprioception', 'joint_feedback', 'clock', 'budget', 'run_control', 'hold',
                   'idle_begin', 'idle_pump', 'idle_end', 'kinematics', 'workcell', 'status', 'abort',
-                  'physics_step', 'backend_seconds', 'retain_arm_target', 'guard_control')
+                  'physics_step', 'backend_seconds', 'retain_arm_target', 'guard_control',
+                  'pose_strategy_installed', 'route_pose_targets')
 
 
 class CapabilityUnavailable(RuntimeError):
@@ -146,6 +147,9 @@ class PolicyBackend(Protocol):
     # T2 step 5: the control loop asks ``stop.tick()`` once per control period before the action's own arrival test,
     # and does not start a control segment while ``stop.stopped`` is true.
     def guard_control(self, stop: 'StopCondition') -> None: ...
+    # T2 step 8: motion strategies register with the backend instead of replacing its executor themselves.
+    def pose_strategy_installed(self) -> bool: ...
+    def route_pose_targets(self, name: str, applies: Callable[..., bool], executor: Callable[..., Any]) -> None: ...
     def idle_begin(self) -> IdleToken: ...
     def idle_pump(self, token: IdleToken) -> None: ...
     def idle_end(self, token: IdleToken) -> IdleReport: ...

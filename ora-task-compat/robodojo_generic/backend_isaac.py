@@ -18,7 +18,7 @@ import backend_protocol as P
 #: method -> state in this step. 'forwarding' = same call as today's code path; anything else names the step that adds it.
 COVERAGE = {'describe': 'forwarding', 'observe': 'forwarding', 'proprioception': 'forwarding', 'joint_feedback': 'forwarding',
             'clock': 'forwarding', 'budget': 'forwarding', 'run_control': 'forwarding_legacy_arguments (request object: step 8)',
-            'guard_control': 'in_backend',
+            'guard_control': 'in_backend', 'pose_strategy_installed': 'in_backend', 'route_pose_targets': 'in_backend',
             'hold': 'forwarding', 'retain_arm_target': 'forwarding', 'idle_begin': 'forwarding', 'idle_pump': 'forwarding', 'idle_end': 'forwarding',
             'kinematics': 'not_yet (step 10)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding',
             'physics_step': 'forwarding', 'backend_seconds': 'forwarding'}
@@ -101,6 +101,27 @@ class IsaacRobodojoBackend:
         """Legacy keyword form (action_id, control, held_targets, journal, tracking, segment, reached, budget). Looked up
         on the session at call time, so the stop condition installed by guard_control stays in the path."""
         return self._session._run_native_control(**request)
+
+    def pose_strategy_installed(self):
+        """True when a pose-target strategy is already registered in this process (the stock executor is a module function,
+        so there is one hook per process)."""
+        from ora.environment.backends.robodojo import sparse_motion
+        return bool(getattr(sparse_motion, '_rehearsal_line_installed', False))
+
+    def route_pose_targets(self, name, applies, executor):
+        """Register a motion strategy for pose-target actions (T2 step 8). For an action of this session,
+        ``applies(execution, targets, interactions)`` decides whether ``executor(execution, targets, interactions, stock)``
+        runs it; every other action goes to the stock executor unchanged. This is the hook line_motion.install set on the
+        stock executor itself until v0.4.21. ``execution`` is still the stock executor's own object (design note A22)."""
+        from ora.environment.backends.robodojo import sparse_motion
+        if self.pose_strategy_installed(): raise RuntimeError('a pose-target strategy is already registered in this process')
+        session = self._session; stock = sparse_motion._execute_pose_targets
+        def routed(execution, targets, interactions):
+            if execution.session is session and applies(execution, targets, interactions):
+                return executor(execution, targets, interactions, stock)
+            return stock(execution, targets, interactions)
+        sparse_motion._execute_pose_targets = routed; sparse_motion._rehearsal_line_installed = True
+        self._pose_strategy = name
 
     def guard_control(self, stop):
         """Put the execution channel's stop condition into the control loop (T2 step 5). The loop asks ``stop.tick()`` once
