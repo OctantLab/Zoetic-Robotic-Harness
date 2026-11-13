@@ -1,5 +1,20 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.21 — 2026-11-13 (xylophone lift note withdrawn; user: "请撤回 跑实验的模型不应该被告知 除非是在长期记忆里")
+
+Modules (plain groups): 调度.
+
+- 调度, task procedure note (`protocol_notes.py`): the `play_Xylophone` entry added in v0.4.20 (lift of more than 2.5 cm
+  between strikes) is removed. The text this task's model receives is again exactly that of v0.4.19 (no task note, no
+  return-home note). No task run with a model used the v0.4.20 text.
+- Rule recorded in the file: scoring conditions are not told to the model that runs an experiment; they may reach it
+  only through long-term memory (the all-runs experience library, not yet served).
+- Not changed, user to decide: the three older notes of the same kind (return-home convention for 11 tasks,
+  `play_tic_tac_toe` turn protocol, `press_by_number` procedure) are still told by default.
+- Observation images stay 640x480, the simulator's native output (user, same day); higher resolutions may be added later.
+- Tests: the v0.4.20 test of the note is replaced by one that pins its absence. No simulator run: the change is one text
+  constant, and the resulting text equals v0.4.19.
+
 ## v0.4.20 — 2026-11-13 (fixes for the problems found in the sensor-memory-A batch; user: "先帮我修复已经发现的问题")
 
 Modules (plain groups): 观测与工具, 动作, 记录与检查, 调度.

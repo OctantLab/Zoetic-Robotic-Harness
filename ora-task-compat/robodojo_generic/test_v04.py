@@ -121,8 +121,8 @@ def test_status_reads_an_action_the_execution_layer_refused_as_not_ok(tmp_path):
     assert 'action_state' not in P._brief('move_pose', {'action_result': {'state': 'completed', 'result': {'execution_status': 'reached'}}})
 
 
-def test_protocol_notes_state_the_lift_between_xylophone_strikes():
+def test_protocol_notes_do_not_state_scoring_conditions_for_xylophone():
+    # v0.4.21: the lift between strikes (added in v0.4.20) was withdrawn on the user's instruction of 2026-11-13.
     import protocol_notes as N
-    text = N.text('play_Xylophone')
-    assert '2.5 cm' in text and 'before striking the next key' in text and 'recover_pose home' not in text      # this task has no return-home condition
+    assert N.text('play_Xylophone') == '' and 'play_Xylophone' not in N.TASK
     assert N.text('push_T') == N.GENERAL
