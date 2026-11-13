@@ -196,7 +196,7 @@ def test_worker_attaches_the_backend_right_after_session_start():
     import re
     readers = sorted(p.name for p in HERE.glob('*.py') if not p.name.startswith('test_') and p.name != 'backend_isaac.py'
                      and re.search(r'\.backend\.(%s)\b' % '|'.join(P.POLICY_METHODS), p.read_text()))
-    assert readers == ['composite_tools.py', 'formal_execution.py', 'formal_io.py', 'formal_tools.py', 'formal_worker.py',
+    assert readers == ['calibration_bench.py', 'composite_tools.py', 'formal_execution.py', 'formal_io.py', 'formal_tools.py', 'formal_worker.py',
                        'line_motion.py', 'program_tools.py']
 
 
