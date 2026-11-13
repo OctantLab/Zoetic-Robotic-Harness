@@ -299,7 +299,7 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
     # Only for moves that are mostly a translation: a wrist turn that starts a few millimetres off its target would otherwise
     # spend 8-10 extra ticks removing that offset (bench arrange_largest_number/calibration-84724720).
     goal_xyz = np.asarray(final_pose[:3], float)
-    travel, turn = _pose_error(final_pose, session._proprioception()['end_effectors'][arm]['pose_xyz_xyzw'])
+    travel, turn = _pose_error(final_pose, session.backend.proprioception()['end_effectors'][arm]['pose_xyz_xyzw'])
     tight = min(SHORT_MOVE_ARRIVAL_MAX_M, max(.001, .2 * travel)) if travel >= .002 and turn < SHORT_MOVE_MAX_TURN_RAD else None
 
     def arrived(ee):
@@ -339,13 +339,13 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
         control[key] = {'position': dense[state['idx']].tolist()}
         return False
 
-    remaining_episode = int(session.environment.step_lim) - int(session.environment.take_action_cnt[0])
+    episode = session.backend.budget(); remaining_episode = episode.ticks_allowed - episode.ticks_used  # may be negative, as before
     budget = int(min(max(1, remaining_episode), math.ceil(last / per_tick) * 3 + SETTLE_TICKS + STALL_TICKS + 10))
     used = session._run_native_control(
         action_id=str(execution.action['action_id']), control=control, held_targets=execution.held_targets,
         journal=execution.journal, tracking=execution.tracking, segment=segment, reached=after_tick, budget=budget)
     execution.used += used
-    after = session._proprioception()['end_effectors']
+    after = session.backend.proprioception()['end_effectors']
     reached = bool(coarse(after[arm]))
     distance, angle = _pose_error(final_pose, after[arm]['pose_xyz_xyzw'])
     held = (not reached) and (state['stalled'] or state['idx'] < last)

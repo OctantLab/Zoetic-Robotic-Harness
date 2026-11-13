@@ -8,7 +8,9 @@ DOWN_Q = [-.5, .5, .5, .5]  # some orientation; approach axis is set through `ap
 
 
 class FakeSession:
-    def __init__(self, world): self.w = world; self.config = {'robot': 'arx_x5', 'toolset': 'composite'}; self.environment = type('E', (), {})()
+    def __init__(self, world):
+        self.w = world; self.config = {'robot': 'arx_x5', 'toolset': 'composite'}; self.environment = type('E', (), {})()
+        import backend_isaac; backend_isaac.attach(self)   # T2 step 3: composite tools read robot state through session.backend
     def _proprioception(self):
         return {'end_effectors': {a: {'pose_xyz_xyzw': list(self.w.pos[a]) + self.w.quat, 'gripper_finger_qpos': list(self.w.fingers[a]), **self.w.feedback.get(a, {})} for a in self.w.pos}}
 

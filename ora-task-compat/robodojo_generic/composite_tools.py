@@ -145,7 +145,7 @@ class Composite:
         self.gen += 1; self.reach_cache.clear(); self.reach_count = 0
 
     def ee(self, arm):
-        return self.s._proprioception()['end_effectors'][arm]
+        return self.s.backend.proprioception()['end_effectors'][arm]
 
     def raw(self, name, args):
         """Call the underlying tool (no retry wrapper), keeping generation and gripper bookkeeping."""

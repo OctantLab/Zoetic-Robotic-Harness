@@ -87,9 +87,9 @@ def run_info(run):
     if not rounds: return None
     digest = hashlib.sha256()
     for path in rounds: digest.update(path.name.encode()); digest.update(path.read_bytes())
-    kind = run.name.split('-')[0]
+    kind = run.name.split('-')[0]; request = load(public_file(run / 'request.json'), {}) or {}
     return {'ref': f'{run.parent.name}/{run.name}', 'task': config.get('task') or run.parent.name, 'layout_id': config.get('layout_id'),
-            'robot': config.get('robot') or 'not_recorded', 'model': config.get('model') or 'not_recorded',
+            'robot': config.get('robot') or 'not_recorded', 'model': config.get('model') or request.get('model') or 'not_recorded',
             'harness_release': config.get('harness_release') or 'not_recorded', 'information_mode': information_mode(config),
             'toolset': config.get('toolset') or 'not_recorded', 'run_kind': kind,
             'driver': 'model' if kind in MODEL_DRIVEN else 'script',

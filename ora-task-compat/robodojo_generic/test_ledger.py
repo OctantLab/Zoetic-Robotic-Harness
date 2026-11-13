@@ -19,7 +19,9 @@ import run_ledger as L  # noqa: E402
 
 def _tools(tmp_path, behaviour):
     from formal_tools import TaskTools
-    fake = types.SimpleNamespace(run=tmp_path, session=types.SimpleNamespace(_clock=lambda: 100),
+    import backend_isaac
+    session = types.SimpleNamespace(_clock=lambda: 100); backend_isaac.attach(session)   # T2 step 2: TaskTools.invoke reads time via session.backend
+    fake = types.SimpleNamespace(run=tmp_path, session=session,
                                  publisher=types.SimpleNamespace(started=time.monotonic()), _invoke_policy=behaviour)
     return lambda name, arguments: TaskTools.invoke(fake, name, arguments)
 

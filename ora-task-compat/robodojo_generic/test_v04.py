@@ -15,7 +15,9 @@ import line_motion as L
 class _Session:
     is_terminal = False
 
-    def __init__(self): self.t = 0
+    def __init__(self):
+        self.t = 0
+        import backend_isaac; backend_isaac.attach(self)   # T2 step 2: program_tools reads the physics step through session.backend
     def _clock(self): return self.t
 
 

@@ -1,9 +1,10 @@
-"""Isaac Sim / RoboDojo backend behind the narrow protocol (T2 step 1): forwarding only.
+"""Isaac Sim / RoboDojo backend behind the narrow protocol (T2 steps 1-3): forwarding only.
 
-Every method calls exactly what the harness calls today on the ORA RobodojoSession; nothing is re-implemented with a
-different rule. In this step no caller is switched over: ``session.backend`` exists and is recorded in
-``backend-info.json``, the tool layer and the execution channel still use their old paths. ``COVERAGE`` says which
-methods forward now and which wait for a later migration step.
+Every method calls exactly what the harness called before on the ORA RobodojoSession; nothing is re-implemented with a
+different rule. ``session.backend`` is attached right after ``session.start()`` and recorded in ``backend-info.json``.
+From T2 steps 2-3 the tool layer, execution channel and coordinator read time, budget, robot state and joint feedback
+through it (still forwarding, same underlying calls). ``COVERAGE`` says which methods forward now and which wait for a
+later migration step.
 
 The policy-face object still holds the session internally (it has to, while it forwards); what the structure guarantees
 from this step on is only that the host-private face is a separate object that the policy face does not reference.
@@ -18,7 +19,8 @@ import backend_protocol as P
 COVERAGE = {'describe': 'forwarding', 'observe': 'forwarding', 'proprioception': 'forwarding', 'joint_feedback': 'forwarding',
             'clock': 'forwarding', 'budget': 'forwarding', 'run_control': 'forwarding_legacy_arguments (request object: step 5)',
             'hold': 'forwarding (callers move in step 4)', 'idle_begin': 'forwarding', 'idle_pump': 'forwarding', 'idle_end': 'forwarding',
-            'kinematics': 'not_yet (step 10)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding'}
+            'kinematics': 'not_yet (step 10)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding',
+            'physics_step': 'forwarding', 'backend_seconds': 'forwarding'}
 HOST_COVERAGE = {'scoring': 'not_yet (step 7)', 'physics_record': 'not_yet (step 6)', 'motion_camera': 'not_yet (step 6)',
                  'scene_truth': 'not_yet (step 12)', 'task_events': 'not_yet (step 11)', 'bench': 'not_yet (step 2)',
                  'receipt_hooks': 'not_yet (step 7)'}
@@ -51,7 +53,7 @@ class IsaacRobodojoBackend:
                 'arms': list(s.robots), 'cameras': list(CAMERAS), 'control_period_s': P.CONTROL_PERIOD_S,
                 'physics_step_s': P.PHYSICS_STEP_S, 'time_model': 'paused_between_actions',
                 'capabilities': P.capability_table(available, reasons), 'coverage': dict(COVERAGE),
-                'note': 'T2 step 1: forwarding only; no call site uses this object yet'}
+                'note': 'T2 steps 2-3: forwarding only; time, budget and robot-state reads of the tool layer and execution channel go through this object'}
 
     # --- observation and state ---------------------------------------------------------------------------------------
     def observe(self, destination):
@@ -74,8 +76,16 @@ class IsaacRobodojoBackend:
         return out
 
     # --- time and budget ---------------------------------------------------------------------------------------------
+    def physics_step(self):
+        """Raw PhysX step index: exactly ``int(session._clock())`` (``_clock`` already returns an int) and nothing else."""
+        return int(self._session._clock())
+
+    def backend_seconds(self):
+        """Simulation seconds: physics step x 0.004, the same product the harness wrote as ``session._clock()*.004``."""
+        return self.physics_step() * .004
+
     def clock(self):
-        s = self._session; step = int(s._clock())
+        s = self._session; step = self.physics_step()
         return P.BackendTime(ticks=int(s.environment.take_action_cnt[0]), backend_s=step * .004, kind='sim_physics',
                              wall_unix_s=time.time(), physics_step=step)
 

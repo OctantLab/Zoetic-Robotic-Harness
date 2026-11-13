@@ -134,7 +134,7 @@ class ActionChannel:
 
     def hold_measured(self,arms,gripper=False):
         import torch
-        s=self.session;m=s.environment.robot_manager;measured=s._proprioception()['end_effectors']
+        s=self.session;m=s.environment.robot_manager;measured=s.backend.proprioception()['end_effectors']
         for arm in arms:
             robot=s.robots[arm];art=m.robot_key[m.robot_list.index(robot)]
             if gripper:
@@ -146,7 +146,7 @@ class ActionChannel:
                 key=m.process_name(robot.arm_name);s.pose_targets[arm]=list(measured[arm]['pose_xyz_xyzw'])
             m.control_manager.prev_control[0][key]['position']=list(values)
             art.set_joint_position_target(torch.tensor([values],device=art.device),joint_ids=ids)
-        return s._proprioception()['end_effectors']
+        return s.backend.proprioception()['end_effectors']
 
     def execute(self,action):
         from ora.orchestrator.action_executor import execute_runtime_action,execute_skill_sequence
@@ -158,7 +158,7 @@ class ActionChannel:
         if self.active is not None:raise ValueError('another command is active')
         state={'action_id':identifier,'state':'queued','terminal':False}
         self.states[identifier]={'signature':signature,'public':state}
-        self.active=identifier;self.started=time.monotonic();self.ticks_in_action=0;before=self.session._clock()
+        self.active=identifier;self.started=time.monotonic();self.ticks_in_action=0;before=self.session.backend.physics_step()
         is_skill=action['schema']==SKILL_SEQUENCE_ACTION_SCHEMA
         skill_stages=[];skill_arms=set()
         def public_stages(stages):
@@ -215,16 +215,16 @@ class ActionChannel:
                 # drive and separately publish measured fingers; later arm
                 # motion must preserve that drive, never an older open target.
                 feedback['partial_close_hold']='measured fingers reported; last applied bounded drive retained; grasp unverified'
-            feedback['after']=self.session._proprioception()['end_effectors']
+            feedback['after']=self.session.backend.proprioception()['end_effectors']
             state.update(state='cancelled' if cancelled else 'completed',terminal=True,result=feedback,
-                         executed_physics_steps=self.session._clock()-before)
+                         executed_physics_steps=self.session.backend.physics_step()-before)
         except Exception as exc:
             import traceback as _tb;save(self.run/'private-action-errors'/f'{identifier}.json',{'exception':repr(exc),'action':action,'traceback':_tb.format_exc()})
             arms=sorted(skill_arms) if is_skill else list(action.get('arguments',{}).get('targets',{}))
-            if arms and self.session._clock()>before:self.hold_measured(arms,gripper=action.get('action')=='set_gripper')
+            if arms and self.session.backend.physics_step()>before:self.hold_measured(arms,gripper=action.get('action')=='set_gripper')
             state.update(state='failed',terminal=True,error={'code':'action_rejected_or_execution_failed',
                 'detail':'Private diagnostic saved; use current measured state and fresh observation.'},
-                executed_physics_steps=self.session._clock()-before,after=self.session._proprioception()['end_effectors'])
+                executed_physics_steps=self.session.backend.physics_step()-before,after=self.session.backend.proprioception()['end_effectors'])
             if is_skill:state['stages']=public_stages(skill_stages)
         finally:
             if self.capture:self.capture.take(True);self.capture.active=None
@@ -243,8 +243,8 @@ class Recorder:
         def step(*a,**k):
             out=original(*a,**k)
             if self.active:
-                row={'step':session._clock(),'action_id':self.active,'blocks':self.blocks(),
-                     'robot':session._proprioception(),'previous_sha256':self.chain}
+                row={'step':session.backend.physics_step(),'action_id':self.active,'blocks':self.blocks(),
+                     'robot':session.backend.proprioception(),'previous_sha256':self.chain}
                 private_marker.tag(row,'private_physics')
                 data=json.dumps(row,sort_keys=True,separators=(',',':'),default=lambda o:o.item() if hasattr(o,'item') else str(o))
                 self.chain=hashlib.sha256(data.encode()).hexdigest();self.private.write(data+'\n');self.steps+=1
@@ -275,11 +275,11 @@ class Recorder:
         # last one. Review videos are 25 fps in simulation time, so denser frames were never shown; on a loaded host every
         # physics step used to capture (271 frames for a 1.6 s move, 535 s of wall time).
         if self.active is None:return
-        if not force and (time.monotonic()-self.last<.1 or self.session._clock()-getattr(self,'last_clock',-10**9)<10):return
+        if not force and (time.monotonic()-self.last<.1 or self.session.backend.physics_step()-getattr(self,'last_clock',-10**9)<10):return
         import numpy as np
         from PIL import Image,ImageDraw
         raw=self.session.environment.get_obs()
-        row={'index':self.count,'action_id':self.active,'simulation_seconds':self.session._clock()*.004,
+        row={'index':self.count,'action_id':self.active,'simulation_seconds':self.session.backend.backend_seconds(),
              'project_wall_seconds':time.monotonic()-self.started,'paths':{}}
         for camera,source in (('head','cam_head'),('left_wrist','cam_left_wrist'),('right_wrist','cam_right_wrist')):
             rgb=np.asarray(raw['vision'][source]['color']);h,w=rgb.shape[:2]
@@ -288,7 +288,7 @@ class Recorder:
             path=self.run/'motion-frames'/f'{self.count:05d}-{camera}.png';im.save(path)
             row['paths'][camera]=str(path.relative_to(self.run))
         with (self.run/'motion-timeline.jsonl').open('a') as f:f.write(json.dumps(row)+'\n')
-        self.count+=1;self.last=time.monotonic();self.last_clock=self.session._clock()
+        self.count+=1;self.last=time.monotonic();self.last_clock=self.session.backend.physics_step()
 
     def flush(self):
         # Called once per round so a killed run keeps its physics record up to the last finished round.

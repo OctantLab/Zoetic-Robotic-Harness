@@ -176,20 +176,20 @@ class TaskTools:
         Every call, including the ones a submitted program makes, is also written with its arguments and its result (or
         the exception) to private-tool-calls.jsonl: the complete tool record the run ledger reads (host only)."""
         import time
-        t0=time.monotonic();c0=self.session._clock();status='ok';began=time.time();outcome=None
+        t0=time.monotonic();c0=self.session.backend.physics_step();status='ok';began=time.time();outcome=None
         try:outcome=self._invoke_policy(name,arguments);return outcome
         except BaseException as exc:
             status=type(exc).__name__;outcome={'raised':status,'code':str(getattr(exc,'code','')),'message':str(exc)[:500]};raise
         finally:
             try:
                 with (self.run/'private-tool-timing.jsonl').open('a') as f:
-                    f.write(json.dumps({'tool':name,'status':status,'wall_s':round(time.monotonic()-t0,3),'sim_s':round((self.session._clock()-c0)*.004,3),
+                    f.write(json.dumps({'tool':name,'status':status,'wall_s':round(time.monotonic()-t0,3),'sim_s':round((self.session.backend.physics_step()-c0)*.004,3),
                                         'project_s':round(time.monotonic()-self.publisher.started,3)})+'\n')
             except Exception:pass
             try:
                 with (self.run/'private-tool-calls.jsonl').open('a') as f:
                     f.write(json.dumps({'tool':name,'status':status,'arguments':arguments,'result':outcome,'started_unix_s':began,'finished_unix_s':time.time(),
-                        'wall_s':round(time.monotonic()-t0,3),'sim_s':round((self.session._clock()-c0)*.004,3)},default=str,ensure_ascii=False)+'\n')
+                        'wall_s':round(time.monotonic()-t0,3),'sim_s':round((self.session.backend.physics_step()-c0)*.004,3)},default=str,ensure_ascii=False)+'\n')
             except Exception:pass
 
     def _invoke_policy(self,name,arguments):
