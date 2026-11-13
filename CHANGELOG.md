@@ -13,8 +13,18 @@ Modules (plain groups): 模型, 调度, 记录与检查.
 - 记录与检查 (`tools/run_ledger.py`): per round `continues_previous_round` (the first request starts with everything the
   previous round's last request contained) and `first_request_cached_share`; token sums keep the known part when one
   request reported no numbers.
+- 模型 (`native_codex.py`), found by the first two runs with the switch (`deposit_coin/smoke-1e2480d8`, `smoke-53db0875`,
+  both stopped in round 1 with `opaque_context_not_observed`): the gateway accepted encrypted reasoning only if it had seen
+  it in the current call; a resumed conversation carries the earlier rounds' items. In a conversation the gateway now also
+  accepts what the gateways of earlier rounds of the same run saw (kept host-side as SHA-256 in
+  `private-cli-observed.json`, never mounted). Without a conversation the rule is unchanged. **This relaxes a gateway rule
+  for memory runs; the user is told.**
+- After an independent review: the kept CLI home must be `private-cli-home` next to the session's audit directory (any
+  other path is refused); `memory-events.jsonl` records a missing or changed thread, a rollback, a conversation that had
+  to be given up; rollback never raises; symbolic links in the CLI home are removed after every call; a round that cannot
+  continue the conversation gets the digest and tool list again and is told so; the ledger step cannot break teardown.
 - `--todos-run-memory-hindsight` is still refused by the launcher.
-- Tests: `test_memory.py` 14. Key code changed: qualification proofs from before v0.4.14 no longer apply.
+- Tests: `test_memory.py` 19. Key code changed: qualification proofs from before v0.4.14 no longer apply.
 
 ## v0.4.13 — 2026-11-12 (groundwork for the memory switches; user request 2026-11-12. No switch can start a run yet)
 
