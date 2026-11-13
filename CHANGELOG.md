@@ -1,5 +1,28 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.15 — 2026-11-12 (experience dataset builder; user: "ok 就这么做 … 开始做吧")
+
+Modules (plain groups): 记录与检查.
+
+- 记录与检查 (`ora-task-compat/tools/experience_extract.py`, new): reads the records of many task runs and writes an
+  experience dataset (`manifest.json`, `sources.json`, `events.jsonl.gz`, `cards.json`, `cards.zh.md`, `for-model/`).
+  Built categories: 工具使用 (`tool_use`, one card per tool, one for "after a move that did not reach its target", one for
+  several calls in one reply) and 机器人自身 (`robot_self`: how arm moves end, gripper readings). The other four
+  categories (抓取, 场景识别, 任务流程, 具体坐标和尺寸) are declared with their rules but produce no card yet.
+- The three user decisions of 2026-11-12 are enforced in the tool and written into every manifest: (1) only what the model
+  itself was given during the run (`public/history`); files named `private-*` are never opened, so no offline score;
+  (2) no scene coordinates in cards — cards hold counts, codes, ticks, joint names and finger readings; a card of kind
+  `coordinates` may only go to a simulator-direct-read run; (3) robot / tool / grasp / scene-recognition experience may
+  come from every task run, task-procedure experience only from the same task with another layout.
+- `select(cards, robot, mode, task, layout_id, tools, sources)` returns the cards a task run may get and the ones held
+  back with the reason. Nothing calls it from a run yet.
+- Cards state counts, not conclusions; each lists its source task runs, harness releases, models, information modes and
+  up to five example rounds. Task runs without a recorded harness release or robot are listed in `sources.json` but do not
+  feed cards; `--since` restricts cards to newer releases.
+- `memory_modes.REMAINING` text for `--todos-run-memory-hindsight` updated (what is left: read-only mount of the selected
+  cards, source list in the run manifest, isolation check, one paired model run). The switch is still refused.
+- Tests: `test_experience.py` 9. No code on the run path changed except that message string.
+
 ## v0.4.14 — 2026-11-12 (single-run memory usable; user: "现在就做")
 
 Modules (plain groups): 模型, 调度, 记录与检查.

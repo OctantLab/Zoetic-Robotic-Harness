@@ -22,7 +22,8 @@ ALL_RUNS = 'todos_run_memory_hindsight'
 IMPLEMENTED = {SINGLE: True, ALL_RUNS: False}
 REMAINING = {
     SINGLE: '',
-    ALL_RUNS: 'experience dataset, selection rule, read-only mount in the sandbox, isolation check; user decisions on outcome labels and coordinates'}
+    ALL_RUNS: 'read-only mount of the selected cards in the sandbox, source list in the run manifest, isolation check, one paired model run '
+              '(dataset and selection rule exist: tools/experience_extract.py; user decisions of 2026-11-12 are recorded there)'}
 
 
 def switches(config):
