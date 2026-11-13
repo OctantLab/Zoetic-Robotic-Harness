@@ -133,20 +133,8 @@ class ActionChannel:
         return {'action_id':action_id,'cancel_requested':False,'terminal':True,'state':state['state']}
 
     def hold_measured(self,arms,gripper=False):
-        import torch
-        s=self.session;m=s.environment.robot_manager;measured=s.backend.proprioception()['end_effectors']
-        for arm in arms:
-            robot=s.robots[arm];art=m.robot_key[m.robot_list.index(robot)]
-            if gripper:
-                values=measured[arm]['gripper_finger_qpos'];ids=robot.gripper_joint_indices
-                key=m.process_name(robot.gripper_name)
-                s.gripper_directives[arm]=float(measured[arm]['gripper'])
-            else:
-                values=measured[arm]['arm_joint_qpos'];ids=robot.arm_joint_indices
-                key=m.process_name(robot.arm_name);s.pose_targets[arm]=list(measured[arm]['pose_xyz_xyzw'])
-            m.control_manager.prev_control[0][key]['position']=list(values)
-            art.set_joint_position_target(torch.tensor([values],device=art.device),joint_ids=ids)
-        return s.backend.proprioception()['end_effectors']
+        # T2 step 4: the drive writes live in the backend (same reads and writes in the same order as the body that was here).
+        return self.session.backend.hold(arms,'gripper' if gripper else 'arm')
 
     def execute(self,action):
         from ora.orchestrator.action_executor import execute_runtime_action,execute_skill_sequence
