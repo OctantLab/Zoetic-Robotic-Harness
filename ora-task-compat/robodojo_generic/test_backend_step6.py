@@ -1,6 +1,6 @@
 """T2 step 6: the per-step physics record subscribes to the host face of the backend instead of wrapping the simulator's
 step function itself; object poses and raw camera frames are read through the host face. The reference below is the
-Recorder constructor and blocks() as they were until v0.4.19, kept verbatim; both must write the same rows."""
+Recorder constructor and blocks() as they were until v0.4.18, kept verbatim; both must write the same rows."""
 import gzip
 import hashlib
 import json

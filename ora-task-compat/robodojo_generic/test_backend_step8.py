@@ -1,5 +1,5 @@
 """T2 step 8: the line executor registers with the backend as a motion strategy; the hook into the stock executor is set
-in the backend. The reference is the routing function line_motion.install defined until v0.4.21, kept verbatim."""
+in the backend. The reference is the routing function line_motion.install defined until v0.4.18, kept verbatim."""
 import re
 import types
 from pathlib import Path

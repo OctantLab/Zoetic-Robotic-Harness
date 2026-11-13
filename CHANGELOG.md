@@ -1,5 +1,31 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.19 — 2026-11-12 (stopping, per-step record, scoring and the line executor's hook go through the backend interface; user: "好的")
+
+Modules (plain groups): 动作, 仿真与机器人, 记录与检查, 调度.
+
+Design note steps 5-8. Each item is the same code doing the same thing at the same moment; what changed is where it lives.
+
+- 动作 / 仿真与机器人, stopping an action (step 5; `formal_execution.py`, `backend_protocol.py`, `backend_isaac.py`,
+  `line_motion.py`): the rule that stops a running action (cancel request, per-action tick deadline, wall deadline, the
+  host check's cancel-after-N-ticks) is `backend_protocol.StopCondition`, pure Python. `ActionChannel` owns one and hands
+  it to `session.backend.guard_control(stop)`; the backend asks it once per control period inside its control loop. The
+  channel no longer replaces the session's control loop itself. The line executor calls `session.backend.run_control`.
+- 记录与检查 / 仿真与机器人, per-step record (step 6; `formal_execution.py`, `backend_isaac.py`, `formal_worker.py`): the
+  `Recorder` subscribes with `host.subscribe_physics(on_step)` instead of wrapping the simulator's step function, and
+  reads object poses and raw camera frames through the host face (`object_poses()`, `camera_frames()`). Hooks installed
+  earlier (B601 drive diagnostics) still run first.
+- 记录与检查 / 仿真与机器人, scoring (step 7; new `backend_isaac_scoring.py`): `OfflineEvaluation` moved out of
+  `formal_execution.py` without a change to its text (pinned by a test); the coordinator starts it with
+  `host.start_scoring()`. `formal_execution.py` no longer touches the reward manager.
+- 动作 / 仿真与机器人, line executor (step 8; `line_motion.py`, `backend_isaac.py`): `line_motion.install` registers the
+  strategy with `session.backend.route_pose_targets('line', applies, run)`; the hook into the stock executor is set in the
+  backend. Still coupled (design note A22): the line executor works on the stock executor's own execution object.
+- Not moved yet: session side attributes used as parameters (`line_table_z`, `line_speed_scale`, `line_goal_joints`),
+  kinematics handles, task events, the simulator-direct-read channel, the tool registry, episode-limit writes.
+- Tests: 162 pass (37 new: each step is compared with the previous code kept verbatim), the 2 known `test_formal.py`
+  failures unchanged. Key code changed: qualification proofs from before v0.4.19 no longer apply.
+
 ## v0.4.18 — 2026-11-12 (no-model check for stopping an action part-way; user: "好的")
 
 Modules (plain groups): 记录与检查.

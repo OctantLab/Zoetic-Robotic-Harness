@@ -1,6 +1,6 @@
 """Original task scoring of the Isaac Sim / RoboDojo backend, host private (T2 step 7).
 
-The class below is the one that lived in formal_execution.py until v0.4.20, moved here without a change (a test pins its
+The class below is the one that lived in formal_execution.py until v0.4.18, moved here without a change (a test pins its
 text). It belongs to the simulator backend: it wraps the RoboDojo reward manager and the session's receipt writer. The
 coordinator reaches it only through ``IsaacHostPrivate.start_scoring()``; it is never passed to the tool layer.
 """
