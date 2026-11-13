@@ -98,27 +98,31 @@ ACTION_WALL_LIMIT_S=900
 
 class ActionChannel:
     def __init__(self,run,session):
-        self.run,self.session=run,session;self.states={};self.cancelled=set();self.active=None
-        self.capture=None;self.cancel_after_ticks=None
+        from backend_protocol import StopCondition
+        self.run,self.session=run,session;self.states={}
+        self.capture=None
         from composite_tools import is_composite
         self.tick_deadline=is_composite(session.config)
         self.skill_tools=None;self.publisher=None
-        original=session._run_native_control
-        def run_control(**kwargs):
-            if self.active in self.cancelled:return 0
-            previous=kwargs['reached']
-            def stop(measured):
-                # Composite tool set: deadline counted in native ticks (host-load independent); wall time only as a last resort.
-                if self.tick_deadline:
-                    self.ticks_in_action=getattr(self,'ticks_in_action',0)+1
-                    if self.ticks_in_action>ACTION_TICK_LIMIT or time.monotonic()-self.started>ACTION_WALL_LIMIT_S:self.cancelled.add(self.active)
-                elif time.monotonic()-self.started>120:self.cancelled.add(self.active)
-                if self.cancel_after_ticks is not None:
-                    self.cancel_after_ticks-=1
-                    if self.cancel_after_ticks<=0:self.cancelled.add(self.active)
-                return self.active in self.cancelled or previous(measured)
-            return original(**{**kwargs,'reached':stop})
-        session._run_native_control=run_control
+        # T2 step 5: the stop rule (cancel, per-action deadlines) is a StopCondition; the backend puts it into its control loop.
+        self.stop=StopCondition(self.limits);session.backend.guard_control(self.stop)
+
+    # The channel's stop state lives in self.stop; these names are what the rest of the harness and the host checks use.
+    @property
+    def cancelled(self):return self.stop.cancelled
+    @property
+    def active(self):return self.stop.active
+    @property
+    def started(self):return self.stop.started
+    @property
+    def cancel_after_ticks(self):return self.stop.cancel_after_ticks
+    @cancel_after_ticks.setter
+    def cancel_after_ticks(self,value):self.stop.cancel_after_ticks=value
+
+    def limits(self):
+        """(tick limit, wall limit s) of one action, read at every check. Composite tool set: counted in native ticks
+        (host-load independent), wall time only as a last resort. Other tool sets: 120 s wall, no tick limit."""
+        return (ACTION_TICK_LIMIT,ACTION_WALL_LIMIT_S) if self.tick_deadline else (None,120)
 
     def query(self,action_id):
         if action_id not in self.states:raise ValueError('unknown action in this run')
@@ -128,7 +132,7 @@ class ActionChannel:
         if action_id not in self.states:raise ValueError('unknown action in this run')
         state=self.states[action_id]['public']
         if state['state'] in ('queued','running'):
-            self.cancelled.add(action_id)
+            self.stop.request_cancel(action_id)
             return {'action_id':action_id,'cancel_requested':True,'terminal':False}
         return {'action_id':action_id,'cancel_requested':False,'terminal':True,'state':state['state']}
 
@@ -146,7 +150,7 @@ class ActionChannel:
         if self.active is not None:raise ValueError('another command is active')
         state={'action_id':identifier,'state':'queued','terminal':False}
         self.states[identifier]={'signature':signature,'public':state}
-        self.active=identifier;self.started=time.monotonic();self.ticks_in_action=0;before=self.session.backend.physics_step()
+        self.stop.begin(identifier);before=self.session.backend.physics_step()
         is_skill=action['schema']==SKILL_SEQUENCE_ACTION_SCHEMA
         skill_stages=[];skill_arms=set()
         def public_stages(stages):
@@ -177,7 +181,7 @@ class ActionChannel:
                     initial_observation=deepcopy(raw),initial_observation_root=root,
                     drive_stage=drive,build_receipt=build,
                     capture_observation=fresh,
-                    should_stop=lambda:self.active in self.cancelled or time.monotonic()-self.started>(ACTION_WALL_LIMIT_S if self.tick_deadline else 120))
+                    should_stop=lambda:self.stop.stopped or self.stop.wall_exceeded())
                 save(self.run/'private-skill-receipts'/f'{identifier}.json',receipt)
             else:receipt=execute_runtime_action(self.session,action)
             feedback=public_feedback(receipt)
@@ -218,7 +222,7 @@ class ActionChannel:
             if self.capture:self.capture.take(True);self.capture.active=None
             state['wall_seconds']=time.monotonic()-self.started
             save(self.run/'action-results'/f'{identifier}.json',state)
-            self.active=None
+            self.stop.end()
         return deepcopy(state)
 
 

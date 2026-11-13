@@ -17,7 +17,8 @@ import backend_protocol as P
 
 #: method -> state in this step. 'forwarding' = same call as today's code path; anything else names the step that adds it.
 COVERAGE = {'describe': 'forwarding', 'observe': 'forwarding', 'proprioception': 'forwarding', 'joint_feedback': 'forwarding',
-            'clock': 'forwarding', 'budget': 'forwarding', 'run_control': 'forwarding_legacy_arguments (request object: step 5)',
+            'clock': 'forwarding', 'budget': 'forwarding', 'run_control': 'forwarding_legacy_arguments (request object: step 8)',
+            'guard_control': 'in_backend',
             'hold': 'forwarding', 'retain_arm_target': 'forwarding', 'idle_begin': 'forwarding', 'idle_pump': 'forwarding', 'idle_end': 'forwarding',
             'kinematics': 'not_yet (step 10)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding',
             'physics_step': 'forwarding', 'backend_seconds': 'forwarding'}
@@ -98,8 +99,23 @@ class IsaacRobodojoBackend:
     # --- control -----------------------------------------------------------------------------------------------------
     def run_control(self, **request):
         """Legacy keyword form (action_id, control, held_targets, journal, tracking, segment, reached, budget). Looked up
-        on the session at call time, so the execution channel's deadline / cancel wrapper stays in the path."""
+        on the session at call time, so the stop condition installed by guard_control stays in the path."""
         return self._session._run_native_control(**request)
+
+    def guard_control(self, stop):
+        """Put the execution channel's stop condition into the control loop (T2 step 5). The loop asks ``stop.tick()`` once
+        per control period, before the action's own arrival test (which is then not evaluated for that period), and a
+        control segment of an action that is already stopped does not start (0 periods used). This is the wrapper
+        ActionChannel.__init__ installed on the session until v0.4.18, with the stop rule itself now in
+        backend_protocol.StopCondition."""
+        s = self._session; original = s._run_native_control
+        def run_control(**kwargs):
+            if stop.stopped: return 0
+            arrived = kwargs['reached']
+            def reached(measured):
+                return stop.tick() or arrived(measured)
+            return original(**{**kwargs, 'reached': reached})
+        s._run_native_control = run_control
 
     def hold(self, arms, parts='arm'):
         """Set the drive target of each arm (or its gripper) to the measured value. Same writes as

@@ -341,7 +341,7 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
 
     episode = session.backend.budget(); remaining_episode = episode.ticks_allowed - episode.ticks_used  # may be negative, as before
     budget = int(min(max(1, remaining_episode), math.ceil(last / per_tick) * 3 + SETTLE_TICKS + STALL_TICKS + 10))
-    used = session._run_native_control(
+    used = session.backend.run_control(   # T2 step 5: through the backend (same call; the stop condition is in its loop)
         action_id=str(execution.action['action_id']), control=control, held_targets=execution.held_targets,
         journal=execution.journal, tracking=execution.tracking, segment=segment, reached=after_tick, budget=budget)
     execution.used += used

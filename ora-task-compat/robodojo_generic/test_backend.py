@@ -56,7 +56,7 @@ def test_protocol_module_has_no_simulator_imports():
     tree = ast.parse((HERE / 'backend_protocol.py').read_text())
     names = {alias.name.split('.')[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     names |= {node.module.split('.')[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
-    assert names <= {'dataclasses', 'typing'}
+    assert names <= {'dataclasses', 'typing', 'time'}
 
 
 def test_capability_table_is_complete_and_strict():
@@ -144,11 +144,11 @@ def test_hold_both_and_bad_argument():
 
 def test_run_control_uses_whatever_is_installed_on_the_session_at_call_time(tmp_path):
     from formal_execution import ActionChannel
-    s = _session(); b = B.IsaacRobodojoBackend(s)
-    channel = ActionChannel(tmp_path, s)                      # installs the deadline / cancel wrapper after the backend exists
-    channel.active = 'a1'; channel.cancelled.add('a1')
+    s = _session(); b = B.IsaacRobodojoBackend(s); s.backend = b
+    channel = ActionChannel(tmp_path, s)                      # asks the backend to put its stop condition into the control loop
+    channel.stop.begin('a1'); channel.cancelled.add('a1')
     assert b.run_control(action_id='a1', reached=lambda m: False, budget=5) == 0 and s._state['controls'] == []
-    channel.cancelled.clear(); channel.started = __import__('time').monotonic()
+    channel.cancelled.clear()
     assert b.run_control(action_id='a1', reached=lambda m: False, budget=5) == 3
     assert s._state['controls'][0][0] == 'original' and s._state['controls'][0][1]['budget'] == 5
 
