@@ -1,0 +1,63 @@
+"""T2 step 7: original task scoring lives on the backend side (backend_isaac_scoring.py) and the coordinator starts it
+through the host face. The class was moved without a change; its text is pinned so a later edit is a deliberate one."""
+import hashlib
+import re
+import types
+from pathlib import Path
+
+import pytest
+
+import backend_isaac as B
+
+HERE = Path(__file__).resolve().parent
+#: sha256 of the class text as it stood in formal_execution.py at harness-v0.4.18 (81 lines).
+MOVED_CLASS_SHA256 = '65250820bb254b83c8094d99445dbee7f41cbd992ff2b2699297d2be5a0814cf'
+
+
+def world(groups=2, limit=5):
+    state = {'checks': [[object()] * groups], 'reads': 0, 'faults': [], 'receipts': []}
+    def step():
+        if state['checks'][0]: state['checks'][0].pop()
+        return 'stepped'
+    def get_reward(final_check=False):
+        state['reads'] += 1; return [0.0 if state['checks'][0] else 1.0]
+    reward = types.SimpleNamespace(step=step, get_reward=get_reward, check_list=state['checks'], score_list=[[]],
+                                   final_check_list=[[]], trigger_check_list=[[]], get_score=lambda r: [None])
+    env = types.SimpleNamespace(reward_manager=reward, take_action_cnt=[0], step_lim=limit, success=[False])
+    session = types.SimpleNamespace(environment=env, config={'task': 'unit'}, official_terminal='stale', original_native_step_limit=limit,
+                                    _fault=lambda code: state['faults'].append(code),
+                                    _persist_receipt=lambda receipt, **kw: state['receipts'].append(dict(receipt)) or receipt)
+    return session, state
+
+
+def test_class_text_is_the_one_that_was_moved():
+    text = (HERE / 'backend_isaac_scoring.py').read_text()
+    body = text[text.index('class OfflineEvaluation:'):].rstrip('\n') + '\n'
+    assert hashlib.sha256(body.encode()).hexdigest() == MOVED_CLASS_SHA256
+
+
+def test_scoring_is_started_through_the_host_face_and_stays_private(tmp_path):
+    session, state = world(); session.output_root = tmp_path
+    host = B.IsaacHostPrivate(session); guard = host.start_scoring()
+    assert host.scoring is guard and session.official_terminal is None
+    env = session.environment; reward = env.reward_manager
+    with pytest.raises(RuntimeError): reward.get_reward()                 # online reads are refused and counted
+    assert reward.step() == 'stepped' and guard.first_met_tick is None
+    assert reward.step() == 'stepped' and guard.first_met_tick == 2       # both condition groups met on the second tick
+    assert env.advance_official_terminal() is None and state['faults'] == []
+    env.take_action_cnt[0] = 5; env.advance_official_terminal()
+    assert state['faults'] == ['native_action_budget_exhausted']          # the only terminal rule: the tick budget
+    session._persist_receipt({'a': 1}); assert state['receipts'] == [{'a': 1, 'official_evaluator_queried': False}]
+    value = guard.finish()
+    assert value['original_reward'] == [1.0] and value['online_reward_reads_blocked'] == 1 and value['online_private_reward_steps'] == 2
+    assert value['met_within_original_tick_limit'] is True and state['reads'] == 1 and (tmp_path / 'private-offline-evaluation.json').is_file()
+    with pytest.raises(RuntimeError): guard.finish()
+
+
+def test_execution_and_tool_modules_do_not_touch_the_scoring_objects():
+    names = ('formal_execution.py', 'formal_tools.py', 'formal_io.py', 'program_tools.py', 'composite_tools.py', 'line_motion.py', 'formal_worker.py')
+    for name in names:
+        source = (HERE / name).read_text()
+        assert not re.search(r'reward_manager|advance_official_terminal|get_reward|OfflineEvaluation', source), name
+    assert '_host_backend.start_scoring()' in (HERE / 'formal_worker.py').read_text()
+    assert B.HOST_COVERAGE['scoring'].startswith('in_backend')

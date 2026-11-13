@@ -12,6 +12,7 @@ unchanged. Later steps move the call sites over one group at a time (design: col
 Time has two clocks that are never mixed: backend time (simulation: physics step x 0.004 s; real robot: driver monotonic
 clock) and wall time. A "tick" is always one 0.04 s control period.
 """
+import time
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
@@ -27,7 +28,8 @@ CAPABILITIES = ('pause_between_actions', 'stream_joint_targets', 'hold_measured'
 #: Methods of the policy face, in the order of the design note.
 POLICY_METHODS = ('describe', 'observe', 'proprioception', 'joint_feedback', 'clock', 'budget', 'run_control', 'hold',
                   'idle_begin', 'idle_pump', 'idle_end', 'kinematics', 'workcell', 'status', 'abort',
-                  'physics_step', 'backend_seconds', 'retain_arm_target')
+                  'physics_step', 'backend_seconds', 'retain_arm_target', 'guard_control',
+                  'pose_strategy_installed', 'route_pose_targets')
 
 
 class CapabilityUnavailable(RuntimeError):
@@ -64,6 +66,52 @@ class EpisodeBudget:
     def as_dict(self): return {**asdict(self), 'ticks_left': self.ticks_left}
 
 
+class StopCondition:
+    """When the running action must stop (T2 step 5). Pure state and arithmetic; the backend asks it once per control period.
+
+    One object lives as long as the execution channel. ``begin`` starts an action, ``end`` closes it. ``tick`` is the
+    per-period check: it counts the period (only when there is a tick limit), marks the action cancelled when the tick
+    limit, the wall limit or ``cancel_after_ticks`` is passed, and says whether the action is cancelled. ``cancelled``
+    keeps every cancelled action id of the run (the channel reads it after the action).
+
+    ``limits()`` returns (tick limit or None, wall limit in seconds) and is read at every check, as the channel read its
+    two constants at every check. ``cancel_after_ticks`` is a host check hook (bench, mechanism check): the remaining
+    periods before a forced cancel. It is not cleared by ``begin`` / ``end``; once it reaches zero every later action
+    stops on its first period until the host sets it back to None. These are the rules the channel had, kept exactly."""
+
+    def __init__(self, limits, clock=time.monotonic):
+        self.cancelled = set(); self.active = None; self.cancel_after_ticks = None
+        self.limits = limits; self.ticks = 0; self.started = None; self._clock = clock
+
+    def begin(self, action_id):
+        self.active = action_id; self.started = self._clock(); self.ticks = 0
+
+    def end(self):
+        self.active = None
+
+    def request_cancel(self, action_id):
+        self.cancelled.add(action_id)
+
+    @property
+    def stopped(self):
+        """True when the action now running is cancelled (a new control segment of it must not start)."""
+        return self.active in self.cancelled
+
+    def wall_exceeded(self):
+        return self._clock() - self.started > self.limits()[1]
+
+    def tick(self):
+        tick_limit, wall_limit_s = self.limits()
+        if tick_limit is not None:
+            self.ticks += 1
+            if self.ticks > tick_limit or self._clock() - self.started > wall_limit_s: self.cancelled.add(self.active)
+        elif self._clock() - self.started > wall_limit_s: self.cancelled.add(self.active)
+        if self.cancel_after_ticks is not None:
+            self.cancel_after_ticks -= 1
+            if self.cancel_after_ticks <= 0: self.cancelled.add(self.active)
+        return self.stopped
+
+
 @dataclass(frozen=True)
 class IdleToken:
     physics_step: int
@@ -96,6 +144,12 @@ class PolicyBackend(Protocol):
     def run_control(self, **request) -> int: ...
     def hold(self, arms: Sequence[str], parts: str = 'arm') -> dict: ...
     def retain_arm_target(self, arm: str, joints: Sequence[float]) -> None: ...
+    # T2 step 5: the control loop asks ``stop.tick()`` once per control period before the action's own arrival test,
+    # and does not start a control segment while ``stop.stopped`` is true.
+    def guard_control(self, stop: 'StopCondition') -> None: ...
+    # T2 step 8: motion strategies register with the backend instead of replacing its executor themselves.
+    def pose_strategy_installed(self) -> bool: ...
+    def route_pose_targets(self, name: str, applies: Callable[..., bool], executor: Callable[..., Any]) -> None: ...
     def idle_begin(self) -> IdleToken: ...
     def idle_pump(self, token: IdleToken) -> None: ...
     def idle_end(self, token: IdleToken) -> IdleReport: ...
