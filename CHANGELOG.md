@@ -1,5 +1,21 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.14 — 2026-11-12 (single-run memory usable; user: "现在就做")
+
+Modules (plain groups): 模型, 调度, 记录与检查.
+
+- `--single-run-memory-hindsight` can start a run. The model then works in one continuous CLI conversation for the whole
+  task run (each round is still a new process that resumes the thread kept in `<run>/private-cli-home/`).
+- 调度 / 模型 (`formal_cli.policy_input`, split out of `policy_call`): in that mode the digest of earlier rounds is not sent;
+  once the conversation exists the tool list and history index are not repeated; the system text says so and is the same
+  in every round (it is the cached start of the conversation). A memory-guard notice goes into the prompt instead of the
+  system text. With the switch off the round input is built exactly as before.
+- 记录与检查 (`tools/run_ledger.py`): per round `continues_previous_round` (the first request starts with everything the
+  previous round's last request contained) and `first_request_cached_share`; token sums keep the known part when one
+  request reported no numbers.
+- `--todos-run-memory-hindsight` is still refused by the launcher.
+- Tests: `test_memory.py` 14. Key code changed: qualification proofs from before v0.4.14 no longer apply.
+
 ## v0.4.13 — 2026-11-12 (groundwork for the memory switches; user request 2026-11-12. No switch can start a run yet)
 
 Modules (plain groups): 模型, 调度, 观测与工具, 记录与检查.
