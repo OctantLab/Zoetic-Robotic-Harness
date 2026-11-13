@@ -53,6 +53,15 @@ Codex review 2 (`.../recheck-20261113-fc07d3c3/REVIEW.md`):
 Tests: 16 new (`test_v0421.py`, `test_v04.py`, `test_composite.py`), each failing before its fix. Key code changed:
 qualification proofs from before v0.4.21 no longer apply.
 
+Check (`_ops/v0421-check`, compare in `_ops/v0421-check-compare/`, made with the fixed comparison tool): 6 no-model runs
+(B601 acceptance x2, `line_motion`, `first_moves`, `stop_conditions`, ARX acceptance) against the same baselines as
+before: 343 receipts, 102,055 receipt numbers, 0 different; statuses, observation packet fields, recorded physics rows
+and the offline evaluation numbers equal. The fields the old filter skipped (release results, path and collision
+results) are part of this comparison. Differences are the intended ones only: `protocol_notes` true -> false in the
+mode report, the new report fields, the readout text, `stop_reason` on cancelled `carry_to`. Scope as in the wording
+note above: the three bench runs record no physics rows and keep one observation packet; RGB-D file contents are not
+compared. Full suite on main: 180 pass, the 2 known `test_formal.py` failures unchanged. No run with a model.
+
 ## v0.4.20 — 2026-11-13 (fixes for the problems found in the sensor-memory-A batch; user: "先帮我修复已经发现的问题")
 
 Modules (plain groups): 观测与工具, 动作, 记录与检查, 调度.
