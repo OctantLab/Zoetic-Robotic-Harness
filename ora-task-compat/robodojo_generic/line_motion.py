@@ -351,9 +351,7 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
     held = (not reached) and (state['stalled'] or state['idx'] < last)
     if held and not state['holding'] and not session.is_terminal:
         # Budget or cancellation ended the stream mid-way: the plant must hold where the arm is, not chase the last waypoint.
-        q = [float(v) for v in after[arm]['arm_joint_qpos']]
-        retained = session.environment.robot_manager.control_manager.prev_control[0]
-        retained[key] = {**retained[key], 'position': q}
+        session.backend.retain_arm_target(arm, [float(v) for v in after[arm]['arm_joint_qpos']])  # T2 step 4: same write, in the backend
     session.pose_targets[arm] = [float(v) for v in (after[arm]['pose_xyz_xyzw'] if held else final_pose)]
     execution.segments[arm].append({
         'segment': segment, 'target_pose_xyz_xyzw': [float(v) for v in final_pose], 'joint_target': dense[last].tolist(),

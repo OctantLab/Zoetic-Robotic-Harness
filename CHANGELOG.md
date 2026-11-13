@@ -1,5 +1,20 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.17 — 2026-11-12 (holding at the measured position goes through the backend interface)
+
+Modules (plain groups): 动作, 仿真与机器人.
+
+- 动作 (`formal_execution.py`): `ActionChannel.hold_measured` now calls `session.backend.hold(arms, 'arm' | 'gripper')`;
+  the reads and drive writes it made are the body of that backend method, unchanged and in the same order.
+  (`line_motion.py`): when a streamed move ends early, the remembered arm target is set through
+  `session.backend.retain_arm_target(arm, joints)` (same write).
+- 仿真与机器人 (`backend_isaac.py`, `backend_protocol.py`): `retain_arm_target` added. Drive targets (`prev_control`,
+  `set_joint_position_target`) are now written only in `backend_isaac.py`; a test fails if another module does.
+- v0.4.16 check (`_ops/v0416-check`, compare in `_ops/v0416-check-compare/`): 5 no-model runs against the v0.4.10
+  baseline, 674,131 numbers compared (receipts, observation packets, physics record rows, scoring, reports), 0 different.
+- Tests: 125 pass, the 2 known `test_formal.py` failures unchanged. Key code changed: qualification proofs from before
+  v0.4.17 no longer apply.
+
 ## v0.4.16 — 2026-11-12 (time, budget and robot state are read through the backend interface; user: "ok 就这么做")
 
 Modules (plain groups): 动作, 仿真与机器人, 观测与工具, 调度, 记录与检查.

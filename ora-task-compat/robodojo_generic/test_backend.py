@@ -111,10 +111,23 @@ def test_joint_feedback_equals_the_formal_io_reads():
 
 @pytest.mark.parametrize('gripper', [False, True])
 def test_hold_makes_the_same_writes_as_the_execution_channel(gripper, tmp_path):
+    import torch
     from formal_execution import ActionChannel
-    old, new = _session(), _session(); B.attach(old)   # hold_measured reads the measured state through session.backend (T2 step 3)
-    ActionChannel(tmp_path, old).hold_measured(['left', 'right'], gripper=gripper)
-    returned = B.IsaacRobodojoBackend(new).hold(['left', 'right'], 'gripper' if gripper else 'arm')
+    old, new = _session(), _session(); B.attach(new)
+    # Reference: the body ActionChannel.hold_measured had up to v0.4.16, kept here verbatim (reads through _proprioception).
+    s = old; m = s.environment.robot_manager; measured = s._proprioception()['end_effectors']
+    for arm in ['left', 'right']:
+        robot = s.robots[arm]; art = m.robot_key[m.robot_list.index(robot)]
+        if gripper:
+            values = measured[arm]['gripper_finger_qpos']; ids = robot.gripper_joint_indices
+            key = m.process_name(robot.gripper_name)
+            s.gripper_directives[arm] = float(measured[arm]['gripper'])
+        else:
+            values = measured[arm]['arm_joint_qpos']; ids = robot.arm_joint_indices
+            key = m.process_name(robot.arm_name); s.pose_targets[arm] = list(measured[arm]['pose_xyz_xyzw'])
+        m.control_manager.prev_control[0][key]['position'] = list(values)
+        art.set_joint_position_target(torch.tensor([values], device=art.device), joint_ids=ids)
+    returned = ActionChannel(tmp_path, new).hold_measured(['left', 'right'], gripper=gripper)   # now goes through backend.hold
     for arm in ('left', 'right'):
         assert new._arts[arm].targets == old._arts[arm].targets and new._arts[arm].targets
     assert new.environment.robot_manager.control_manager.prev_control == old.environment.robot_manager.control_manager.prev_control
@@ -185,3 +198,23 @@ def test_worker_attaches_the_backend_right_after_session_start():
                      and re.search(r'\.backend\.(%s)\b' % '|'.join(P.POLICY_METHODS), p.read_text()))
     assert readers == ['composite_tools.py', 'formal_execution.py', 'formal_io.py', 'formal_tools.py', 'formal_worker.py',
                        'line_motion.py', 'program_tools.py']
+
+
+def test_retain_arm_target_is_the_write_line_motion_made():
+    old, new = _session(), _session(); q = [.1, -.2, .3, .4, -.5, .6]
+    m = old.environment.robot_manager; key = m.process_name(old.robots['left'].arm_name)
+    retained = m.control_manager.prev_control[0]; retained[key] = {**retained[key], 'position': q}      # v0.4.16 line_motion.stream
+    B.IsaacRobodojoBackend(new).retain_arm_target('left', q)
+    assert new.environment.robot_manager.control_manager.prev_control == m.control_manager.prev_control
+    assert not new._arts['left'].targets and new.pose_targets == old.pose_targets                       # drive not commanded, bookkeeping untouched
+
+
+def test_drive_targets_are_written_only_in_the_backend():
+    import re
+    from pathlib import Path
+    here = Path(__file__).resolve().parent; found = {}
+    for path in sorted(here.glob('*.py')):
+        if path.name.startswith('test_'): continue
+        hits = len(re.findall(r'prev_control|set_joint_position_target', path.read_text()))
+        if hits: found[path.name] = hits
+    assert set(found) == {'backend_isaac.py'}, found

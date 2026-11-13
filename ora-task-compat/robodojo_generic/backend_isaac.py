@@ -18,7 +18,7 @@ import backend_protocol as P
 #: method -> state in this step. 'forwarding' = same call as today's code path; anything else names the step that adds it.
 COVERAGE = {'describe': 'forwarding', 'observe': 'forwarding', 'proprioception': 'forwarding', 'joint_feedback': 'forwarding',
             'clock': 'forwarding', 'budget': 'forwarding', 'run_control': 'forwarding_legacy_arguments (request object: step 5)',
-            'hold': 'forwarding (callers move in step 4)', 'idle_begin': 'forwarding', 'idle_pump': 'forwarding', 'idle_end': 'forwarding',
+            'hold': 'forwarding', 'retain_arm_target': 'forwarding', 'idle_begin': 'forwarding', 'idle_pump': 'forwarding', 'idle_end': 'forwarding',
             'kinematics': 'not_yet (step 10)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding',
             'physics_step': 'forwarding', 'backend_seconds': 'forwarding'}
 HOST_COVERAGE = {'scoring': 'not_yet (step 7)', 'physics_record': 'not_yet (step 6)', 'motion_camera': 'not_yet (step 6)',
@@ -103,7 +103,7 @@ class IsaacRobodojoBackend:
 
     def hold(self, arms, parts='arm'):
         """Set the drive target of each arm (or its gripper) to the measured value. Same writes as
-        ActionChannel.hold_measured; a partly closed gripper keeps its measured finger positions."""
+        ActionChannel.hold_measured made before T2 step 4; a partly closed gripper keeps its measured finger positions."""
         if parts not in ('arm', 'gripper', 'both'): raise ValueError("parts must be 'arm', 'gripper' or 'both'")
         import torch
         s = self._session; m = s.environment.robot_manager; measured = s._proprioception()['end_effectors']
@@ -120,6 +120,13 @@ class IsaacRobodojoBackend:
                 m.control_manager.prev_control[0][key]['position'] = list(values)
                 art.set_joint_position_target(torch.tensor([values], device=art.device), joint_ids=ids)
         return s._proprioception()['end_effectors']
+
+    def retain_arm_target(self, arm, joints):
+        """Remembered drive target of the arm := ``joints``; the drive itself is not commanded here (the control loop
+        applies the remembered target on its next tick). The write line_motion.stream made when a stream ended early."""
+        s = self._session; m = s.environment.robot_manager; key = m.process_name(s.robots[arm].arm_name)
+        retained = m.control_manager.prev_control[0]
+        retained[key] = {**retained[key], 'position': joints}
 
     # --- waiting for the model ---------------------------------------------------------------------------------------
     def idle_begin(self):
