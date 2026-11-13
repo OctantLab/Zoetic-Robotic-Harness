@@ -157,7 +157,7 @@ def add_tokens(rows):
     for field in TOKEN_FIELDS:
         values = [row.get(field, 'unknown') for row in rows]
         numbers = [v for v in values if isinstance(v, (int, float))]
-        total[field] = sum(numbers) if values and len(numbers) == len(values) else 'unknown'
+        total[field] = sum(numbers) if len(numbers) == len(values) else 'unknown'      # no rows: nothing was sent, 0
         # a row that is itself a sum with gaps (a round) contributes what it knows
         known[field] = sum(numbers) + sum(row['known_sum'][field] for row in rows if not isinstance(row.get(field), (int, float)) and 'known_sum' in row)
     missing = sum(row.get('rows_without_numbers', 0 if all(isinstance(row.get(f), (int, float)) for f in TOKEN_FIELDS) else 1) for row in rows)

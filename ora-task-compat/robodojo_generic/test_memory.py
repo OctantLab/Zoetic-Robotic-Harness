@@ -154,3 +154,62 @@ def test_round_input_with_memory_sends_only_what_is_new_after_the_first_round(tm
 def test_single_run_memory_can_start_a_run_and_all_runs_memory_cannot():
     M.require_implemented({M.SINGLE: True})
     with pytest.raises(ValueError): M.require_implemented({M.ALL_RUNS: True})
+
+
+def test_only_the_runs_own_cli_home_may_be_kept(tmp_path):
+    run = tmp_path / 'run'; (run / 'private-cli-audit').mkdir(parents=True)
+    good = str(run.resolve() / 'private-cli-home')
+    assert N.allowed_conversation_home(run / 'private-cli-audit', good) == Path(good)
+    other = tmp_path / 'elsewhere'; other.mkdir(); (run / 'link').symlink_to(other)
+    for bad in ('/home/someone/.codex', str(run / 'other-home'), good + '/', str(run / 'private-cli-audit' / '..' / 'private-cli-home'),
+                str(run / 'link' / 'private-cli-home')):
+        with pytest.raises(N.NativeError): N.allowed_conversation_home(run / 'private-cli-audit', bad)
+
+
+def test_a_lost_conversation_is_said_openly(tmp_path):
+    import formal_cli
+    publisher, tools, context = _round_fakes(tmp_path); c = M.Conversation(tmp_path)
+    c.update({'conversation': {'thread_id': None, 'resumed_thread_id': None}, 'audit_session': 'a0'}, 0)      # the CLI reported no thread
+    events = [json.loads(line) for line in (tmp_path / 'memory-events.jsonl').read_text().splitlines()]
+    assert events[-1]['event'] == 'no_thread_reported' and not c.continued()
+    _, body, _ = formal_cli.policy_input(tmp_path, publisher, tools, 1, [], False, dict(context), c)
+    assert 'conversation_restarted' in body and 'earlier_rounds' in body and 'available_tools' in body
+
+
+def test_rollback_never_raises_and_gives_up_without_a_copy(tmp_path, monkeypatch):
+    c = M.Conversation(tmp_path); c.home.mkdir(); (c.home / 'session').write_text('round 0')
+    c.update({'conversation': {'thread_id': THREAD, 'resumed_thread_id': None}}, 0)        # a thread exists but no checkpoint was made
+    assert c.restore() is False and not c.continued() and not c.home.exists()
+    assert c.state()['given_up'][0]['thread_id'] == THREAD
+    d = M.Conversation(tmp_path / 'd'); (tmp_path / 'd').mkdir(); d.home.mkdir(); d.update({'conversation': {'thread_id': THREAD}}, 0); assert d.checkpoint()
+    monkeypatch.setattr(M.shutil, 'copytree', lambda *a, **k: (_ for _ in ()).throw(OSError('disk')))
+    monkeypatch.setattr('time.sleep', lambda s: None)
+    assert d.restore() is False and not d.continued()                                       # a failing copy does not raise either
+    assert d.checkpoint() is False
+
+
+def test_links_planted_in_the_cli_home_are_removed(tmp_path):
+    c = M.Conversation(tmp_path); (c.home / 'sessions').mkdir(parents=True); (c.home / 'sessions/a.jsonl').write_text('x')
+    (c.home / 'sessions/host').symlink_to('/etc'); (c.home / 'passwd').symlink_to('/etc/passwd')
+    assert c.sanitize() == 2 and (c.home / 'sessions/a.jsonl').read_text() == 'x'
+    assert not any(p.is_symlink() for p in c.home.rglob('*')) and c.sanitize() == 0
+
+
+def test_gateway_accepts_opaque_content_of_earlier_rounds_only_for_a_conversation(tmp_path):
+    import hashlib
+    audit = tmp_path / 'run' / 'private-cli-audit'; audit.mkdir(parents=True)
+    assert N.load_observed(audit) == set()
+    assert N.save_observed(audit, set(), {'enc-round-0'}) == 1 and N.observed_file(audit) == (tmp_path / 'run').resolve() / 'private-cli-observed.json'
+    earlier = N.load_observed(audit); assert earlier == {hashlib.sha256(b'enc-round-0').hexdigest()}
+    allowed = N.ObservedEncrypted({'enc-this-call'}, earlier)
+    assert 'enc-this-call' in allowed and 'enc-round-0' in allowed and 'never-seen' not in allowed and 123 not in allowed
+    assert 'enc-round-0' not in N.ObservedEncrypted({'enc-this-call'})            # without a conversation: this call only, as before
+    assert N.save_observed(audit, earlier, {'enc-this-call'}) == 2
+    request = lambda value: json.dumps({'model': 'gpt-6-astra', 'input': [{'type': 'reasoning', 'encrypted_content': value}], 'stream': True}).encode()
+    path = N.UPSTREAM_PREFIX + '/responses'
+    with pytest.raises(N.NativeError) as refused: N.validate_provider_request('POST', path, request('enc-round-0'), 'gpt-6-astra', set())
+    assert str(refused.value) == 'opaque_context_not_observed'
+    try: N.validate_provider_request('POST', path, request('enc-round-0'), 'gpt-6-astra', allowed)
+    except N.NativeError as other: assert str(other) != 'opaque_context_not_observed'      # other request rules may still apply to this minimal body
+    with pytest.raises(N.NativeError) as still: N.validate_provider_request('POST', path, request('never-seen'), 'gpt-6-astra', allowed)
+    assert str(still.value) == 'opaque_context_not_observed'

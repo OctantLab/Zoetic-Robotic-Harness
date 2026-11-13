@@ -226,9 +226,11 @@ def main():
         if calls:
             # Per-round ledger of a model run (host file under ledger/; reads the records only). A failure here never changes the run's result.
             try:
-                sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'));import run_ledger
-                _ledger=run_ledger.build(run);save(run/'ledger-status.json',{'built':True,'checks':_ledger['checks'],'totals':_ledger['totals']})
-            except BaseException:save(run/'ledger-status.json',{'built':False,'error':traceback.format_exc()[-1500:]})
+                try:
+                    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'));import run_ledger
+                    _ledger=run_ledger.build(run);save(run/'ledger-status.json',{'built':True,'checks':_ledger['checks'],'totals':_ledger['totals']})
+                except Exception:save(run/'ledger-status.json',{'built':False,'error':traceback.format_exc()[-1500:]})
+            except Exception:pass
         if session:
             # Kit can hang in extension teardown after evidence is flushed.
             # Bound teardown only; never interrupt an in-flight model call.
