@@ -39,7 +39,7 @@ CLI_RSS_LIMIT=8*1024**3
 CLI_HOST_MIN_AVAILABLE=4*1024**3
 
 
-def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None,round_index=None):
+def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None,round_index=None,rebuild=None):
     initialize_imports()
     from isaac_storage import ipc_directory
     from native_codex import NativeCodexSession
@@ -81,6 +81,15 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
     delays=(30,60,120,180,300,300,300,300)
     memory_retries=0;start_retries=0
     import budget
+    # v0.4.21: the prompt of a continued conversation leaves out the tool list and the digest of earlier rounds. When a
+    # failed attempt costs the conversation itself (no copy to roll back to), the retry starts a new conversation and must
+    # be sent the full input again, with the notice that the conversation was restarted. rebuild() returns that input.
+    built_for_continued=conversation is not None and conversation.continued()
+    def resend_in_full(job):
+        if not (built_for_continued and rebuild is not None and not conversation.continued()):return job,False
+        system2,prompt2,images2=rebuild()
+        return dict(job,system=system2,prompt=prompt2,images=[{'mime_type':'image/jpeg' if p.suffix=='.jpg' else 'image/png',
+            'data_b64':base64.b64encode(p.read_bytes()).decode(),'label':p.name} for p in images2]),True
     for attempt in range(len(delays)+4):
         started=_time.time()
         try:
@@ -96,6 +105,8 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
         except NativeError as exc:
             # The 4 GiB CLI process-tree limit is kept; an over-limit analysis
             # voids that call and the same round is retried with a notice.
+            job,resent=resend_in_full(job)
+            if resent:built_for_continued=False
             if 'native_physical_memory_limit' in str(exc) and memory_retries<2:
                 memory_retries+=1
                 with (run/'model-memory-limit-retries.jsonl').open('a') as f:
@@ -152,6 +163,17 @@ ENVELOPE={'type':'object','properties':{'report':{'type':'object','properties':
     'additionalProperties':False},'tool_calls':{'type':'array','items':{'type':'object',
     'properties':{'name':{'type':'string'},'arguments':{'type':'string'}},'required':['name','arguments'],'additionalProperties':False}}},
     'required':['report','tool_calls'],'additionalProperties':False}
+
+
+def tool_entry(entry):
+    """(name, arguments, problem) of one item of the reply's tool_calls. problem is None for a well-formed item
+    ({"name": str, "arguments": JSON text}); otherwise it says what is wrong and the item must not be run (v0.4.21:
+    until v0.4.20 an item such as {} or 42 raised outside the per-tool handling and ended the whole task run)."""
+    if not isinstance(entry,dict):return '(malformed)',entry,'a tool call must be an object with "name" and "arguments"'
+    name=entry.get('name');arguments=entry.get('arguments')
+    if not isinstance(name,str) or not name:return '(malformed)',arguments,'tool call without a "name" string'
+    if 'arguments' not in entry:return name,None,'tool call without "arguments" (a JSON string, "{}" when there are none)'
+    return name,arguments,None
 
 
 def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=None,conversation=None):
@@ -216,6 +238,9 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
 
 def policy_call(run,publisher,tools,round_index,feedback,smoke=False,context=None,conversation=None):
     system,body,paths=policy_input(run,publisher,tools,round_index,feedback,smoke,context,conversation);public=publisher.public
-    result=call(run,public,json.dumps(body,ensure_ascii=False),system=system,images=paths,schema=ENVELOPE,conversation=conversation,round_index=round_index)
+    def rebuild():
+        system2,body2,paths2=policy_input(run,publisher,tools,round_index,feedback,smoke,context,conversation)
+        return system2,json.dumps(body2,ensure_ascii=False),paths2
+    result=call(run,public,json.dumps(body,ensure_ascii=False),system=system,images=paths,schema=ENVELOPE,conversation=conversation,round_index=round_index,rebuild=rebuild)
     save(run/'calls'/f'{round_index:03d}.json',result)
     return result

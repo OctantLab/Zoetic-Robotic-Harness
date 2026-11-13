@@ -29,7 +29,7 @@ def main():
         if event=='open' and str(values[0]).lower().endswith(('.pt','.pth','.ckpt','.safetensors')) and any(x in str(values[0]).lower() for x in ('sam3','contact_graspnet')):
             denied.append({'event':event});raise RuntimeError('forbidden model checkpoint')
     sys.addaudithook(audit)
-    from formal_cli import fingerprint,policy_call
+    from formal_cli import fingerprint,policy_call,tool_entry
     robot_id=json.loads((run/'config.json').read_text()).get('robot')
     initial_fingerprint=fingerprint(robot_id);save(run/'source-fingerprint.json',initial_fingerprint)
     import budget;budget.bind(run)
@@ -147,7 +147,13 @@ def main():
                     late=elapsed()>=BUDGET_S
                     if composite is not None:composite.interrupt_round=None
                     for tool_call in output['tool_calls']:
-                        name=tool_call['name'];arguments=tool_call['arguments']
+                        name,arguments,problem=tool_entry(tool_call)
+                        if problem:
+                            value={'success':False,'error':'tool_call_malformed','code':'tool_call_malformed','detail':problem,'physics_advanced':False,
+                                   'note':'this item was not run; the other tool calls of the round were handled normally'}
+                            feedback.append({'name':name,'arguments':arguments,'result':value})
+                            tool_checks.append({'name':name,'returned':False,'error_code':'tool_call_malformed'})
+                            continue
                         tick_before=session.backend.physics_step()
                         if composite is not None and composite.interrupt_round and name!='finish_episode':
                             value={'skipped':True,'reason':'not executed: '+composite.interrupt_round+'; re-plan from the measured state','physics_advanced':False}

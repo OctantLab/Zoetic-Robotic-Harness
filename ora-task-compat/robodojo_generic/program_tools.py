@@ -24,6 +24,7 @@ PYTHON = ROOT / '.tools/python/cpython-3.11-linux-x86_64-gnu'
 MAX_SOURCE_CHARS = 20000
 MAX_CALLS = 80
 THINK_TIMEOUT_S = 20        # program compute time between two tool calls
+STOP_GRACE_S = 2            # after the host stops a program: one bounded wait for it to hand back result and log
 WALL_LIMIT_S = 1200
 RESULT_CHARS = 24000
 LOG_LINES = 60
@@ -62,10 +63,13 @@ def status(r):
     if state: out['action_state'] = state
     for key in ('reached', 'grip_state', 'released', 'refused', 'skipped', 'no_op', 'success', 'code', 'reason', 'remaining_m', 'stop_reason'):
         if r.get(key) is not None: out[key] = r[key]
-    # v0.4.20: an action the execution layer refused or failed has no inner result at all, only action_result.state
-    # ("failed" / "cancelled") and an error code; that used to read as ok.
-    bad = es in ('not_reached', 'plan_rejected', 'refused', 'failed', 'cancelled') or state in ('failed', 'cancelled') \
-        or r.get('refused') or r.get('skipped') or r.get('success') is False or r.get('reached') is False or r.get('released') is False
+    # v0.4.21: for a result that went through the action channel, ok needs a status from the success set. The list of
+    # failure words used until v0.4.20 missed planner_failed (221 of 7,935 recorded actions) and aborted, and the channel
+    # marks such an action state "completed" (handled), so both read as ok. An action with no inner result (refused by
+    # the execution layer, v0.4.20) is ok only if its state is "completed".
+    acted = bool(res)
+    done = (es in ('reached', 'completed')) if es is not None else (state in (None, 'completed'))
+    bad = (acted and not done) or r.get('refused') or r.get('skipped') or r.get('success') is False or r.get('reached') is False or r.get('released') is False
     out['ok'] = not bad
     return out
 _ns = {'call': call, 'status': status, 'log': log, 'print': log, 'math': math, 'json': json, 'result': None, '__name__': 'program'}
@@ -89,7 +93,8 @@ def definitions(definition):
                        'object pose from scene_truth) satisfies your condition; retry a grasp with adjusted poses; pick, carry and place '
                        'several objects in sequence, checking each result before the next step. Tool results inside the program are exactly '
                        'as reliable as when you call the tools yourself: check execution_status / reached / grip_state before continuing, '
-                       'and stop the program (leave the loop) when a step fails. The program consumes simulation ticks and wall time like '
+                       'and stop the program (leave the loop) when a step fails. When a limit is reached the host ends the program: the next call() does not return, '
+                       'so keep `result` up to date as you go. The program consumes simulation ticks and wall time like '
                        'the same calls made one by one.',
                        {'purpose': {'type': 'string', 'description': 'One sentence: what the program is meant to achieve and how it decides to stop.'},
                         'source': {'type': 'string', 'description': f'Python source, at most {MAX_SOURCE_CHARS} characters.'},
@@ -164,7 +169,7 @@ def run_program(tools, arguments, pump=None):
     command = sandbox_command(runner)
     (folder / 'launch.json').write_text(json.dumps({'command': command, 'purpose': arguments.get('purpose'), 'max_tool_calls': limit}, indent=1))
     allowed = {d['name'] for d in tools.definitions()} - set(BLOCKED)
-    started = time.monotonic(); calls = []; termination = None; final = {}
+    started = time.monotonic(); calls = []; termination = None; final = {}; host_stop = None; stop_ignored = False
     clock0 = tools.session.backend.physics_step()
     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
     proc._program_buffer = bytearray()
@@ -186,7 +191,17 @@ def run_program(tools, arguments, pump=None):
             elif time.monotonic() - started > WALL_LIMIT_S: stop = 'wall_limit'
             elif tools.session.is_terminal: stop = 'episode_terminal'
             if stop:
-                proc.stdin.write((json.dumps({'stop': stop}) + '\n').encode()); proc.stdin.flush(); continue
+                # v0.4.21: the host's stop is final. Until v0.4.20 the loop went on reading, so a program that caught the
+                # exception raised by call() could keep asking (each request getting a fresh compute timeout) and end as
+                # "completed". Now: tell it once, wait a bounded moment for its result and log, then end and kill it.
+                host_stop = stop
+                proc.stdin.write((json.dumps({'stop': stop}) + '\n').encode()); proc.stdin.flush()
+                line = _read_line(proc, STOP_GRACE_S)
+                try: message = json.loads(line) if line else {}
+                except ValueError: message = {}
+                if message.get('done'): final = message
+                else: stop_ignored = True
+                termination = 'stopped'; break
             t0 = time.monotonic(); tick0 = tools.session.backend.physics_step()
             if name not in allowed or not isinstance(args, dict):
                 value = {'success': False, 'error': 'tool_refused', 'code': 'tool_not_available_in_program' if name not in allowed else 'arguments_not_object',
@@ -216,7 +231,8 @@ def run_program(tools, arguments, pump=None):
     out = {'program_id': identifier, 'termination': termination, 'tool_calls_made': len(calls), 'tool_call_limit': limit,
            'calls': [_brief(c['name'], c['result']) for c in calls][-MAX_CALLS:],
            'result': final.get('result') if len(result_text) <= RESULT_CHARS else {'truncated': result_text[:RESULT_CHARS]},
-           'log': (final.get('log') or [])[-LOG_LINES:], 'error': final.get('error'), 'stopped': final.get('stopped'),
+           'log': (final.get('log') or [])[-LOG_LINES:], 'error': final.get('error'), 'stopped': host_stop or final.get('stopped'),
+           **({'stop_ignored_by_program': True} if stop_ignored else {}),
            'physics_steps': tools.session.backend.physics_step() - clock0, 'wall_seconds': round(time.monotonic() - started, 2),
            'physics_advanced': tools.session.backend.physics_step() != clock0,
            'note': 'each call went through the same tool entry as your own calls; per-call results are not repeated here beyond status lines',

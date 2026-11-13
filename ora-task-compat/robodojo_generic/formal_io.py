@@ -211,7 +211,9 @@ def read_artifact(public, name, max_bytes=65536):
     fd=os.open(public,os.O_RDONLY|os.O_DIRECTORY)
     try:
         for i,component in enumerate(raw):
-            nxt=os.open(component,os.O_RDONLY|os.O_NOFOLLOW|(os.O_DIRECTORY if i<len(raw)-1 else 0),dir_fd=fd)
+            # O_NONBLOCK (v0.4.21): opening a FIFO the CLI made in its writable folder would otherwise wait for a writer
+            # for ever, before the regular-file check below is reached. It changes nothing for regular files.
+            nxt=os.open(component,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|(os.O_DIRECTORY if i<len(raw)-1 else 0),dir_fd=fd)
             os.close(fd);fd=nxt
         import stat
         st=os.fstat(fd)

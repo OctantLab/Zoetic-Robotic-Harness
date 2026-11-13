@@ -10,8 +10,10 @@ import pytest
 import backend_isaac as B
 
 HERE = Path(__file__).resolve().parent
-#: sha256 of the class text as it stood in formal_execution.py at harness-v0.4.18 (81 lines).
-MOVED_CLASS_SHA256 = '65250820bb254b83c8094d99445dbee7f41cbd992ff2b2699297d2be5a0814cf'
+#: sha256 of the class text. Through v0.4.20 this was the text as it stood in formal_execution.py at harness-v0.4.18
+#: (65250820bb25..., moved without a change). v0.4.21 changed two things on purpose (Codex review F8): the first-met tick
+#: counts triggered condition groups too, and the readout says so. The pin now guards against unintended edits.
+MOVED_CLASS_SHA256 = 'd428e7f6584b23a00fd32383b477a267c0bb77530e33aa34520ceeb12697abfe'
 
 
 def world(groups=2, limit=5):

@@ -74,9 +74,22 @@ class ActionChannel:
             return [{'stage':s['stage'],'status':s['status'],'reason':s.get('reason'),
                 'action_id':s.get('action_id'),'result':public_feedback(s['receipt']) if s.get('receipt') else None}
                 for s in stages]
-        state['state']='running';save(self.run/'action-results'/f'{identifier}.json',state)
-        if self.capture:self.capture.active=identifier;self.capture.take(True)
+        # v0.4.21: nothing between stop.begin() and stop.end() may leave the channel taken. Until v0.4.20 the first frame
+        # was captured outside the try and the last one in the finally before stop.end(), so a failed capture or save left
+        # the action "running" for ever and every later action was refused with "another command is active".
+        capture_errors=[]
+        def frame(last):
+            if not self.capture:return
+            try:
+                if not last:self.capture.active=identifier
+                self.capture.take(True)
+            except Exception as exc:
+                capture_errors.append({'frame':'last' if last else 'first','error':repr(exc)[:300]})
+            finally:
+                if last:self.capture.active=None
         try:
+            state['state']='running';save(self.run/'action-results'/f'{identifier}.json',state)
+            frame(False)
             if is_skill:
                 if self.skill_tools is None or self.publisher is None:raise ValueError('skill coordinator is not bound')
                 def fresh():
@@ -136,10 +149,20 @@ class ActionChannel:
                 executed_physics_steps=self.session.backend.physics_step()-before,after=self.session.backend.proprioception()['end_effectors'])
             if is_skill:state['stages']=public_stages(skill_stages)
         finally:
-            if self.capture:self.capture.take(True);self.capture.active=None
-            state['wall_seconds']=time.monotonic()-self.started
-            save(self.run/'action-results'/f'{identifier}.json',state)
-            self.stop.end()
+            try:
+                frame(True)
+                state['wall_seconds']=time.monotonic()-self.started
+                if not state.get('terminal'):
+                    # only reachable when the error handling above itself failed (for example the storage is gone)
+                    state.update(state='failed',terminal=True,error={'code':'action_rejected_or_execution_failed',
+                        'detail':'The action could not be recorded; use current measured state and fresh observation.'})
+                if capture_errors:
+                    state['recording_errors']=len(capture_errors)
+                    try:save(self.run/'private-action-errors'/f'{identifier}-capture.json',{'capture_errors':capture_errors})
+                    except Exception:pass
+                save(self.run/'action-results'/f'{identifier}.json',state)
+            finally:
+                self.stop.end()
         return deepcopy(state)
 
 

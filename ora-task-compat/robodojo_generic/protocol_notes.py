@@ -1,8 +1,9 @@
 """Task protocol notes (2026-11-10): procedural conventions of the original RoboDojo tasks.
 
-User rule, 2026-11-13: the model running an experiment is not told a task's scoring conditions here; such knowledge may
-reach it only through long-term memory (the all-runs experience library). Do not add scoring conditions to this file.
-The entries below predate that rule and are kept until the user decides about them.
+User rule, 2026-11-13: the model running an experiment is not told a task's scoring or completion conditions; such
+knowledge may reach it only through long-term memory (the all-runs experience library). Since v0.4.21 these notes are
+therefore NOT given by default (`--protocol-notes` is off). The texts stay here only so that runs of v0.3.0-v0.4.20,
+which received them by default, can be reproduced with `--protocol-notes`. Do not add entries.
 
 These state *how an episode is concluded or turns are taken* (what a human
 operator would be told), read from the original task source. They give no

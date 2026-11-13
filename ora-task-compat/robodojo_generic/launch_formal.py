@@ -33,7 +33,7 @@ def main():
     p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','deepseek-flash','deepseek-v4-pro'),default='gpt-6-astra',help='policy CLI model (effort stays high). deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
     p.add_argument('--toolset',choices=('classic','composite'),default=None,help='composite (v0.3 default): grasp_and_verify / place_and_release / end_turn, idempotent gripper, reach_map cache, bounded IK retry, tick-based action deadline. classic: the v0.2 tool surface')
     p.add_argument('--harness',choices=('v1','v2'),default=None,help='deprecated alias: v1=classic, v2=composite')
-    p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=True,help='give the original tasks\' procedural conventions (return home, turn/press protocol); default on since v0.3')
+    p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=False,help='give the original tasks\' procedural conventions (return home, turn/press protocol); default on since v0.3')
     p.add_argument('--no-protocol-notes',dest='protocol_notes',action='store_false',help='v0.2 behaviour: do not tell the policy the completion/turn conventions')
     p.add_argument('--calibration-plans',default='empty_close',help='calibration mode: comma list of empty_close,width_scan,hold_carry,contact_descent,tracking,repeat_cycle,camera_check,line_motion,first_moves,table_contact,table_sweep,stop_conditions')
     p.add_argument('--no-depth',action='store_true',help='RGB-only run: no depth image is published and the depth-reading tools are withdrawn; needs --model-backends disabled')

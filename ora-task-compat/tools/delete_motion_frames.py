@@ -10,6 +10,9 @@ vids = json.loads(vr.read_text()).get('videos', [])
 ok = len(vids) == 3 and all(v.get('fully_decoded') and (r/'review-video'/v['file']).stat().st_size > 0 for v in vids)
 mapping = json.loads(vm.read_text())['mapping']; n = sum(1 for _ in open(tl))
 if not ok or len(mapping) != n or len(files) != 3*n: print('kept: coverage mismatch', r); sys.exit(0)
+# v0.4.21: the videos must also have the length of the timeline they were built from (render_review_video.py records it).
+# Reports written before v0.4.21 do not carry this check; their frames are kept until the video is rendered again.
+if not all(v.get('duration_matches_timeline') is True for v in vids): print('kept: video length not verified against the timeline', r); sys.exit(0)
 span = mapping[-1]['sim_time_s'] - mapping[0]['sim_time_s'] if len(mapping) > 1 else 0
 size = sum(f.stat().st_size for f in files)
 (r/'motion-frames-deletion.json').write_text(json.dumps({'authorized_by': 'user 2026-11-05', 'time': time.time(), 'deleted_files': len(files), 'bytes': size,

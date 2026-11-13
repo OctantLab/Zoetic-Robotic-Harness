@@ -15,8 +15,30 @@ import re
 import sys
 from pathlib import Path
 
-SKIP = re.compile(r'(wall|unix|project_seconds|compute_seconds|plan_timing|elapsed|duration_s$|sha256|_id$|^id$|^run$|path|pid|marker|'
-                  r'fingerprint|harness_commit|output_root|runtime_directory|started|finished|hostname|lease|site_cache)', re.I)
+# Field names left out of the comparison: clock times, identifiers, hashes, file locations and host bookkeeping.
+# v0.4.21: a word must be a whole "_"-separated part of the name, or the name must be one of the listed names. Until
+# v0.4.20 the words were matched anywhere in the name, so "path" also hid self_collision_path, inter_arm_collision_path,
+# path_clearance and path_used, and "lease" also hid released, place_and_release and release_fingertip_m: a release that
+# failed or a path with a collision compared as "no difference". Those fields are compared now.
+SKIP_PARTS = frozenset(('wall', 'unix', 'elapsed', 'sha256', 'pid', 'marker', 'fingerprint', 'hostname', 'lease', 'started', 'finished'))
+SKIP_NAMES = frozenset(('id', 'run', 'path', 'paths', 'project_seconds', 'compute_seconds', 'plan_timing', 'harness_commit',
+                        'harness_release', 'output_root', 'runtime_directory', 'site_cache'))
+SKIP_ENDINGS = ('_id', 'duration_s')
+
+
+def skipped(name):
+    name = str(name).lower()
+    if name in SKIP_NAMES or name.endswith(SKIP_ENDINGS) or name.startswith('/'): return True     # "/..." = a file name used as a key
+    return not SKIP_PARTS.isdisjoint(name.split('_'))
+
+
+class _Skip:
+    """SKIP.search(name) as before, for callers that use it."""
+    @staticmethod
+    def search(name): return skipped(name)
+
+
+SKIP = _Skip()
 
 
 def load(path):

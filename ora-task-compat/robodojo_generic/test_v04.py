@@ -125,4 +125,50 @@ def test_protocol_notes_do_not_state_scoring_conditions_for_xylophone():
     # v0.4.21: the lift between strikes (added in v0.4.20) was withdrawn on the user's instruction of 2026-11-13.
     import protocol_notes as N
     assert N.text('play_Xylophone') == '' and 'play_Xylophone' not in N.TASK
-    assert N.text('push_T') == N.GENERAL
+    assert N.text('push_T') == N.GENERAL                      # the old texts stay, for reproducing v0.3.0-v0.4.20 runs
+    launcher = (Path(__file__).resolve().parent / 'launch_formal.py').read_text()        # ... but are no longer given unless asked for
+    assert "'--protocol-notes',dest='protocol_notes',action='store_true',default=False" in launcher
+
+
+def test_status_needs_a_success_status_for_anything_that_went_through_the_action_channel(tmp_path):
+    # v0.4.21 (Codex review F1): planner_failed and aborted come back with action state "completed" and read as ok.
+    def acted(es, state='completed'): return {'tool_result': {}, 'action_result': {'state': state, 'result': {'execution_status': es}}}
+    cases = [acted(es) for es in ('reached', 'completed', 'planner_failed', 'aborted', 'plan_rejected', 'not_reached', 'some_new_word')]
+    cases += [acted('cancelled', 'cancelled'), {'observation_id': 'o'}, {'no_op': True}, {'reached': True}, {'released': False}]
+    out, _ = run(tmp_path, f'result = [status(r)["ok"] for r in {cases!r}]\n')
+    assert out['result'] == [True, True, False, False, False, False, False, False, True, True, True, False], out
+
+
+def test_a_program_cannot_outlive_the_hosts_stop(tmp_path):
+    # v0.4.21 (Codex review N2): a program that caught the exception raised by call() kept asking and ended "completed".
+    source = ('n = 0\nwhile True:\n    try:\n        call("move_pose", {"z": 1}); n += 1\n'
+              '    except BaseException:\n        result = n\n')
+    out, tools = run(tmp_path, source, max_tool_calls=2)
+    assert out['termination'] == 'stopped' and out['stopped'] == 'tool_call_limit' and out['stop_ignored_by_program'] is True, out
+    assert out['tool_calls_made'] == 2 and len(tools.seen) == 2 and out['wall_seconds'] < P.STOP_GRACE_S + 3
+    out, _ = run(tmp_path, 'for i in range(5):\n    call("move_pose", {"z": 1}); result = i\n', max_tool_calls=2)
+    assert out['termination'] == 'stopped' and out['stopped'] == 'tool_call_limit' and out['result'] == 1 and 'stop_ignored_by_program' not in out, out
+
+
+def test_a_malformed_tool_entry_is_refused_not_a_crash():
+    # v0.4.21 (Codex review F6)
+    import formal_cli
+    assert formal_cli.tool_entry({'name': 'observe', 'arguments': '{}'}) == ('observe', '{}', None)
+    for bad in ({}, {'name': 'observe'}, 42, 'observe', {'name': 7, 'arguments': '{}'}, None):
+        name, arguments, problem = formal_cli.tool_entry(bad)
+        assert problem and isinstance(name, str), bad
+    worker = (Path(__file__).resolve().parent / 'formal_worker.py').read_text()
+    assert "name,arguments,problem=tool_entry(tool_call)" in worker and "tool_call['name']" not in worker
+
+
+def test_read_artifact_refuses_a_fifo_without_waiting(tmp_path):
+    # v0.4.21 (Codex review F5): opening a FIFO the CLI made in its writable folder blocked the host for ever.
+    import os, threading, formal_io
+    public = tmp_path / 'public'; (public / 'work').mkdir(parents=True); os.mkfifo(public / 'work/pipe'); (public / 'work/notes.md').write_text('hello')
+    assert formal_io.read_artifact(public, '/work/notes.md')['text'] == 'hello'
+    done = []
+    def read():
+        try: formal_io.read_artifact(public, '/work/pipe')
+        except ValueError as exc: done.append(str(exc))
+    thread = threading.Thread(target=read, daemon=True); thread.start(); thread.join(3)
+    assert done == ['regular files only'], done

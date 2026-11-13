@@ -41,7 +41,9 @@ class World:
                     else:
                         w = self.object_width or 0.; self.fingers[arm] = [w/2, w/2]
                         if w: status, code = 'not_reached', 'gripper_stalled_before_target'
-                elif v == 'open': self.fingers[arm] = [.044, .044]
+                elif v == 'open':
+                    if getattr(self, 'open_stalls', False): status, code = 'not_reached', 'gripper_stalled_before_target'
+                    else: self.fingers[arm] = [.044, .044]
         res = {'action_id': 'a-' + uuid.uuid4().hex[:6], 'state': state, 'executed_physics_steps': steps}
         if state == 'completed': res['result'] = {'action': name, 'execution_status': status, 'failure_code': code}
         else: res['error'] = {'code': 'action_rejected_or_execution_failed'}
@@ -262,3 +264,17 @@ def test_recover_pose_reports_what_the_way_home_costs():
     c.p = dict(c.p, motion={k: v for k, v in c.p['motion'].items() if k != 'recover_rad_per_tick'})
     assert c.recover({'targets': {'left': 'home'}})['recover_cost']['estimated_ticks'] == 'unknown'      # no measured rate: not guessed
     assert 'recover_cost' not in c.recover({'targets': {'left': 'previous'}})                               # only the way home is estimated
+
+
+def test_place_and_release_does_not_claim_a_release_or_retreat_when_the_gripper_did_not_open():
+    # v0.4.21 (Codex review F2): open ended not_reached, the tool still retreated and reported released=true.
+    w, t, c = make(); w.object_width = .03; w.contact_z = .82
+    c.grasp_and_verify({'arm': 'left'}); w.calls.clear(); w.open_stalls = True
+    r = c.place_and_release({'arm': 'left', 'target_xy': [0., 0.], 'support_surface_z_m': .78, 'fingertip_offset_m': 0., 'held_below_fingertip_m': .04})
+    assert r['released'] is False and r['retreated'] is False and r['reason'].startswith('open_not_confirmed:gripper_stalled'), r
+    assert r['finger_gap_after_open_command_m'] == r['finger_gap_before_open_m'] and c.interrupt_round
+    opened = names(w).index('set_gripper')
+    assert not any(n in ('move_pose', 'move_to') for n in names(w)[opened + 1:]), names(w)       # nothing moved after the failed open
+    w.open_stalls = False; w.calls.clear(); c.interrupt_round = None
+    r = c.place_and_release({'arm': 'left', 'target_xy': [0., 0.], 'support_surface_z_m': .78, 'fingertip_offset_m': 0., 'held_below_fingertip_m': .04})
+    assert r['released'] is True and r['retreated'] is True, r
