@@ -38,14 +38,14 @@ def main():
     import private_marker
     if json.loads((run/'config.json').read_text()).get('private_marker_test'):private_marker.enable(run)
     from adapter import make_session
-    from formal_execution import ActionChannel,Recorder,OfflineEvaluation
+    from formal_execution import ActionChannel,Recorder
     from formal_tools import TaskTools
     session=None;recorder=None;guard=None;calls=[];code=1;report={'mode':args.mode,'passed':False}
     try:
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
         # T2 backend, forwarding only; attached before any harness object exists (steps 2-3 read time/budget/robot state through it). Host face stays here.
         import backend_isaac;_policy_backend,_host_backend=backend_isaac.attach(session,run,args.mode)
-        guard=OfflineEvaluation(session);recorder=Recorder(run,session,_host_backend)
+        guard=_host_backend.start_scoring();recorder=Recorder(run,session,_host_backend)
         channel=ActionChannel(run,session);channel.capture=recorder
         # v0.4 host-side motion options. Robot-only; the table plane comes from workstation.py (scene only in a truth run).
         _cfg=session.config;_env=session.environment;_motion={'line_motion':None}

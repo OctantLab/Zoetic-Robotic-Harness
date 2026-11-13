@@ -25,7 +25,7 @@ from test_backend import _session  # noqa: E402  (same fake session as the step-
 
 PATTERNS = {'clock': r'\._clock\(', 'proprioception': r'\._proprioception\(', 'take_action_cnt': r'\btake_action_cnt\b',
             'step_lim': r'\bstep_lim\b', 'joint_vel': r'\bjoint_vel\b', 'applied_torque': r'\bapplied_torque\b'}
-EXEMPT = {'backend_isaac.py', 'backend_protocol.py'}
+EXEMPT = {'backend_isaac.py', 'backend_protocol.py', 'backend_isaac_scoring.py'}   # backend side (scoring moved there in step 7)
 
 #: file -> {substring of the matching line: (number of matching lines, reason)}.
 ALLOWED = {
@@ -46,11 +46,6 @@ ALLOWED = {
         'self.s._proprioception()': (1, 'bench mode (D*), host-only script; not in the step-2/3 file list'),
         'self.s._clock()': (11, 'bench timing (D*), host-only script; not in the step-2/3 file list'),
         'session._clock()': (2, 'bench timing (D*), host-only script; not in the step-2/3 file list'),
-    },
-    # --- host scoring: per-tick terminal rule (A2, HostPrivate.scoring / EpisodeLimits, step 7) ----------------------
-    'formal_execution.py': {
-        'if int(self.env.take_action_cnt[0])>=int(self.env.step_lim):': (1, 'OfflineEvaluation.public_budget_only, installed as '
-            'env.advance_official_terminal and run by ORA every tick: host scoring/terminal rule, moves in step 7'),
     },
     # --- before backend_isaac.attach --------------------------------------------------------------------------------
     'adapter.py': {
@@ -102,8 +97,8 @@ def test_migrated_modules_have_no_direct_reads_at_all():
     found = _matches()
     for name in ('formal_io.py', 'formal_tools.py', 'program_tools.py', 'line_motion.py', 'composite_tools.py', 'pinch_tools.py'):
         assert name not in found, found.get(name)
-    # formal_execution keeps only the per-tick scoring rule; formal_worker only the limit set-up / writes
-    assert [hits for _, _, hits in found['formal_execution.py']] == [['take_action_cnt', 'step_lim']]
+    # formal_execution has none left (the per-tick scoring rule moved to the backend in step 7); formal_worker only the limit set-up / writes
+    assert 'formal_execution.py' not in found
     assert all('_env.step_lim' in line or line.startswith('#') for _, line, _ in found['formal_worker.py'])
 
 

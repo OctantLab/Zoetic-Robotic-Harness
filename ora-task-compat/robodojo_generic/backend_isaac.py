@@ -22,9 +22,9 @@ COVERAGE = {'describe': 'forwarding', 'observe': 'forwarding', 'proprioception':
             'hold': 'forwarding', 'retain_arm_target': 'forwarding', 'idle_begin': 'forwarding', 'idle_pump': 'forwarding', 'idle_end': 'forwarding',
             'kinematics': 'not_yet (step 10)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding',
             'physics_step': 'forwarding', 'backend_seconds': 'forwarding'}
-HOST_COVERAGE = {'scoring': 'not_yet (step 7)', 'physics_record': 'in_backend (subscribe_physics, object_poses)', 'motion_camera': 'in_backend (camera_frames)',
+HOST_COVERAGE = {'scoring': 'in_backend (start_scoring; backend_isaac_scoring.py)', 'physics_record': 'in_backend (subscribe_physics, object_poses)', 'motion_camera': 'in_backend (camera_frames)',
                  'scene_truth': 'not_yet (step 12)', 'task_events': 'not_yet (step 11)', 'bench': 'not_yet (step 2)',
-                 'receipt_hooks': 'not_yet (step 7)'}
+                 'receipt_hooks': 'in_backend (set by start_scoring)'}
 CAMERAS = ('head', 'left_wrist', 'right_wrist')
 
 
@@ -192,6 +192,13 @@ class IsaacHostPrivate:
     def describe(self):
         return {'protocol': P.PROTOCOL_VERSION, 'kind': IsaacRobodojoBackend.kind, 'members': dict(HOST_COVERAGE),
                 'visibility': 'host only; never passed to TaskTools'}
+
+    def start_scoring(self):
+        """Begin private scoring for this episode (T2 step 7): the original reward manager keeps running every tick, online
+        reads of it are refused, and ``finish()`` on the returned object reads the original result once at the end."""
+        from backend_isaac_scoring import OfflineEvaluation
+        self.scoring = OfflineEvaluation(self._session)
+        return self.scoring
 
     def subscribe_physics(self, callback, priority=0):
         """Call ``callback()`` after every physics step (250 Hz), in priority order, then in subscription order (T2 step 6).
