@@ -107,6 +107,17 @@ def test_connected_components():
     assert labels[3] == labels[4] == 1 and labels[5] == 2
 
 
+def test_convex_hull_small_exact_and_large_within_a_column():
+    square = np.array([[0, 0], [1, 0], [1, 1], [0, 1], [0.5, 0.5], [0.2, 0.9]])
+    hull = g.convex_hull_2d(square)
+    assert len(hull) == 4 and g.inside_convex(square, hull, 1e-12).all()
+    assert not g.inside_convex(np.array([[1.2, 0.5]]), hull)[0]
+    pts = np.random.default_rng(0).normal(size=(50000, 2))
+    big = g.convex_hull_2d(pts)
+    assert g.inside_convex(pts, big, np.ptp(pts[:, 0]) / 1000).all()
+    assert not g.inside_convex(pts, big, -0.5).all()
+
+
 def test_backproject_project_round_trip():
     depth = np.full((480, 640), 1.3, dtype=np.float32)
     pts, v, u = g.backproject(depth, K_HEAD)
@@ -195,6 +206,34 @@ def test_fusion_under_assumed_sensor_noise_and_pose_error():
         assert b is not None and abs(b.height_m - (hi[2] - TABLE_Z)) < 0.012
 
 
+def test_plane_alignment_recovers_a_known_pose_error():
+    frames = scene_frames([RED, GREEN, BLUE])
+    wrong = np.eye(4)
+    wrong[:3, :3] = g.look_at((0, 0, 0), (0.0, np.sin(np.radians(0.6)), -np.cos(np.radians(0.6))))[:3, :3] @ \
+        g.look_at((0, 0, 0), (0, 0, -1))[:3, :3].T                 # 0.6 degree tilt about x
+    wrong[:3, 3] = (0.0, 0.0, 0.007)                               # and 7 mm too high
+    frames[1].T_base_cam = wrong @ frames[1].T_base_cam
+    off = fusion.fuse(frames, plane_align=False, reference_frame_id='head')
+    on = fusion.fuse(frames, reference_frame_id='head')
+    info = next(s['plane_alignment'] for s in on.frames if s['frame_id'] == 'side_l')
+    assert info['applied'] and 0.4 < info['tilt_deg'] < 0.8
+    red_off, red_on = blob_near(off, (-0.2, 0.0), 0.04), blob_near(on, (-0.2, 0.0), 0.04)
+    assert red_on.cross_view_residual_m < 0.5 * red_off.cross_view_residual_m
+    assert abs(red_on.height_m - 0.08) < 0.006
+    assert next(s['plane_alignment'] for s in on.frames if s['frame_id'] == 'side_r').get('reason') == 'views already agree'
+
+
+def test_large_flat_object_is_not_mistaken_for_a_pose_error():
+    slab = ((-0.30, -0.15, TABLE_Z), (0.30, 0.20, TABLE_Z + 0.015), (30, 30, 120))     # low and wide, fills a close view
+    close = g.look_at((0.0, -0.05, TABLE_Z + 0.35), (0.0, 0.02, TABLE_Z))
+    frames = scene_frames([slab], cams=(('head', K_HEAD, HEAD), ('close', K_WRIST, close)))
+    result = fusion.fuse(frames, reference_frame_id='head')
+    info = next(s['plane_alignment'] for s in result.frames if s['frame_id'] == 'close')
+    assert not info['applied']
+    b = blob_near(result, (0.0, 0.025), 0.03)
+    assert b is not None and abs(b.height_m - 0.015) < 0.004
+
+
 def test_plane_without_up_hint():
     result = fusion.fuse(scene_frames([RED]), up=None)
     assert abs(abs(result.plane.offset) - TABLE_Z) < 0.003 and abs(result.plane.normal[2]) > 0.999
@@ -269,6 +308,21 @@ def make_rig(urdf):
                  T_tip_cam=T_TIP_CAM, finger_joints=['slide_a', 'slide_b'])
     return Rig(reference_frame='test', arms={'left': arm}, fixed_cameras={'head': HEAD},
                workspace_lo=(-1.0, -1.0, 0.0), workspace_hi=(1.0, 1.0, 2.0))
+
+
+def test_work_volume_keeps_the_floor_out(urdf):
+    rig = make_rig(urdf)
+    rig.workspace_lo = rig.workspace_hi = None
+    lo, hi, source = rig.work_volume()
+    assert 'reach' in source and lo[2] > 0.2 and hi[2] > TABLE_Z + 0.5
+    assert lo[0] < -0.9 and hi[0] > 0.3 and lo[1] < -1.0 and hi[1] > 0.2
+    # a floor far larger than the table, seen by every camera, must not be taken for the support plane
+    floor = ((-3.0, -3.0, -0.02), (3.0, 3.0, 0.0), (90, 90, 90))
+    small_table = ((-0.45, -0.35, TABLE_Z - 0.04), (0.25, 0.25, TABLE_Z), (120, 70, 40))
+    frames = [synthetic.make_frame(n, n, [floor, RED], K, T, table=small_table)
+              for n, K, T in (('head', K_HEAD, HEAD), ('side_l', K_WRIST, SIDE_L), ('side_r', K_WRIST, SIDE_R))]
+    result = fusion.fuse(frames, region_lo_m=lo.tolist(), region_hi_m=hi.tolist())
+    assert abs(result.plane.offset - TABLE_Z) < 0.003 and blob_near(result, (-0.2, 0.0)) is not None
 
 
 # ------------------------------------------------------------------ view planning

@@ -60,6 +60,28 @@ class Rig:
     workspace_hi: tuple = None
     sources: dict = field(default_factory=dict)   # where each number came from
 
+    def work_volume(self, below_base_fraction=0.4):
+        """Axis-aligned box the arms can reach, for limiting fusion to the robot's own workspace.
+
+        The declared workspace wins when set. Otherwise: every arm base, grown sideways and
+        upward by that arm's reach (sum of its link offsets) and downward by a fraction of it.
+        Built from the robot's design and mounting only; nothing about the scene.
+        Returns (lo, hi, source).
+        """
+        if self.workspace_lo is not None and self.workspace_hi is not None:
+            return np.array(self.workspace_lo, dtype=np.float64), np.array(self.workspace_hi, dtype=np.float64), 'declared workspace'
+        up = np.asarray(self.up, dtype=np.float64)
+        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+        for a in self.arms.values():
+            reach = float(sum(np.linalg.norm(j.origin[:3, 3]) for j in a.arm.chain))
+            if a.T_tip_cam is not None:
+                reach += float(np.linalg.norm(a.T_tip_cam[:3, 3]))
+            base = a.T_ref_base[:3, 3]
+            side = reach * (1 - np.abs(up))
+            lo = np.minimum(lo, base - side - below_base_fraction * reach * np.abs(up))
+            hi = np.maximum(hi, base + side + reach * np.abs(up))
+        return lo, hi, 'arm bases grown by arm reach (robot design and mounting only)'
+
     def arm_of_camera(self, camera):
         for a in self.arms.values():
             if a.camera == camera:

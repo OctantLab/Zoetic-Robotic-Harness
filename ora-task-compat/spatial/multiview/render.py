@@ -181,6 +181,38 @@ def top_view(result, size=(640, 480), bounds=None, margin_m=0.05):
     return img, mapping
 
 
+def preview(result, K, T_base_cam, size=(640, 480), label='PREVIEW'):
+    """What a camera at T_base_cam would roughly see, drawn from the fused points alone.
+
+    Only surfaces some earlier view already measured can appear; everything else stays
+    dark. It shows where a planned view points, not what it will newly reveal.
+    """
+    w, h = size
+    img = np.zeros((h, w, 3), dtype=np.uint8)
+    img[:] = UNSEEN_GROUND
+    cam = g.transform(g.invert(T_base_cam), result.points)
+    u, v, z = g.project(cam, K)
+    ok = (z > 0.02) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
+    order = np.argsort(-z[ok])                           # nearest written last
+    uu, vv, zz = u[ok][order], v[ok][order], z[ok][order]
+    colours = result.colors[ok][order] if result.colors is not None else np.full((len(uu), 3), 200, dtype=np.uint8)
+    splat = np.clip(np.ceil(result.params['voxel_m'] * K[0, 0] / zz), 1, 12).astype(np.int64)
+    for size_px in np.unique(splat):
+        m = splat == size_px
+        for dy in range(size_px):
+            for dx in range(size_px):
+                r2 = np.clip(np.rint(vv[m]).astype(np.int64) + dy - size_px // 2, 0, h - 1)
+                c2 = np.clip(np.rint(uu[m]).astype(np.int64) + dx - size_px // 2, 0, w - 1)
+                img[r2, c2] = colours[m]
+    for b in result.blobs:
+        bu, bv, bz = g.project(g.transform(g.invert(T_base_cam), b.centroid[None]), K)
+        if bz[0] > 0 and 0 <= bu[0] < w and 0 <= bv[0] < h:
+            draw_ring(img, bu[0], bv[0], 9, MARK, thickness=2)
+            draw_text(img, bu[0] + 12, bv[0] - 8, str(b.blob_id), color=MARK)
+    draw_text(img, 4, 4, label, color=(255, 255, 255))
+    return img
+
+
 def collage(frames, result, tile=(640, 480), columns=2, top_bounds=None):
     """All views plus the top view in a grid. Returns (image, layout dict)."""
     tw, th = tile

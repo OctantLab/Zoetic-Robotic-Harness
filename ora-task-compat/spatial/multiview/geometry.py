@@ -305,16 +305,27 @@ def plane_basis(normal, prefer_x=(1.0, 0.0, 0.0)):
 
 
 def convex_hull_2d(points):
-    """Andrew's monotone chain; returns hull vertices counter-clockwise."""
+    """Andrew's monotone chain; returns hull vertices counter-clockwise.
+
+    Above 2000 points the input is first thinned to the lowest and highest point of each
+    of 1000 columns, so the hull can fall short of the exact one by up to one column
+    width (a thousandth of the x extent)."""
     pts = np.unique(np.round(np.asarray(points, dtype=np.float64), 6), axis=0)
     if len(pts) < 3:
         return pts
-    pts = pts[np.lexsort((pts[:, 1], pts[:, 0]))]
+    if len(pts) > 2000:
+        col = np.floor((pts[:, 0] - pts[:, 0].min()) / max(np.ptp(pts[:, 0]) / 1000.0, 1e-9)).astype(np.int64)
+        order = np.lexsort((pts[:, 1], col))
+        first = np.concatenate([[True], col[order][1:] != col[order][:-1]])
+        last = np.concatenate([first[1:], [True]])
+        pts = np.unique(pts[order][first | last], axis=0)
+    pts = pts[np.lexsort((pts[:, 1], pts[:, 0]))].tolist()
 
     def half(seq):
         out = []
         for p in seq:
-            while len(out) >= 2 and np.cross(out[-1] - out[-2], p - out[-2]) <= 0:
+            while len(out) >= 2 and ((out[-1][0] - out[-2][0]) * (p[1] - out[-2][1])
+                                     - (out[-1][1] - out[-2][1]) * (p[0] - out[-2][0])) <= 0:
                 out.pop()
             out.append(p)
         return out
@@ -343,6 +354,11 @@ def points_in_boxes(points, boxes):
     """True for points inside any oriented box (T_base_box, lo, hi)."""
     inside = np.zeros(len(points), dtype=bool)
     for T, lo, hi in boxes:
-        local = (points - T[:3, 3]) @ T[:3, :3]
-        inside |= np.all((local >= lo) & (local <= hi), axis=1)
+        corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+        world = corners @ T[:3, :3].T + T[:3, 3]
+        near = np.nonzero(np.all((points >= world.min(axis=0)) & (points <= world.max(axis=0)), axis=1))[0]
+        if not len(near):
+            continue
+        local = (points[near] - T[:3, 3]) @ T[:3, :3]
+        inside[near[np.all((local >= lo) & (local <= hi), axis=1)]] = True
     return inside

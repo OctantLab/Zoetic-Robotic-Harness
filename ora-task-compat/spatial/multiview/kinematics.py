@@ -98,6 +98,7 @@ class Arm:
         self.lower = np.array([j.lower for j in self.active])
         self.upper = np.array([j.upper for j in self.active])
         self._bounds = {}
+        self.unread_meshes = []
 
     @property
     def dof(self):
@@ -182,7 +183,7 @@ class Arm:
         return q, False, perr, rerr
 
     # ------------------------------------------------------------ robot body
-    def link_boxes(self, q, T_ref_base=None, extra=None, margin=0.015, mesh_scale=1.0):
+    def link_boxes(self, q, T_ref_base=None, extra=None, margin=0.015, mesh_scale=1.0, fallback_half_m=0.05):
         """Oriented boxes (T_ref_box, lo, hi) around each link's visual mesh, grown by `margin`.
 
         From the manufacturer meshes named in the URDF: a coarse envelope for
@@ -198,7 +199,12 @@ class Arm:
                     continue
                 path = (self.urdf_path.parent / mesh.get('filename')).resolve()
                 if path not in self._bounds:
-                    self._bounds[path] = stl_bounds(path)
+                    try:
+                        self._bounds[path] = stl_bounds(path)
+                    except (OSError, ValueError, struct.error):
+                        # Not an STL this reader understands (e.g. GLB): fall back to a fixed box at the link.
+                        self._bounds[path] = (np.full(3, -fallback_half_m), np.full(3, fallback_half_m))
+                        self.unread_meshes.append(path.name)
                 lo, hi = self._bounds[path]
                 scale = np.array([float(v) for v in mesh.get('scale', '1 1 1').split()]) * mesh_scale
                 lo, hi = np.minimum(lo * scale, hi * scale), np.maximum(lo * scale, hi * scale)

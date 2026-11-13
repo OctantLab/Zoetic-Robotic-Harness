@@ -32,6 +32,7 @@ DEFAULTS = {
     'plane_align': True,          # tilt/shift each view so its own support plane meets the reference view's
     'plane_align_max_tilt_deg': 2.0,
     'plane_align_max_shift_m': 0.02,
+    'plane_align_min_m': 0.0015,  # smaller disagreements are left alone
     'reference_frame_id': None,   # view whose pose the others are aligned to; default: most plane points
 }
 
@@ -77,43 +78,80 @@ def _noise_coefficient(pts, z, plane):
     return float(1.4826 * np.median(np.abs(r - np.median(r))))
 
 
-def _plane_correction(pts, plane, p):
-    """Small rigid correction that puts this view's own support plane onto the reference plane.
-    Fixes height and tilt disagreement between views (3 of 6 degrees of freedom); a sideways
-    shift or a turn about the plane normal cannot be seen from a plane and is left alone."""
-    res = plane.height(pts)
-    band = np.abs(res) < 0.03
-    info = {'applied': False, 'plane_points': int(band.sum())}
-    if band.sum() < 2000:
-        info['reason'] = 'too few points on the support plane'
+def _height_map(pts, plane, u, v, cell):
+    """Mean height above the plane per (u, v) cell, for points near the plane."""
+    h = plane.height(pts)
+    band = np.abs(h) < 0.03
+    if not band.any():
+        return np.zeros(0, dtype=np.int64), np.zeros(0), np.zeros(0)
+    ij = np.floor(np.stack([pts[band] @ u, pts[band] @ v], axis=1) / cell).astype(np.int64)
+    keys, inv, counts = np.unique(g.pack(ij), return_inverse=True, return_counts=True)
+    return keys, np.bincount(inv, weights=h[band], minlength=len(keys)) / counts, counts
+
+
+def _plane_correction(ref_pts, pts, plane, p, cell=0.02):
+    """Small rigid correction from where this view and the reference view measure the SAME ground.
+
+    Per 2 cm cell seen by both views near the support plane, compare the two heights and fit
+    a tilted offset to the differences. Comparing the same cells (rather than fitting each
+    view's own plane) keeps a large flat object in one view from being mistaken for a
+    calibration error. Fixes height and tilt (3 of 6 degrees of freedom); a sideways shift
+    or a turn about the plane normal cannot be seen this way and is left alone.
+    """
+    u, v = g.plane_basis(plane.normal)
+    rk, rh, rc = _height_map(ref_pts, plane, u, v, cell)
+    ok, oh, oc = _height_map(pts, plane, u, v, cell)
+    info = {'applied': False}
+    if not len(rk) or not len(ok):
+        info['reason'] = 'no ground seen by both views'
         return None, info
-    own = pts[band]
-    for _ in range(3):
-        n, d = g.fit_plane_svd(own)
-        if n @ plane.normal < 0:
-            n, d = -n, -d
-        r = own @ n - d
-        keep = np.abs(r) < max(3 * 1.4826 * np.median(np.abs(r)), 0.002)
-        own = own[keep]
-    span = np.ptp(own, axis=0)
-    centre = own.mean(axis=0)
-    tilt = float(np.degrees(np.arccos(np.clip(n @ plane.normal, -1, 1))))
-    shift = float(plane.height(centre[None])[0])        # this view's plane sits this far above the reference
-    info.update(tilt_deg=round(tilt, 4), shift_m=round(shift, 5))
-    if np.sort(span)[1] < 0.15:
-        info['reason'] = 'plane patch too small to trust its tilt'
+    pos = np.searchsorted(rk, ok)
+    pos[pos >= len(rk)] = len(rk) - 1
+    both = (rk[pos] == ok) & (oc >= 5) & (rc[pos] >= 5)
+    info['shared_cells'] = int(both.sum())
+    if both.sum() < 60:
+        info['reason'] = 'too little ground seen by both views'
         return None, info
-    if tilt > p['plane_align_max_tilt_deg'] or abs(shift) > p['plane_align_max_shift_m']:
+    centres = (g.unpack(ok[both], 2) + 0.5) * cell
+    diff = oh[both] - rh[pos[both]]
+    mean = centres.mean(axis=0)
+    A = np.column_stack([np.ones(len(diff)), centres - mean])
+    use = np.ones(len(diff), dtype=bool)
+    tilt_ok = True
+    for _ in range(5):
+        spread = centres[use].std(axis=0)
+        tilt_ok = bool(spread.min() >= 0.04)                       # a thin strip cannot fix a tilt
+        cols = slice(0, 3) if tilt_ok else slice(0, 1)
+        coef = np.zeros(3)
+        coef[cols] = np.linalg.lstsq(A[use][:, cols], diff[use], rcond=None)[0]
+        r = diff - A @ coef
+        use = np.abs(r) < max(2.5 * 1.4826 * np.median(np.abs(r[use])), 0.001)
+        if use.sum() < 40:
+            info['reason'] = 'the two views do not agree on a consistent offset'
+            return None, info
+    a, b, c = coef
+    tilt = float(np.degrees(np.arctan(np.hypot(b, c))))
+    extent = float(np.ptp(centres[use], axis=0).max())
+    info.update(tilt_deg=round(tilt, 4), shift_m=round(float(a), 5), cells_used=int(use.sum()),
+                residual_rms_m=round(float(np.sqrt(np.mean(r[use] ** 2))), 5), tilt_estimated=tilt_ok)
+    if abs(a) < p['plane_align_min_m'] and np.tan(np.radians(tilt)) * extent < p['plane_align_min_m']:
+        info['reason'] = 'views already agree'
+        return None, info
+    if tilt > p['plane_align_max_tilt_deg'] or abs(a) > p['plane_align_max_shift_m']:
         info['reason'] = 'disagreement beyond the allowed correction: check the camera pose'
         return None, info
-    axis = np.cross(n, plane.normal)
+    n = plane.normal
+    n_other = -b * u - c * v + n
+    n_other /= np.linalg.norm(n_other)
+    centre = mean[0] * u + mean[1] * v + (plane.offset + a) * n
     C = np.eye(4)
+    axis = np.cross(n_other, n)
     if np.linalg.norm(axis) > 1e-12:
         axis /= np.linalg.norm(axis)
-        a = np.radians(tilt)
+        ang = np.radians(tilt)
         Kx = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
-        C[:3, :3] = np.eye(3) + np.sin(a) * Kx + (1 - np.cos(a)) * (Kx @ Kx)
-    C[:3, 3] = centre - C[:3, :3] @ centre - shift * plane.normal     # rotate about the patch centre, then drop onto the plane
+        C[:3, :3] = np.eye(3) + np.sin(ang) * Kx + (1 - np.cos(ang)) * (Kx @ Kx)
+    C[:3, 3] = centre - C[:3, :3] @ centre - a * n          # turn about the shared patch centre, then drop by the offset
     info['applied'] = True
     return C, info
 
@@ -149,7 +187,16 @@ def _look(frame, pts):
     return ui, vi, z, inside
 
 
-def _carve(frames, pts, mask, p):
+def _aux(frame, cache):
+    """Per-frame depth helpers, computed once: nearest surface in a 5x5 window, and pixels
+    whose 3x3 neighbourhood is one continuous surface."""
+    if frame.frame_id not in cache:
+        near1, far1 = g.min_filter(frame.depth_m, 1), g.max_filter(frame.depth_m, 1)
+        cache[frame.frame_id] = {'near': g.min_filter(frame.depth_m, 2), 'continuous': (far1 - near1) < 0.02}
+    return cache[frame.frame_id]
+
+
+def _carve(frames, pts, mask, p, cache):
     """Voxels a strictly newer view sees through are removed (the scene changed);
     voxels a same-moment view sees through are only counted (noise or thin edges)."""
     times = np.array([f.time_s for f in frames])
@@ -166,7 +213,7 @@ def _carve(frames, pts, mask, p):
         idx = np.nonzero(not_seen)[0]
         ui, vi, z, inside = _look(f, pts[idx])
         idx, ui, vi, z = idx[inside], ui[inside], vi[inside], z[inside]
-        near = g.min_filter(f.depth_m, 2)[vi, ui]         # nearest surface around that pixel
+        near = _aux(f, cache)['near'][vi, ui]              # nearest surface around that pixel
         through = np.isfinite(near) & (near > z + p['carve_tolerance_m'])
         newer = times[i] > latest_support[idx] + p['static_window_s']
         remove[idx[through & newer]] = True
@@ -220,8 +267,10 @@ def _view_status(frame, bit_seen, pts, p):
     return 'not_resolved'
 
 
-def _cross_view_residual(frames, mask, pts, p):
-    """Median |depth disagreement| where one view's points are re-observed by another view."""
+def _cross_view_residual(frames, mask, pts, p, cache):
+    """Median |depth disagreement| where one view's points are re-observed by another view.
+    Uses interpolated depth and skips depth edges, so it measures how well the views line
+    up rather than how steep the surface is."""
     res = []
     for i in range(len(frames)):
         seen_i = (mask >> np.uint64(i)) & np.uint64(1) == 1
@@ -230,9 +279,20 @@ def _cross_view_residual(frames, mask, pts, p):
         for j, f in enumerate(frames):
             if j == i or ((mask >> np.uint64(j)) & np.uint64(1) == 1).sum() < p['seen_min_voxels']:
                 continue
-            ui, vi, z, inside = _look(f, pts[seen_i])
-            d = f.depth_m[vi[inside], ui[inside]].astype(np.float64)
-            r = d - z[inside]
+            cam = g.transform(g.invert(f.T_base_cam), pts[seen_i])
+            u, v, z = g.project(cam, f.K)
+            w, h = f.size
+            ok = (z > 1e-6) & (u >= 0) & (u < w - 1) & (v >= 0) & (v < h - 1)
+            u, v, z = u[ok], v[ok], z[ok]
+            u0, v0 = np.floor(u).astype(np.int64), np.floor(v).astype(np.int64)
+            cont = _aux(f, cache)['continuous']
+            good = cont[v0, u0] & cont[v0 + 1, u0 + 1]
+            u, v, z, u0, v0 = u[good], v[good], z[good], u0[good], v0[good]
+            du, dv = u - u0, v - v0
+            d = f.depth_m.astype(np.float64)
+            interp = (d[v0, u0] * (1 - du) * (1 - dv) + d[v0, u0 + 1] * du * (1 - dv)
+                      + d[v0 + 1, u0] * (1 - du) * dv + d[v0 + 1, u0 + 1] * du * dv)
+            r = interp - z
             r = r[np.isfinite(r) & (np.abs(r) < p['agree_tolerance_m'])]
             if len(r) >= p['seen_min_voxels']:
                 res.append(np.abs(r))
@@ -267,34 +327,33 @@ def fuse(frames, **overrides):
     if len({f.frame_id for f in frames}) != len(frames):
         raise ValueError('frame ids must be unique')
     frames = list(frames)
-    state = _build(frames, p)
+    cache = {}
+    state = _build(frames, p, cache)
     alignment = [None] * len(frames)
     if p['plane_align'] and len(frames) > 1 and state['plane'] is not None:
-        counts = [int((np.abs(state['plane'].height(pf[0])) < p['plane_tolerance_m']).sum()) if len(pf[0]) else 0
+        plane0 = state['plane']
+        counts = [int((np.abs(plane0.height(pf[0])) < p['plane_tolerance_m']).sum()) if len(pf[0]) else 0
                   for pf in state['per_frame']]
         ids = [f.frame_id for f in frames]
         ref = ids.index(p['reference_frame_id']) if p['reference_frame_id'] in ids else int(np.argmax(counts))
-        ref_pts = state['per_frame'][ref][0]
-        found = _find_plane(ref_pts, p, frames[ref].T_base_cam[:3, 3]) if len(ref_pts) else (None, None)
-        if found[0] is not None:
-            aligned, changed = [], False
-            for i, f in enumerate(frames):
-                if i == ref:
-                    alignment[i] = {'applied': False, 'reference': True}
-                    aligned.append(f)
-                    continue
-                C, info = _plane_correction(state['per_frame'][i][0], found[0], p) if len(state['per_frame'][i][0]) \
-                    else (None, {'applied': False, 'reason': 'no points'})
-                alignment[i] = info
-                if C is not None:
-                    changed = True
-                    aligned.append(dataclasses.replace(f, T_base_cam=C @ f.T_base_cam,
-                                                       robot_boxes=[(C @ T, lo, hi) for T, lo, hi in f.robot_boxes]))
-                else:
-                    aligned.append(f)
-            if changed:
-                frames = aligned
-                state = _build(frames, p)
+        aligned, changed = [], False
+        for i, f in enumerate(frames):
+            if i == ref:
+                alignment[i] = {'applied': False, 'reference': True}
+                aligned.append(f)
+                continue
+            C, info = _plane_correction(state['per_frame'][ref][0], state['per_frame'][i][0], plane0, p) \
+                if len(state['per_frame'][i][0]) else (None, {'applied': False, 'reason': 'no points'})
+            alignment[i] = info
+            if C is not None:
+                changed = True
+                aligned.append(dataclasses.replace(f, T_base_cam=C @ f.T_base_cam,
+                                                   robot_boxes=[(C @ T, lo, hi) for T, lo, hi in f.robot_boxes]))
+            else:
+                aligned.append(f)
+        if changed:
+            frames = aligned
+            state = _build(frames, p, cache)
     warnings, summaries = state['warnings'], state['summaries']
     pts, colors, mask, keys, flagged = state['pts'], state['colors'], state['mask'], state['keys'], state['flagged']
     plane, plane_inl = state['plane'], state['plane_inl']
@@ -355,14 +414,14 @@ def fuse(frames, **overrides):
                 if order >= p['max_blobs']:
                     warnings.append('more than %d blobs; smaller ones omitted' % p['max_blobs'])
                     break
-                blobs.append(_describe(order, member, frames, pts, colors, mask, flagged, plane, uv, h, p))
+                blobs.append(_describe(order, member, frames, pts, colors, mask, flagged, plane, uv, h, p, cache))
                 blob_of_point[member] = order
                 order += 1
     return FusionResult(points=pts, colors=colors, view_mask=mask, plane=plane, blobs=blobs, frames=summaries,
                         params=_public_params(p), warnings=warnings, blob_of_point=blob_of_point, used_frames=frames)
 
 
-def _build(frames, p):
+def _build(frames, p, cache):
     """Back-project, voxelise, merge, carve and find the plane for the given camera poses."""
     warnings, summaries, tables, per_frame = [], [], [], []
     for f in frames:
@@ -385,7 +444,7 @@ def _build(frames, p):
     keys, pts, colors, mask = _merge(tables)
     flagged = np.zeros(len(pts), dtype=bool)
     if len(frames) > 1 and len(pts):
-        remove, flagged = _carve(frames, pts, mask, p)
+        remove, flagged = _carve(frames, pts, mask, p, cache)
         if remove.any():
             warnings.append('%d fused points removed: a newer view sees through them (scene changed between captures)'
                             % int(remove.sum()))
@@ -402,7 +461,7 @@ def _build(frames, p):
             'colors': colors, 'mask': mask, 'flagged': flagged, 'plane': plane, 'plane_inl': plane_inl}
 
 
-def _describe(blob_id, member, frames, pts, colors, mask, flagged, plane, uv, h, p):
+def _describe(blob_id, member, frames, pts, colors, mask, flagged, plane, uv, h, p, cache):
     bp = pts[member]
     centre2 = uv[member].mean(axis=0)
     d2 = uv[member] - centre2
@@ -420,13 +479,15 @@ def _describe(blob_id, member, frames, pts, colors, mask, flagged, plane, uv, h,
         status = _view_status(f, bit, bp, p)
         views[f.frame_id] = {'camera': f.camera, 'status': status, 'voxels': int(bit.sum())}
         if status == 'seen':
+            rng = float(np.linalg.norm(f.T_base_cam[:3, 3] - centre))
+            views[f.frame_id].update(range_m=round(rng, 3), mm_per_pixel=round(1000 * rng / float(f.K[0, 0]), 2))
             d = f.T_base_cam[:3, 3] - centre
             d = d / max(np.linalg.norm(d), 1e-9)
             # The same camera in the same place twice is one viewpoint, not two.
             if all(np.degrees(np.arccos(np.clip(d @ e, -1, 1))) > p['distinct_view_deg'] for e in directions):
                 directions.append(d)
     n_seen = len(directions)
-    residual = _cross_view_residual(frames, mask[member], bp, p) if n_seen > 1 else None
+    residual = _cross_view_residual(frames, mask[member], bp, p, cache) if n_seen > 1 else None
     notes = []
     if n_seen == 1:
         notes.append('seen from one viewpoint only: far side and exact extent are unknown')

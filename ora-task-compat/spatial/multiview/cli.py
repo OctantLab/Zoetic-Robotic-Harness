@@ -52,13 +52,21 @@ def write_result(out, frames, result, extra=None):
     return summary
 
 
+def _region(rig, whole_scene):
+    """Limit fusion to what the arms can reach, so a floor or far wall cannot pass for the work surface."""
+    if whole_scene or not rig.arms:
+        return {}
+    lo, hi, _ = rig.work_volume()
+    return {'region_lo_m': [float(v) for v in lo], 'region_hi_m': [float(v) for v in hi]}
+
+
 def cmd_fuse(a):
     obs = _select(a.run, a.obs, a.last)
     rig = sim_harness.estimate_rig(obs[0], Path(a.run))
     frames = []
     for d in obs:
         frames += sim_harness.read_observation(d, a.cameras, rig, a.pose_source, not a.no_robot_filter)
-    params = {}
+    params = _region(rig, a.whole_scene)
     if a.voxel:
         params['voxel_m'] = a.voxel
     result = fusion.fuse(frames, **params)
@@ -90,6 +98,14 @@ def cmd_plan(a):
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(text + '\n')
+        if plan['views']:
+            # Preview each planned view from what this observation's own cameras already measured.
+            frames = sim_harness.read_observation(obs, rig=rig, pose_source='kinematic')
+            result = fusion.fuse(frames, **_region(rig, False))
+            K = np.array(cal['intrinsic_cv'])
+            tiles = [render.preview(result, K, np.array(v['T_ref_cam']), tuple(cal['image_size']),
+                                    'PLANNED VIEW %d %s' % (v['index'], arm.camera)) for v in plan['views']]
+            _save_image(Path(a.out).with_suffix('.preview.jpg'), np.concatenate(tiles, axis=1))
     for v in plan['views']:
         print('view %d: elevation %.0f deg, azimuth %.0f deg, distance %.2f m, joint travel %.2f rad, %.0f deg from other views'
               % (v['index'], v['elevation_deg'], v['azimuth_deg'], v['distance_to_target_m'], v['max_joint_travel_rad'],
@@ -114,7 +130,7 @@ def cmd_export(a):
 def cmd_fuse_folder(a):
     source = real_robot.RecordedFolderSource(a.folder)
     frames = source.capture()
-    result = fusion.fuse(frames)
+    result = fusion.fuse(frames, **_region(source.rig, a.whole_scene))
     summary = write_result(a.out, frames, result, {'input': {'folder': str(a.folder), 'reader_warnings': source.warnings}})
     _print(summary, a.out)
 
@@ -143,6 +159,7 @@ def main(argv=None):
     f.add_argument('--pose-source', choices=('published', 'kinematic'), default='kinematic')
     f.add_argument('--no-robot-filter', action='store_true')
     f.add_argument('--voxel', type=float)
+    f.add_argument('--whole-scene', action='store_true', help='do not limit fusion to the arms\' reach')
     f.add_argument('--out', type=Path, required=True)
     f.set_defaults(func=cmd_fuse)
     v = sub.add_parser('plan', help='plan wrist-camera viewing poses for a region')
@@ -165,6 +182,7 @@ def main(argv=None):
     r = sub.add_parser('fuse-folder', help='fuse a recorded folder (real-robot layout)')
     r.add_argument('--folder', type=Path, required=True)
     r.add_argument('--out', type=Path, required=True)
+    r.add_argument('--whole-scene', action='store_true')
     r.set_defaults(func=cmd_fuse_folder)
     a = p.parse_args(argv)
     a.func(a)
