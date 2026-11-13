@@ -25,6 +25,15 @@ Design note steps 5-8. Each item is the same code doing the same thing at the sa
   kinematics handles, task events, the simulator-direct-read channel, the tool registry, episode-limit writes.
 - Tests: 162 pass (37 new: each step is compared with the previous code kept verbatim), the 2 known `test_formal.py`
   failures unchanged. Key code changed: qualification proofs from before v0.4.19 no longer apply.
+- Check (`_ops/v0419-check`, compare in `_ops/v0419-check-compare/`): 7 no-model runs. Six are identical to their
+  baselines (B601 acceptance x2, line_motion, first_moves, ARX acceptance against v0.4.10; `stop_conditions` against
+  v0.4.18): 460 receipts with the press bench below, 740,459 numbers, 0 different.
+- The press-on-table bench (`push_T 36`, `table_contact,table_sweep`) does not repeat exactly on one version: three runs of
+  v0.4.19 gave one run identical to the v0.4.16 / v0.4.17 runs (117 receipts, 28,354 numbers, 0 different) and two runs
+  that each differ from it and from each other. All diverge at the same action (receipt 44, right arm,
+  `line_partial:no_valid_endpoint`): robot state and command targets before it are bit-identical, the planned joint
+  target differs by about 4e-6 rad, i.e. the GPU IK result itself varies. Not caused by this version; use this bench for
+  regression only with a repeat, never as a single pair.
 
 ## v0.4.18 — 2026-11-12 (no-model check for stopping an action part-way; user: "好的")
 
