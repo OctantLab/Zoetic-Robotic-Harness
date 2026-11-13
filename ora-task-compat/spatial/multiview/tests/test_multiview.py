@@ -369,6 +369,26 @@ def test_planned_views_look_at_the_target_within_limits(urdf):
     assert args['targets']['left']['orientation_mode'] == 'absolute_quaternion'
 
 
+def test_planner_keeps_clear_of_measured_surfaces(urdf):
+    rig = make_rig(urdf)
+    arm = rig.arms['left']
+    target = np.array([-0.15, -0.10, TABLE_Z + 0.03])
+    common = dict(existing_view_dirs=[HEAD[:3, 3] - target], min_height_m=TABLE_Z, views=4)
+    free = view_planner.plan_views(arm, K_WRIST, (640, 480), target, 0.06, Q_HOME, **common)
+    # a block of measured surface points right where the first freely chosen camera would sit
+    eye = np.array(free['views'][0]['camera_pose_xyz_xyzw'][:3])
+    block = eye + (np.random.default_rng(0).random((400, 3)) - 0.5) * 0.08
+    plan = view_planner.plan_views(arm, K_WRIST, (640, 480), target, 0.06, Q_HOME, occupied_points=block, **common)
+    assert plan['views'] and any('measured surface' in k for k in plan['rejected'])
+    for v in plan['views']:
+        cam = np.array(v['camera_pose_xyz_xyzw'][:3])
+        assert np.linalg.norm(block - cam, axis=1).min() >= 0.06 - 1e-3
+        ray = target - cam
+        along = np.clip((block - cam) @ ray / (ray @ ray), 0, 1)
+        assert np.linalg.norm(block - (cam + along[:, None] * ray), axis=1).min() >= 0.015 - 2e-3
+        assert v['checks']['measured_surfaces'] is True and v['checks']['unseen_space'] is False
+
+
 def test_planner_reports_unreachable_region(urdf):
     rig = make_rig(urdf)
     plan = view_planner.plan_views(rig.arms['left'], K_WRIST, (640, 480), (2.5, 2.5, TABLE_Z), 0.05, Q_HOME)

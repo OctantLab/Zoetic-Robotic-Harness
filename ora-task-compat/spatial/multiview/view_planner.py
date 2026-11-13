@@ -25,6 +25,10 @@ DEFAULTS = {
     'other_arm_clearance_m': 0.12,
     'travel_weight': 0.15,                        # rad of separation traded per rad of joint travel
     'max_candidates': 400,
+    'ik_iterations': 80,
+    'obstacle_clearance_m': 0.06,                 # camera, tip and links keep this far from measured surfaces
+    'sight_clearance_m': 0.015,                   # the line from camera to target keeps this far from them
+    'good_enough_travel_rad': 1.2,
 }
 
 
@@ -40,13 +44,18 @@ def _direction(elevation, azimuth, up):
 
 
 def plan_views(arm_rig, K, image_size, target, radius, q_current, existing_view_dirs=(), up=(0.0, 0.0, 1.0),
-               workspace_lo=None, workspace_hi=None, other_arm_points=(), extra_seeds=(), **overrides):
+               workspace_lo=None, workspace_hi=None, other_arm_points=(), extra_seeds=(), occupied_points=None,
+               **overrides):
     """Pick a few reachable wrist-camera poses that look at `target` from different sides.
 
     arm_rig: rig.ArmRig with a camera mount. target, radius: centre and radius
     (m) of the region to see, in the reference frame. existing_view_dirs: unit
     vectors from the target toward cameras that already see it (e.g. the fixed
     head camera), so new views are chosen away from them.
+    occupied_points: optional (N, 3) surface points the robot's own cameras
+    measured in this run (not the support plane). When given, the camera, tip and
+    links must keep clear of them and the line of sight to the target must not
+    pass through them. Space no camera has seen is NOT known to be free.
 
     Returns {'views': [...], 'rejected': {reason: count}, 'limits': ...}.
     """
@@ -66,6 +75,13 @@ def plan_views(arm_rig, K, image_size, target, radius, q_current, existing_view_
     seeds = [np.asarray(q_current, dtype=np.float64)] + [np.asarray(s, dtype=np.float64) for s in extra_seeds]
     reach = _reach(arm)
     rejected, candidates = {}, []
+    occupied = None
+    if occupied_points is not None and len(occupied_points):
+        occupied = np.asarray(occupied_points, dtype=np.float64)
+        occupied = occupied[np.linalg.norm(occupied - arm_rig.T_ref_base[:3, 3], axis=1) < reach + 0.3]
+        if len(occupied) > 20000:
+            occupied = occupied[:: len(occupied) // 20000 + 1]
+        beyond = np.linalg.norm(occupied - target, axis=1) > radius      # the thing being looked at is not an obstacle to seeing it
 
     def reject(reason):
         rejected[reason] = rejected.get(reason, 0) + 1
@@ -86,17 +102,30 @@ def plan_views(arm_rig, K, image_size, target, radius, q_current, existing_view_
                 if p['min_height_m'] is not None and eye @ up < p['min_height_m'] + p['height_clearance_m']:
                     reject('camera below the lowest allowed height')
                     continue
+                if occupied is not None and len(occupied):
+                    if np.linalg.norm(occupied - eye, axis=1).min() < p['obstacle_clearance_m']:
+                        reject('camera too close to a measured surface')
+                        continue
+                    ray = target - eye
+                    along = np.clip((occupied[beyond] - eye) @ ray / (ray @ ray), 0.0, 1.0)
+                    off = np.linalg.norm(occupied[beyond] - (eye + along[:, None] * ray), axis=1)
+                    if len(off) and off.min() < p['sight_clearance_m']:
+                        reject('line of sight blocked by a measured surface')
+                        continue
                 best = None
                 for roll in np.radians(p['rolls_deg']):
                     T_ref_cam = g.look_at(eye, target, up, roll)
                     T_base_tip = T_base_ref @ T_ref_cam @ T_cam_tip
                     for seed in seeds:
-                        q, ok, perr, rerr = arm.ik(T_base_tip, seed, limit_margin=p['limit_margin_rad'])
+                        q, ok, perr, rerr = arm.ik(T_base_tip, seed, limit_margin=p['limit_margin_rad'],
+                                                   iterations=p['ik_iterations'])
                         if not ok:
                             continue
                         travel = float(np.abs(q - seeds[0]).max())
                         if best is None or travel < best[0]:
                             best = (travel, q, T_ref_cam, roll, perr, rerr)
+                    if best is not None and best[0] < p['good_enough_travel_rad']:
+                        break                              # a short move was found; other image rolls add nothing
                 if best is None:
                     reject('no inverse-kinematics solution within joint limits')
                     continue
@@ -109,6 +138,11 @@ def plan_views(arm_rig, K, image_size, target, radius, q_current, existing_view_
                 if p['min_height_m'] is not None and (moving[2:] @ up).min() < p['min_height_m'] + p['height_clearance_m']:
                     reject('a link goes below the lowest allowed height')
                     continue
+                if occupied is not None and len(occupied):
+                    body = np.concatenate([moving[2:], T_ref_cam[None, :3, 3]])
+                    if np.linalg.norm(body[:, None] - occupied[None], axis=2).min() < p['obstacle_clearance_m']:
+                        reject('a link or the tip too close to a measured surface')
+                        continue
                 if len(other_arm_points):
                     other = np.asarray(other_arm_points, dtype=np.float64)
                     near = np.concatenate([moving, T_ref_cam[None, :3, 3]])
@@ -153,11 +187,14 @@ def plan_views(arm_rig, K, image_size, target, radius, q_current, existing_view_
             'ik_position_error_m': round(c['ik_position_error_m'], 6),
             'checks': {'joint_limits': True, 'declared_workspace': workspace_lo is not None or workspace_hi is not None,
                        'lowest_height': p['min_height_m'] is not None, 'other_arm': bool(len(other_arm_points)),
+                       'measured_surfaces': occupied is not None, 'unseen_space': False,
                        'scene_collision': False, 'self_collision': False}})
     return {'schema': 'zoetic.multiview-view-plan.v0', 'target_m': [round(float(v), 4) for v in target],
             'radius_m': float(radius), 'views': views, 'candidates_reachable': len(candidates), 'rejected': rejected,
-            'claim_boundary': 'reachable by the robot design and inside the declared limits; not checked against '
-                              'scene objects or self-collision: execute through a motion layer that screens collisions',
+            'claim_boundary': 'reachable by the robot design and inside the declared limits; kept clear of surfaces '
+                              'this run\'s cameras measured only when occupied_points was given, and only at the '
+                              'final pose (link origins, tip, camera), not along the way; unseen space and '
+                              'self-collision are not checked: execute through a motion layer that screens collisions',
             'params': {k: (list(v) if isinstance(v, tuple) else v) for k, v in p.items()}}
 
 

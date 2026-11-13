@@ -90,9 +90,20 @@ def cmd_plan(a):
     cal = _json.loads((obs / arm.camera / 'calibration.json').read_text())
     target = np.array(a.target)
     existing = [T[:3, 3] - target for T in rig.fixed_cameras.values()]
+    # What this observation's own cameras measured: used to keep the camera clear and the line of sight open.
+    frames = sim_harness.read_observation(obs, rig=rig, pose_source='kinematic')
+    result = fusion.fuse(frames, **_region(rig, False))
+    occupied, min_height = None, a.min_height
+    if result.plane is not None and not a.ignore_measured_surfaces:
+        occupied = result.points[result.plane.height(result.points) > 0.015]
+        if min_height is None:
+            min_height = float(result.plane.offset) if abs(result.plane.normal[2]) > 0.99 else None
     plan = view_planner.plan_views(arm, np.array(cal['intrinsic_cv']), tuple(cal['image_size']), target, a.radius, q,
                                    existing_view_dirs=existing, up=rig.up, other_arm_points=other_points,
-                                   min_height_m=a.min_height, views=a.views)
+                                   min_height_m=min_height, views=a.views, occupied_points=occupied)
+    plan['inputs'] = {'observation': obs.name, 'lowest_height_m': min_height,
+                      'lowest_height_source': 'given' if a.min_height is not None else 'support plane estimated from this observation',
+                      'measured_surface_points': 0 if occupied is None else int(len(occupied))}
     plan['move_pose_arguments'] = [sim_harness.move_pose_arguments(v) for v in plan['views']]
     text = json.dumps(plan, ensure_ascii=False, indent=1)
     if a.out:
@@ -100,8 +111,6 @@ def cmd_plan(a):
         Path(a.out).write_text(text + '\n')
         if plan['views']:
             # Preview each planned view from what this observation's own cameras already measured.
-            frames = sim_harness.read_observation(obs, rig=rig, pose_source='kinematic')
-            result = fusion.fuse(frames, **_region(rig, False))
             K = np.array(cal['intrinsic_cv'])
             tiles = [render.preview(result, K, np.array(v['T_ref_cam']), tuple(cal['image_size']),
                                     'PLANNED VIEW %d %s' % (v['index'], arm.camera)) for v in plan['views']]
@@ -170,6 +179,8 @@ def main(argv=None):
     v.add_argument('--radius', type=float, default=0.08)
     v.add_argument('--views', type=int, default=3)
     v.add_argument('--min-height', type=float, help='lowest allowed height for camera and links (declared or from this run\'s own plane estimate)')
+    v.add_argument('--ignore-measured-surfaces', action='store_true',
+                   help='plan from robot kinematics and declared limits only (no use of this run\'s depth)')
     v.add_argument('--out', type=Path)
     v.set_defaults(func=cmd_plan)
     e = sub.add_parser('export', help='write observations as a RealSense-style recorded folder')
