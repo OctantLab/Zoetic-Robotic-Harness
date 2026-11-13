@@ -39,6 +39,19 @@ Source of the list: `collab/notes/20261113-analysis-sensor-memory-A.md`, questio
   inside the bank but 1.8 mm under the scorer's reference point; `sweep_blocks` text asks for a handover that is not scored.
 - Tests: 7 new (carry_to, recover cost, refused action in a program, xylophone note, null keys on resume, request without
   response, whole-file replace). Key code changed: qualification proofs from before v0.4.20 no longer apply.
+- Check (`_ops/v0420-check`, `_ops/v0420-arx-repeat`, compare in `_ops/v0420-check-compare/`): 5 no-model runs. B601
+  acceptance, `stop_conditions` and `line_motion` are identical to their baselines in every receipt, observation packet
+  and physics row (253 receipts, 64,006 receipt numbers, 0 different); the only differences are the new fields
+  (`harness_checks_passed`, `passed_means`, `stop_reason` on the four cancelled `carry_to` calls). ARX acceptance: the
+  first run differs from the baseline in 13 numbers, all in one unused IK candidate of one action (candidate 17 of
+  receipt 1; statuses, ticks, observation packets and all 61,600 physics numbers identical); the repeat on the same
+  version is identical to the baseline (25,028 numbers, 0 different). First time this ARX run did not repeat exactly in
+  six comparisons; same kind of GPU IK variation as the B601 press bench, now seen on ARX too.
+- Recovery estimate against these runs: 1.37 rad estimated 23 ticks, took 22; 2.91 rad estimated 46, took 37 (errs high,
+  as intended). ARX reports `unknown`.
+- Process notes: the merge into main happened while Codex was reviewing the main copy with a pinned HEAD (bbab68d) and 51 s
+  after another session had started a simulation from it; both were told (`collab/inbox/`). The check queue was started
+  by a forked session of this one, with this session's queue file.
 
 ## v0.4.19 — 2026-11-12 (stopping, per-step record, scoring and the line executor's hook go through the backend interface; user: "好的")
 
