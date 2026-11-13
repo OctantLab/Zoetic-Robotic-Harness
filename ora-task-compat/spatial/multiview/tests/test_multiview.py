@@ -244,6 +244,22 @@ def test_unknown_parameter_is_refused():
         fusion.fuse(scene_frames([RED]), voxel=0.01)
 
 
+def test_shared_naming_export():
+    from multiview import interop
+    result = fusion.fuse(scene_frames([RED, GREEN]))
+    frames = interop.camera_frames(result, pose_sigma_m={'head': 0.002})
+    assert [f['camera'] for f in frames] == ['head', 'side_l', 'side_r']
+    assert frames[0]['T_world_cam'].shape == (4, 4) and frames[0]['depth_m'].dtype == np.float32
+    assert frames[0]['pose_sigma_m'] == 0.002 and frames[1]['pose_sigma_m'] is None
+    assert interop.pose_source_tag('joint readings x URDF forward kinematics x wrist mount') == 'kinematics'
+    assert interop.pose_source_tag('published per-observation calibration') == 'fixed_calibration'
+    lumps = interop.blobs(result)
+    red = min(lumps, key=lambda b: np.hypot(b['centre_m'][0] + 0.2, b['centre_m'][1]))
+    assert abs(red['size_lwh_m'][2] - 0.08) < 0.006 and red['base_above_table_m'] < 0.02
+    assert red['cameras'] == ['head', 'side_l', 'side_r'] and red['status'] == 'present'
+    json.dumps(lumps)
+
+
 # ------------------------------------------------------------------ rendering
 def test_collage_layout_and_markers():
     frames = scene_frames([RED, GREEN, BLUE])
@@ -476,7 +492,8 @@ def test_cli_fuse_and_plan(urdf, tmp_path, capsys):
 # ------------------------------------------------------------------ isolation
 def test_core_imports_no_simulator_and_reads_no_private_data():
     package = HERE.parent
-    core = ['frames.py', 'geometry.py', 'fusion.py', 'render.py', 'kinematics.py', 'rig.py', 'view_planner.py', 'synthetic.py']
+    core = ['frames.py', 'geometry.py', 'fusion.py', 'render.py', 'kinematics.py', 'rig.py', 'view_planner.py', 'synthetic.py',
+            'interop.py']
     banned = re.compile(r'^\s*(?:import|from)\s+(isaac|omni|pxr|carb|torch|robodojo|curobo|cv2|scipy|PIL|formal_|backend_)', re.M)
     for name in core:
         assert not banned.search((package / name).read_text()), name
