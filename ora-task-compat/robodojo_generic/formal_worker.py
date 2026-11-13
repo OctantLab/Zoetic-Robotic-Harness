@@ -43,7 +43,7 @@ def main():
     session=None;recorder=None;guard=None;calls=[];code=1;report={'mode':args.mode,'passed':False}
     try:
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
-        # T2 step 1: narrow backend protocol, forwarding only. Nothing reads session.backend yet; the host-private face stays here.
+        # T2 backend, forwarding only; attached before any harness object exists (steps 2-3 read time/budget/robot state through it). Host face stays here.
         import backend_isaac;_policy_backend,_host_backend=backend_isaac.attach(session,run,args.mode)
         guard=OfflineEvaluation(session);recorder=Recorder(run,session)
         channel=ActionChannel(run,session);channel.capture=recorder
@@ -112,19 +112,19 @@ def main():
                     if session.is_terminal:
                         reason='native_action_budget_exhausted' if session.abort_reason=='native_action_budget_exhausted' else 'runtime_fault'
                         break
-                    before=session._clock();captures=recorder.count
-                    env_=session.environment
+                    before=session.backend.physics_step();captures=recorder.count
+                    episode=session.backend.budget()
                     context={'run_status':{'round':turn,'rounds_allowed':40,'rounds_left_after_this':39-turn,
                         'policy_seconds_used':round(elapsed()),'policy_seconds_allowed':BUDGET_S,
-                        'native_control_ticks_used':int(env_.take_action_cnt[0]),'native_control_ticks_allowed':int(env_.step_lim),
+                        'native_control_ticks_used':episode.ticks_used,'native_control_ticks_allowed':episode.ticks_allowed,
                         'note':'no new round starts after the time or round limit; one tick is 0.04 s of simulation'},
                         'earlier_rounds':digest}
                     future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke',context,conversation)
                     progress('waiting_for_cli',turn)
                     while not future.done():session.environment.render();time.sleep(.05)
                     response=future.result();calls.append(response['message'])
-                    waits.append({'round':turn,'physics_delta':session._clock()-before,'periodic_frames':recorder.count-captures})
-                    if session._clock()!=before:raise RuntimeError('idle model wait advanced physics')
+                    waits.append({'round':turn,'physics_delta':session.backend.physics_step()-before,'periodic_frames':recorder.count-captures})
+                    if session.backend.physics_step()!=before:raise RuntimeError('idle model wait advanced physics')
                     output=response['output'];feedback=[];rejected=False
                     # v0.4.7: a provider without enforced output schema (DeepSeek) can return a reply that is not the required
                     # JSON object. That used to end the run with KeyError('tool_calls'); now no tool runs this round and the
@@ -148,7 +148,7 @@ def main():
                     if composite is not None:composite.interrupt_round=None
                     for tool_call in output['tool_calls']:
                         name=tool_call['name'];arguments=tool_call['arguments']
-                        tick_before=session._clock()
+                        tick_before=session.backend.physics_step()
                         if composite is not None and composite.interrupt_round and name!='finish_episode':
                             value={'skipped':True,'reason':'not executed: '+composite.interrupt_round+'; re-plan from the measured state','physics_advanced':False}
                             feedback.append({'name':name,'arguments':arguments,'result':value});tool_checks.append({'name':name,'returned':False,'skipped':True})
@@ -159,7 +159,7 @@ def main():
                             value=tools.invoke(name,arguments)
                             tool_checks.append({'name':name,'returned':True,'success':value.get('success') is not False})
                         except Exception as exc:
-                            delta=session._clock()-tick_before
+                            delta=session.backend.physics_step()-tick_before
                             save(run/'private-tool-errors'/f'{turn:03d}-{len(feedback):02d}.json',{'name':name,'error':repr(exc),'physics_delta':delta})
                             tool_checks.append({'name':name,'returned':False,'error_code':getattr(exc,'code',type(exc).__name__),
                                                 'physics_delta':delta})

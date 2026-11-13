@@ -2,7 +2,8 @@
 
 Usage: baseline_compare.py <out.json> <run A> <run B>
 
-Compared: every receipt in order (receipts/action-NNNN.json), the offline evaluation, the mode report
+Compared: every receipt in order (receipts/action-NNNN.json), every observation packet in publishing order, the private
+physics record row by row, the offline evaluation, the mode report
 (calibration / acceptance / trial), calibration-results.json and acceptance results when present, and the row counts of
 the private physics record and the motion timeline. Wall-clock times, ids, hashes, paths and the private marker are
 skipped. Numbers are compared exactly; the output says how many differ and by how much, grouped by field name, so the
@@ -89,6 +90,19 @@ def compare(a, b):
         name = next((n for n in names if (a / n).is_file() and (b / n).is_file()), None)
         if not name: out[label] = None; continue
         part = Diff(); part.walk(load(a / name), load(b / name), name); out[label] = {'file': name, **part.summary()}
+    # Observation packets in publishing order (time, remaining ticks, robot state, joint feedback as the model gets them).
+    packets = [sorted((p for p in (load(f) for f in (x / 'public/observations').glob('obs-*/packet.json')) if p), key=lambda p: p.get('sequence', 0)) for x in (a, b)]
+    part = Diff()
+    for index, (pa, pb) in enumerate(zip(*packets)): part.walk(pa, pb, f'packet[{index}]')
+    out['observation_packets'] = {'count': [len(packets[0]), len(packets[1])], **part.summary()}
+    # Private physics record row by row (step number and robot state per physics step; hash chain and marker are skipped).
+    part = Diff(); count = [0, 0]
+    try:
+        with gzip.open(a / 'private-physics.jsonl.gz', 'rt') as fa, gzip.open(b / 'private-physics.jsonl.gz', 'rt') as fb:
+            for index, (la, lb) in enumerate(zip(fa, fb)):
+                part.walk(json.loads(la), json.loads(lb), 'physics_row'); count = [index + 1, index + 1]
+        out['physics_record'] = {'rows_compared': count[0], **part.summary()}
+    except Exception as exc: out['physics_record'] = {'rows_compared': 0, 'not_compared': repr(exc)[:160]}
     out['row_counts'] = {name: [rows(a / name), rows(b / name)] for name in ('private-physics.jsonl.gz', 'motion-timeline.jsonl', 'observation-clocks.jsonl')}
     out['row_counts']['observations'] = [len(list((x / 'public/observations').glob('obs-*'))) for x in (a, b)]
     return out

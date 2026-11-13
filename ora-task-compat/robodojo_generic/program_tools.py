@@ -158,7 +158,7 @@ def run_program(tools, arguments, pump=None):
     (folder / 'launch.json').write_text(json.dumps({'command': command, 'purpose': arguments.get('purpose'), 'max_tool_calls': limit}, indent=1))
     allowed = {d['name'] for d in tools.definitions()} - set(BLOCKED)
     started = time.monotonic(); calls = []; termination = None; final = {}
-    clock0 = tools.session._clock()
+    clock0 = tools.session.backend.physics_step()
     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
     proc._program_buffer = bytearray()
     composite = getattr(tools, 'composite', None)
@@ -180,7 +180,7 @@ def run_program(tools, arguments, pump=None):
             elif tools.session.is_terminal: stop = 'episode_terminal'
             if stop:
                 proc.stdin.write((json.dumps({'stop': stop}) + '\n').encode()); proc.stdin.flush(); continue
-            t0 = time.monotonic(); tick0 = tools.session._clock()
+            t0 = time.monotonic(); tick0 = tools.session.backend.physics_step()
             if name not in allowed or not isinstance(args, dict):
                 value = {'success': False, 'error': 'tool_refused', 'code': 'tool_not_available_in_program' if name not in allowed else 'arguments_not_object',
                          'physics_advanced': False}
@@ -190,9 +190,9 @@ def run_program(tools, arguments, pump=None):
                 except Exception as exc:
                     value = {'success': False, 'error': 'tool_refused; check schema, approved paths and current observation',
                              'code': str(getattr(exc, 'code', type(exc).__name__)), 'field': str(getattr(exc, 'field', '')),
-                             'physics_advanced': bool(tools.session._clock() - tick0)}
+                             'physics_advanced': bool(tools.session.backend.physics_step() - tick0)}
             calls.append({'name': name, 'arguments': args, 'result': value, 'wall_s': round(time.monotonic() - t0, 3),
-                          'physics_steps': tools.session._clock() - tick0})
+                          'physics_steps': tools.session.backend.physics_step() - tick0})
             if pump: pump()
             try: payload = json.dumps({'result': value}, allow_nan=False, default=str)
             except ValueError: payload = json.dumps({'result': {'success': False, 'error': 'result_not_serialisable'}})
@@ -210,8 +210,8 @@ def run_program(tools, arguments, pump=None):
            'calls': [_brief(c['name'], c['result']) for c in calls][-MAX_CALLS:],
            'result': final.get('result') if len(result_text) <= RESULT_CHARS else {'truncated': result_text[:RESULT_CHARS]},
            'log': (final.get('log') or [])[-LOG_LINES:], 'error': final.get('error'), 'stopped': final.get('stopped'),
-           'physics_steps': tools.session._clock() - clock0, 'wall_seconds': round(time.monotonic() - started, 2),
-           'physics_advanced': tools.session._clock() != clock0,
+           'physics_steps': tools.session.backend.physics_step() - clock0, 'wall_seconds': round(time.monotonic() - started, 2),
+           'physics_advanced': tools.session.backend.physics_step() != clock0,
            'note': 'each call went through the same tool entry as your own calls; per-call results are not repeated here beyond status lines',
            'observation_id': tools.publisher.current.get('observation_id')}
     (folder / 'record.json').write_text(json.dumps({'arguments': {k: v for k, v in arguments.items() if k != 'source'}, 'calls': calls,

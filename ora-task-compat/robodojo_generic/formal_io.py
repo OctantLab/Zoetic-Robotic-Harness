@@ -160,20 +160,14 @@ class Publisher:
         oid='obs-'+uuid.uuid4().hex[:16]
         dest=self.public/'observations'/oid;dest.mkdir()
         record={'observation_id':oid,'sequence':self.sequence,'captured_unix_s':raw['captured_unix_s'],
-            'project_seconds':time.monotonic()-self.started,'simulation_seconds':self.session._clock()*.004,
-            'remaining_native_control_ticks':max(0,int(self.session.environment.step_lim)-int(self.session.environment.take_action_cnt[0])),
+            'project_seconds':time.monotonic()-self.started,'simulation_seconds':self.session.backend.backend_seconds(),
+            'remaining_native_control_ticks':self.session.backend.budget().ticks_left,
             'proprioception':deepcopy(raw['proprioception']),'controller_feedback':deepcopy(raw['controller_feedback']),
             'missing_sensors':{'tactile':'unavailable','calibrated_fingertip_force':'unavailable','measured_motor_current':'unavailable'},
             'action_result':feedback,'cameras':{}}
-        manager=self.session.environment.robot_manager
-        for arm,robot in self.session.robots.items():
-            art=manager.robot_key[manager.robot_list.index(robot)]
-            state=record['proprioception']['end_effectors'][arm]
-            for kind,ids in (('arm',robot.arm_joint_indices),('gripper',robot.gripper_joint_indices)):
-                state[kind+'_joint_velocity']=art.data.joint_vel[0,ids].detach().cpu().tolist()
-                state[kind+'_applied_drive_effort']=art.data.applied_torque[0,ids].detach().cpu().tolist()
-            state['additional_feedback_source']={'velocity':'live simulated joint velocities; rad/s arm, m/s fingers',
-                'effort':'simulator applied actuator effort buffer; Nm arm, N fingers; not calibrated fingertip force'}
+        # T2 step 3: joint velocity and applied drive effort per arm come from the backend (same buffers, same key order).
+        for arm,joint in self.session.backend.joint_feedback().items():
+            record['proprioception']['end_effectors'][arm].update(joint)
         for camera in CAMERAS:
             d=dest/camera;d.mkdir()
             meta=raw['cameras'][camera]['files']

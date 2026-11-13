@@ -112,7 +112,7 @@ def test_joint_feedback_equals_the_formal_io_reads():
 @pytest.mark.parametrize('gripper', [False, True])
 def test_hold_makes_the_same_writes_as_the_execution_channel(gripper, tmp_path):
     from formal_execution import ActionChannel
-    old, new = _session(), _session()
+    old, new = _session(), _session(); B.attach(old)   # hold_measured reads the measured state through session.backend (T2 step 3)
     ActionChannel(tmp_path, old).hold_measured(['left', 'right'], gripper=gripper)
     returned = B.IsaacRobodojoBackend(new).hold(['left', 'right'], 'gripper' if gripper else 'arm')
     for arm in ('left', 'right'):
@@ -179,7 +179,9 @@ def test_worker_attaches_the_backend_right_after_session_start():
     start = next(i for i, line in enumerate(lines) if 'session.start()' in line)
     attach = next(i for i, line in enumerate(lines) if 'backend_isaac.attach(session,run,args.mode)' in line)
     assert 0 < attach - start <= 2
-    # nothing else in the harness reads session.backend in this step
+    # T2 steps 2-3: exactly these modules read session.backend (test_backend_step2.py checks what they no longer read directly)
     import re
-    readers = [p.name for p in HERE.glob('*.py') if p.name not in ('backend_isaac.py', 'test_backend.py') and re.search(r'\.backend\.(%s)\b' % '|'.join(P.POLICY_METHODS), p.read_text())]
-    assert readers == []
+    readers = sorted(p.name for p in HERE.glob('*.py') if not p.name.startswith('test_') and p.name != 'backend_isaac.py'
+                     and re.search(r'\.backend\.(%s)\b' % '|'.join(P.POLICY_METHODS), p.read_text()))
+    assert readers == ['composite_tools.py', 'formal_execution.py', 'formal_io.py', 'formal_tools.py', 'formal_worker.py',
+                       'line_motion.py', 'program_tools.py']

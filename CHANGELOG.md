@@ -1,5 +1,24 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.16 — 2026-11-12 (time, budget and robot state are read through the backend interface; user: "ok 就这么做")
+
+Modules (plain groups): 动作, 仿真与机器人, 观测与工具, 调度, 记录与检查.
+
+- 仿真与机器人 (`backend_protocol.py`, `backend_isaac.py`): two narrow reads added, `physics_step()` (exactly
+  `int(session._clock())`) and `backend_seconds()` (that step x 0.004). Still forwarding only.
+- 动作 (`formal_execution.py`, `line_motion.py`), 观测与工具 (`formal_io.py`, `formal_tools.py`, `program_tools.py`,
+  `composite_tools.py`), 调度 (`formal_worker.py`): every read of the physics step, simulation seconds, control ticks
+  used / allowed, robot state (`_proprioception`) and joint velocity / applied effort now goes through `session.backend`
+  (design note steps 2 and 3). Same underlying calls in the same order, same arithmetic. No fallback: code without an
+  attached backend fails.
+- Not moved yet (listed with exact counts in `test_backend_step2.py`): writes (episode limits, bench tick reset, drive
+  targets on hold, the control-loop and per-step wrappers), the scoring guard that runs every tick, the camera retry
+  during reset (runs before the backend exists), and the host check / bench scripts.
+- 记录与检查 (`tools/baseline_compare.py`): also compares every observation packet in publishing order and the private
+  physics record row by row. (`tools/experience_extract.py`): model name read from `request.json`.
+- Tests: `test_backend_step2.py` (static scan with an allow-list, accessor equality on a fake session); 123 pass, the 2
+  known `test_formal.py` failures unchanged. Key code changed: qualification proofs from before v0.4.16 no longer apply.
+
 ## v0.4.15 — 2026-11-12 (experience dataset builder; user: "ok 就这么做 … 开始做吧")
 
 Modules (plain groups): 记录与检查.
