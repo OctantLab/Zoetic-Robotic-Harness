@@ -170,7 +170,7 @@ def test_a_request_without_any_response_is_named_with_the_time_waited(tmp_path):
     run = _run(tmp_path, with_full_tool_log=True)
     folder = run / 'private-cli-audit/s0'; events = [json.loads(line) for line in (folder / 'events.jsonl').read_text().splitlines()]
     kept = [e for e in events if not (e['context'].get('request_number') == 1 and e['kind'] != 'native_gateway_received')]
-    (folder / 'events.jsonl').write_text('\n'.join(json.dumps(e) for e in kept) + '\n')
+    L.put(folder / 'events.jsonl', '\n'.join(json.dumps(e) for e in kept) + '\n')      # shorter than before: replace the file whole
     index = L.build(run, write=False); row = index['rounds'][0]
     assert row['requests_without_response'] == {'count': 1, 'waited_s': 1.0}, row['requests_without_response']
     assert index['totals']['requests_without_response'] == 1 and index['totals']['seconds_waited_on_requests_without_response'] == 1.0

@@ -53,7 +53,8 @@ def notes(names, line=False):
     if 'place_and_release' in names:
         parts.append('place_and_release moves the fingertip above a point, descends until contact or a clearance above the support '
                      'you estimate, opens and retreats; if it cannot get above the point or the descent fails it does NOT open and '
-                     'reports released=false with the object still held.')
+                     'reports released=false with the object still held. If the open command itself does not reach its target it reports '
+                     'released=false (reason open_not_confirmed, measured fingers included) and does not retreat.')
     if 'end_turn' in names:
         parts.append('end_turn returns both arms home and advances physics until the scripted opponent finishes its move.')
     parts.append('Repeating an identical gripper command with no motion in between is a no-op.')
@@ -518,8 +519,23 @@ class Composite:
         release = np.array(self.ee(arm)['pose_xyz_xyzw'][:3], float)
         state1, gap1 = finger_gap()
         st = self.stage(stages, 'open', 'set_gripper', {'targets': {arm: 'open'}})
+        if st['execution_status'] not in OK:
+            # v0.4.21: an open command that did not reach its target is not a release. Until v0.4.20 anything but
+            # refused / failed / cancelled counted (not_reached included) and the arm retreated regardless, possibly with the
+            # object still between the fingers. Now the arm stays where it is and the measured fingers are reported.
+            state2, gap2 = finger_gap()
+            self.interrupt_round = 'place_and_release: the gripper did not open'
+            return {**base, 'released': False, 'reason': 'open_not_confirmed:' + str(st['failure_code'] or st['execution_status']),
+                    'stop_reason': stop, 'retreated': False, 'release_controlled_point_m': release.round(4).tolist(),
+                    'descent_floor_z_m': round(floor, 4), 'stopped_above_floor_m': round(above, 4),
+                    'grip_state_at_start': state0, 'grip_state_before_open': state1, 'finger_gap_before_open_m': round(gap1, 4),
+                    'grip_state_after_open_command': state2, 'finger_gap_after_open_command_m': round(gap2, 4),
+                    'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])],
+                    'note': 'the open command did not reach its target and the arm did not retreat; read the measured fingers, '
+                            'then open again or re-plan',
+                    'observation_id': self.t.publisher.current['observation_id']}
         self.vertical(stages, 'retreat', arm, up)
-        return {**base, 'released': st['execution_status'] not in ('refused', 'failed', 'cancelled'), 'stop_reason': stop,
+        return {**base, 'released': True, 'retreated': True, 'stop_reason': stop,
                 'release_controlled_point_m': release.round(4).tolist(), 'release_fingertip_m': (release + tip*approach).round(4).tolist(),
                 'descent_floor_z_m': round(floor, 4), 'stopped_above_floor_m': round(above, 4),
                 'grip_state_at_start': state0, 'grip_state_before_open': state1, 'finger_gap_before_open_m': round(gap1, 4),

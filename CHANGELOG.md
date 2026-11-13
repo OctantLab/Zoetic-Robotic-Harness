@@ -1,5 +1,58 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.21 — 2026-11-13 (task notes off by default; the 12 defects of Codex's two module reviews)
+
+User, 2026-11-13: "请撤回 跑实验的模型不应该被告知 除非是在长期记忆里"; on the three older notes: "帮我撤掉"; on Codex's
+findings: "修复". Modules (plain groups): 调度, 模型, 观测与工具, 动作, 记录与检查.
+
+What the model is told (调度):
+- `protocol_notes.py`, `launch_formal.py`: the task notes are **not given by default** any more (`--protocol-notes` is
+  off). That removes the `play_Xylophone` lift note added in v0.4.20 (deleted from the file) and the three older ones:
+  the return-home convention for 11 tasks (default since v0.3.0), the `play_tic_tac_toe` turn protocol and the
+  `press_by_number` procedure. Their texts stay in the file so that v0.3.0-v0.4.20 runs can be reproduced with
+  `--protocol-notes`. Rule: scoring and completion conditions reach the experiment model only through long-term memory.
+  **Results of these tasks from v0.4.21 on are not comparable with earlier ones** (11 of 12 tasks need the arms home for
+  the original success; the model is no longer told). The `end_turn` tool description still says how that tool works.
+- Observation images stay 640x480, the simulator's native output (user, same day).
+
+Codex review 1 (`.isaac-test-data/work/codex-harness-review/review-20261113-82bdba18/REVIEW.md`):
+- F1 观测与工具 `program_tools.py`: `status()` uses a success set. For a result that went through the action channel `ok`
+  needs `reached` or `completed`; `planner_failed` (221 of 7,935 sampled recorded actions) and `aborted` read as ok before.
+- F2 观测与工具 / 动作 `composite_tools.py`: `place_and_release` reports `released: false` (`open_not_confirmed`, measured
+  fingers) and does **not retreat** when the open command did not reach its target. Before: `released: true` and a
+  retreat. In 323 sampled open commands 12 ended that way, with the gripper measurably stuck part-open.
+- F3 动作 `formal_execution.py`: a failed frame capture or result-file write can no longer leave the action channel
+  taken; the action gets a terminal state, capture errors are counted (`recording_errors`) and saved privately.
+- F4 模型 / 调度 `formal_cli.py`: when a failed attempt costs the conversation (no copy to roll back to), the retry is sent
+  the full input again (tool list, digest of earlier rounds, `conversation_restarted`).
+- F5 观测与工具 `formal_io.py`: `read_artifact` opens with `O_NONBLOCK`; a FIFO is refused at once instead of blocking.
+- F6 调度 `formal_worker.py`, `formal_cli.py`: a malformed item in `tool_calls` (`{}`, `42`, no name, no arguments) is a
+  refused call reported to the model, not the end of the task run.
+- F7 记录与检查 `tools/baseline_compare.py`: the skip list matches whole name parts. `released`, `place_and_release`,
+  `release_fingertip_m`, `self_collision_path`, `inter_arm_collision_path`, `path_clearance`, `path_used` are compared now.
+- F8 记录与检查 `backend_isaac_scoring.py`: the first-met tick counts triggered condition groups too (a task with only
+  triggered groups never got one). The final reward was never affected. The text pin in `test_backend_step7.py` is updated.
+- F9 记录与检查 `storage_maintenance.py`: the command lines of the tool itself and of the processes that started it are
+  not counted as a use of the run (an absolute run path was refused for that reason alone); cwd, open and mapped files
+  of those processes are still checked.
+
+Codex review 2 (`.../recheck-20261113-fc07d3c3/REVIEW.md`):
+- N1 调度 `tools/queue_runner.py`: queue state is written through a temporary file and a rename, and read tolerantly
+  (first JSON value), so a state that got shorter no longer breaks a restart; state files with an old tail still load.
+- N2 观测与工具 `program_tools.py`: the host's stop is final. After a limit the program gets one bounded wait (2 s) to hand
+  back result and log, then it is ended; a program that ignores the stop is marked `stop_ignored_by_program`.
+- N3 记录与检查 `tools/render_review_video.py`, `tools/delete_motion_frames.py`: inside an action every frame is shown for
+  its full simulated time (it was cut at 0.5 s); the report records timeline and encoded length and whether they match;
+  the frame-deletion gate requires that match. Videos rendered before v0.4.21 may play sparse stretches too fast; they
+  were not re-rendered, and their frames are kept by the stricter gate.
+- Wording (Codex): the v0.4.20 check below compared receipts, observation packet fields and physics rows as far as they
+  were recorded. The two bench runs record no physics rows and keep one observation packet; RGB-D file contents are not
+  compared by the tool. Codex compared 206 fields the old filter had skipped: all equal.
+- The ledger test that shortened a file in place (failed on the data mount) now replaces the file whole.
+
+Tests: 16 new (`test_v0421.py`, `test_v04.py`, `test_composite.py`), each failing before its fix. Key code changed:
+qualification proofs from before v0.4.21 no longer apply.
+
 ## v0.4.20 — 2026-11-13 (fixes for the problems found in the sensor-memory-A batch; user: "先帮我修复已经发现的问题")
 
 Modules (plain groups): 观测与工具, 动作, 记录与检查, 调度.

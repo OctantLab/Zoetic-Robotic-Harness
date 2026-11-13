@@ -3,7 +3,9 @@ import json,os,subprocess,sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont
-FF='/srv/zrh/.tools/cuda128/bin/ffmpeg';FP=FF.replace('ffmpeg','ffprobe')
+_BIN = Path(__file__).resolve().parents[3] / ".tools/cuda128/bin"
+FF = str(_BIN / "ffmpeg")
+FP = str(_BIN / "ffprobe")
 FONT='/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
 W,H,BAR=1280,960,56
 def compose(job):
@@ -19,7 +21,22 @@ def compose(job):
     out=Image.new('RGB',(W,H));out.paste(im,((W-im.width)//2,0))
     ImageDraw.Draw(out).text((18,H-BAR+14),text,fill='white',font=ImageFont.truetype(FONT,22))
     tmp=dst+'.tmp.jpg';out.save(tmp,quality=95);os.replace(tmp,dst)
-def bitrate(p):return float(json.loads(subprocess.run([FP,'-v','error','-show_entries','format=bit_rate,duration','-of','json',str(p)],capture_output=True,text=True).stdout)['format']['bit_rate'])
+def probe(p):return json.loads(subprocess.run([FP,'-v','error','-show_entries','format=bit_rate,duration','-of','json',str(p)],capture_output=True,text=True).stdout)['format']
+def bitrate(p):return float(probe(p)['bit_rate'])
+def put(path,text):
+    # temporary file + rename: the data container's mount does not shorten a file that is rewritten
+    tmp=Path(str(path)+'.tmp');tmp.write_text(text);os.replace(tmp,path)
+BETWEEN_ACTIONS_S=.1
+def hold_seconds(rows):
+    """How long each frame is shown. Inside one action: the simulated time until the next frame, in full (v0.4.21; until
+    v0.4.20 this was cut at 0.5 s, so sparsely captured motion played faster than 1x). Between actions, and for the last
+    frame: BETWEEN_ACTIONS_S (waiting between actions is left out of a motion_only video)."""
+    out=[]
+    for i,r in enumerate(rows):
+        nxt=rows[i+1] if i+1<len(rows) else None
+        same=nxt is not None and nxt['action_id']==r['action_id']
+        out.append(max(nxt['sim_time_s']-r['sim_time_s'],.004) if same else BETWEEN_ACTIONS_S)
+    return out
 def run(run):
     run=Path(run).resolve();cap=run/'execution-capture';out=run/'review-video';fr=out/'frames';fr.mkdir(parents=True,exist_ok=True)
     if not (cap/'timeline.jsonl').exists():
@@ -37,17 +54,18 @@ def run(run):
         try:t0=json.loads((run/name).read_text()).get(key)
         except FileNotFoundError:pass
     t0=rows[0]['captured_unix_s'] if t0 is None else t0
-    jobs=[];mapping=[]
+    jobs=[];mapping=[];holds=hold_seconds(rows)
     for i,r in enumerate(rows):
-        nxt=rows[i+1] if i+1<len(rows) else None
-        d=(nxt['sim_time_s']-r['sim_time_s']) if nxt is not None and nxt['action_id']==r['action_id'] else .1
-        r['_d']=min(max(d,.004),.5)
+        r['_d']=holds[i]
         for cam in ('head','left_wrist','right_wrist'):
             jobs.append((str(cap/r['images'][cam]['path']),str(fr/f'{cam}-{i:06d}.jpg'),
                 f"{cam} | project {r['captured_unix_s']-t0:.3f}s | sim {r['sim_time_s']:.3f}s | frame {r['frame_index']}",r.get('_crop')))
         mapping.append({'frame':i,'source_frame_index':r['frame_index'],'action_id':r['action_id'],'sim_time_s':r['sim_time_s'],'project_s':round(r['captured_unix_s']-t0,3)})
     with ProcessPoolExecutor(14) as ex:list(ex.map(compose,jobs,chunksize=64))
-    report={'format':'Codex review standard: 1280x960, 56 px bottom time bar, HEVC libx265, motion_only at 1x simulation time','videos':[]}
+    timeline=sum(holds);inside=sum(h for i,h in enumerate(holds) if i+1<len(rows) and rows[i+1]['action_id']==rows[i]['action_id'])
+    report={'format':'Codex review standard: 1280x960, 56 px bottom time bar, HEVC libx265, motion_only at 1x simulation time',
+        'time_rule':'inside an action every frame is shown for the simulated time until the next frame; %.1f s between actions; waiting between actions is left out'%BETWEEN_ACTIONS_S,
+        'frames':len(rows),'simulated_seconds_inside_actions':round(inside,3),'timeline_seconds':round(timeline,3),'videos':[]}
     for cam in ('head','left_wrist','right_wrist'):
         concat=out/f'{cam}.ffconcat'
         with concat.open('w') as f:
@@ -59,9 +77,13 @@ def run(run):
         final=out/f'{cam}-motion-only.mp4'
         subprocess.run([FF,'-v','error','-y',*base,'-crf','18','-x265-params','log-level=error',str(final)],check=True)
         dec=subprocess.run([FF,'-v','error','-i',str(final),'-f','null','-'],capture_output=True,text=True)
+        seconds=float(probe(final)['duration'])
+        # the encoded length must equal the timeline it was built from (a constant-rate video rounds to whole frames)
         report['videos'].append({'camera':cam,'file':final.name,'crf':18,'fps':25,'codex_reference_crf':24,
-            'bitrate_bps':int(bitrate(final)),'fully_decoded':dec.returncode==0 and not dec.stderr.strip()})
-    (out/'video-time-map.json').write_text(json.dumps({'mapping':mapping,'between_actions_s':.1},indent=0))
-    (out/'video-report.json').write_text(json.dumps(report,indent=1));print(run.name,json.dumps(report['videos']))
+            'bitrate_bps':int(bitrate(final)),'fully_decoded':dec.returncode==0 and not dec.stderr.strip(),
+            'video_seconds':round(seconds,3),'timeline_seconds':round(timeline,3),
+            'duration_matches_timeline':abs(seconds-timeline)<=max(.25,.005*timeline)})
+    put(out/'video-time-map.json',json.dumps({'mapping':mapping,'between_actions_s':BETWEEN_ACTIONS_S,'shown_seconds':[round(h,6) for h in holds]},indent=0))
+    put(out/'video-report.json',json.dumps(report,indent=1));print(run.name,json.dumps(report['videos']))
 if __name__=="__main__":
     for r in sys.argv[1:]:run(r)

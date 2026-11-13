@@ -11,7 +11,7 @@ Differences from the v0.2 session script (which burned through a whole queue whe
 - circuit breaker: two consecutive jobs that die within 5 minutes stop the queue;
 - every job's outcome is logged even if this runner is restarted (finished runs are found from launch-status.json).
 """
-import json, subprocess, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
 from ops_paths import ROOT, PY, LAUNCH, PROFILES, ops_dir
 
@@ -42,7 +42,18 @@ def jobs():
     return [l.strip() for l in Q.read_text().splitlines() if l.strip() and not l.startswith('#')] if Q.exists() else []
 
 
-state = json.loads(STATE.read_text()) if STATE.exists() else {'next': 0, 'requeued': [], 'running': {}, 'quick_deaths': 0}
+def write_state(value):
+    """Temporary file + rename (v0.4.21): the data container's mount does not shorten a file that is rewritten, so a state
+    that got shorter (a run finished) kept the old tail and could not be parsed when the queue was started again."""
+    temporary = STATE.with_name(STATE.name + '.tmp'); temporary.write_text(json.dumps(value)); os.replace(temporary, STATE)
+
+
+def read_state():
+    """The first JSON value in the file: also reads state files written before v0.4.21 that carry an old tail."""
+    return json.JSONDecoder().raw_decode(STATE.read_text().lstrip())[0]
+
+
+state = read_state() if STATE.exists() else {'next': 0, 'requeued': [], 'running': {}, 'quick_deaths': 0}
 procs = {}
 log(f'RUNNER start queue={name} next={state["next"]} requeued={len(state["requeued"])}')
 while True:
@@ -59,7 +70,7 @@ while True:
         else:
             log(f'DONE {info["job"]} rc={rc} run={run} lived_s={int(lived)}')
             state['quick_deaths'] = state['quick_deaths'] + 1 if (rc not in (0, 2) and lived < QUICK_DEATH_S) else 0
-        state['running'].pop(run); procs.pop(run, None); STATE.write_text(json.dumps(state))
+        state['running'].pop(run); procs.pop(run, None); write_state(state)
     if state['quick_deaths'] >= 2 and not STOP.exists():
         STOP.touch(); log('STOP circuit breaker: two consecutive jobs died within 5 minutes; fix the cause, delete the .STOP file and restart')
     pending = state['requeued'] or jobs()[state['next']:]
@@ -85,7 +96,7 @@ while True:
                 state['quick_deaths'] += 1; log(f'DONE {job} rc={p.poll()} run=None (failed before creating a run)')
             else:
                 state['running'][run] = {'job': job, 'started': time.time()}; procs[run] = p; log(f'START {job} run={run}')
-            STATE.write_text(json.dumps(state)); time.sleep(90); continue
+            write_state(state); time.sleep(90); continue
     if not state['running'] and (STOP.exists() or not pending):
         log('IDLE queue finished' if not STOP.exists() else 'STOPPED'); break
     time.sleep(20)

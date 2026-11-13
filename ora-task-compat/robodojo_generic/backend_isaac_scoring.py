@@ -20,8 +20,14 @@ class OfflineEvaluation:
         original_step=self.reward.step
         self.first_met_tick=None;self.groups_at_start=None;self.score_defined=None
         def groups():
-            try:return len(self.reward.check_list[0])
-            except Exception:return None
+            # v0.4.21: ordinary and triggered groups; the manager removes either kind on the tick it is met. Until v0.4.20
+            # only check_list was counted, so a task with triggered groups only never got a first-met tick. Groups of
+            # final_check_list are evaluated once at the end and have no tick.
+            total=None
+            for name in ('check_list','trigger_check_list'):
+                try:total=(total or 0)+len(getattr(self.reward,name)[0])
+                except Exception:pass
+            return total
         def private_step(*a,**k):
             if self.groups_at_start is None:
                 self.groups_at_start=groups()
@@ -84,7 +90,8 @@ class OfflineEvaluation:
             'original_tick_limit':limit,
             'met_within_original_tick_limit':(self.first_met_tick<=limit) if (self.first_met_tick and limit) else (False if limit and reward and reward[0]<1.0 else None),
             'environment_success_flag':bool(self.env.success[0]) if hasattr(self.env,'success') else None,
-            'evaluator_readout':'v0.4.2: conditions are not re-registered before the final read; v0.4.8: first-met tick and original limit recorded',
+            'evaluator_readout':'v0.4.2: conditions are not re-registered before the final read; v0.4.8: first-met tick and original limit recorded; '
+                'v0.4.21: the first-met tick counts ordinary and triggered condition groups (final-check groups are read only at the end)',
             'scoring':'original RoboDojo reward manager; transitions recorded privately every tick, read once at the end',
             'not_official_benchmark':True}
         private_marker.tag(value,'offline_evaluation');save(self.session.output_root/'private-offline-evaluation.json',value)

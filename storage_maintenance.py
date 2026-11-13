@@ -97,14 +97,33 @@ def sha256_file(p, block=1 << 22):
     return h.hexdigest()
 
 
+def own_process_chain():
+    """This process and its ancestors (the shells and launchers that started it)."""
+    chain = set(); pid = os.getpid()
+    while pid > 1 and pid not in chain:
+        chain.add(pid)
+        try:
+            pid = int((Path('/proc') / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return chain
+
+
 def live_references():
-    """Every path referenced by any process (cwd, open fds, mapped files, cmdline)."""
+    """Every path referenced by any process (cwd, open fds, mapped files, cmdline).
+
+    The command lines of this process and of the processes that started it are left out: naming a run as the
+    argument of this tool is not a use of the run (a run given by absolute path used to be refused for that reason
+    alone). Their working directory, open files and mapped files are still checked like everyone else's.
+    """
     refs = []
+    own = own_process_chain()
     for proc in Path('/proc').iterdir():
         if not proc.name.isdigit():
             continue
         try:
-            refs.append((proc / 'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace'))
+            if int(proc.name) not in own:
+                refs.append((proc / 'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace'))
             refs.append((proc / 'maps').read_text(errors='replace'))
             for link in [proc / 'cwd', *(proc / 'fd').iterdir()]:
                 try:
