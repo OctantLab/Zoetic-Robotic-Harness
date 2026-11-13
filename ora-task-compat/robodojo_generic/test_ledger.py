@@ -123,6 +123,7 @@ def test_ledger_joins_requests_commands_tokens_and_tools(tmp_path):
     # older runs: calls a program made to harness tools have a name and timing only
     assert totals['host_tool_calls_without_recorded_arguments_and_result'] == 2 and record['host_tool_log'][3]['arguments'] == {'a': 1}
     assert record['tools_executed'][2]['run_by_host'] is False
+    assert record['continues_previous_round'] is False and record['first_request_cached_share'] == 0.0     # first round: nothing to continue
 
 
 def test_ledger_uses_the_complete_tool_record_when_the_run_has_one(tmp_path):

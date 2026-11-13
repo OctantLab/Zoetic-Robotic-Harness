@@ -102,7 +102,10 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
                     f.write(_json.dumps({'retry':memory_retries,'failed_at':_time.time(),'attempt_seconds':_time.time()-started,
                         'limit':'8 GiB CLI tree RSS or host MemAvailable < 4 GiB'})+'\n')
                 budget.credit(_time.time()-started,'cli_attempt_voided_by_memory_guard')
-                job=dict(job,episode_id=uuid.uuid4().hex,system=job['system']+'\nNOTICE: your previous CLI analysis in this round was stopped by the CLI memory guard (CLI over 8 GiB, or host memory ran low) and its results were discarded. Keep CLI processing within memory (for example downsample depth or process in chunks).')
+                _notice='\nNOTICE: your previous CLI analysis in this round was stopped by the CLI memory guard (CLI over 8 GiB, or host memory ran low) and its results were discarded. Keep CLI processing within memory (for example downsample depth or process in chunks).'
+                # In a continuous conversation the system text must stay the same in every round (it is the cached start of
+                # the conversation), so the notice goes into the prompt instead.
+                job=dict(job,episode_id=uuid.uuid4().hex,**({'system':job['system']+_notice} if conversation is None else {'prompt':job['prompt']+_notice}))
                 continue
             events=sorted((public/'history').glob('native-*-cli-events.jsonl'),key=lambda p:p.stat().st_mtime)
             text=events[-1].read_text(errors='replace')[-4000:] if events else ''
@@ -151,12 +154,20 @@ ENVELOPE={'type':'object','properties':{'report':{'type':'object','properties':
     'required':['report','tool_calls'],'additionalProperties':False}
 
 
-def policy_call(run,publisher,tools,round_index,feedback,smoke=False,context=None,conversation=None):
+def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=None,conversation=None):
+    """What the host sends the model for one round: (system text, body, image paths). conversation=None is the layout used
+    since v0.4.3; with a conversation (single-run memory) the digest of earlier rounds is left out and, once the
+    conversation exists, the tool list is not repeated."""
     packet=publisher.current;public=publisher.public
     paths=[public/packet['cameras'][c]['files']['rgb']['path'].lstrip('/') for c in packet['cameras']]
     body={'round':round_index,'latest_observation':packet,'previous_tool_results':feedback,
           'available_tools':tools.definitions(),'history_index':'/history/index.json'}
     if context:body.update(context)
+    if conversation is not None:
+        body.pop('earlier_rounds',None)
+        if conversation.state()['thread_id'] is not None:
+            body.pop('available_tools',None);body.pop('history_index',None)
+            body['unchanged']='manual, task and tool list are at the start of this conversation and still apply'
     profile=tools.profile;manual=lambda name:profile.manual(name,tools.toolset)
     system=manual('MODEL_POLICY_MANUAL.txt' if tools.models_enabled else 'POLICY_MANUAL.txt')+'\nTASK: '+json.loads((public/'task/mission.json').read_text())['task']
     if smoke and not tools.models_enabled:
@@ -184,13 +195,23 @@ def policy_call(run,publisher,tools,round_index,feedback,smoke=False,context=Non
         import os as _os
         model=json.loads((run/'request.json').read_text()).get('model','') if (run/'request.json').is_file() else ''
         limit=60 if model.startswith('deepseek') else 24
-        system+=('\nEach prompt carries run_status (round, time and simulation ticks used and allowed) and earlier_rounds, a digest of what you decided and '
+        lead=('\nEach prompt carries run_status (round, time and simulation ticks used and allowed) and earlier_rounds, a digest of what you decided and '
             'which tools ran with which outcome in every earlier round of this run; previous_tool_results holds the full results of the last round only, '
-            'and the full record of every round is under /history. Files you wrote to /work and exports under /task stay there: do not repeat a query or an export '
+            'and the full record of every round is under /history. ') if conversation is None else (
+            '\nThis task run is one continuous conversation: everything from the earlier rounds (what you were sent, the commands you ran and their output, your replies) '
+            'is above in this conversation, and the full record of every round is also under /history. Each prompt carries run_status (round, time and simulation ticks '
+            'used and allowed) and previous_tool_results, the full results of the tools you requested in the last round. After the first round the manual and the tool list '
+            'are not sent again; they do not change. ')
+        system+=(lead+'Files you wrote to /work and exports under /task stay there: do not repeat a query or an export '
             f'whose answer you already have. Inside one round you have at most {limit} model requests (every shell command you run costs one); when they are used up the round '
             'is lost, so keep the analysis of one round short and return the JSON reply. The robot tools are NOT functions of your CLI: you request them only through '
             'tool_calls in your JSON reply, and the host runs them after the round.')
     system+='\nReturn the JSON report and your NEXT external tool calls. Arguments is JSON encoded text. Host executes external calls; do not invent results. Use CLI freely for approved data analysis and save your own code in /work.'
+    return system,body,paths
+
+
+def policy_call(run,publisher,tools,round_index,feedback,smoke=False,context=None,conversation=None):
+    system,body,paths=policy_input(run,publisher,tools,round_index,feedback,smoke,context,conversation);public=publisher.public
     result=call(run,public,json.dumps(body,ensure_ascii=False),system=system,images=paths,schema=ENVELOPE,conversation=conversation,round_index=round_index)
     save(run/'calls'/f'{round_index:03d}.json',result)
     return result
