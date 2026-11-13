@@ -154,3 +154,42 @@ def test_round_input_with_memory_sends_only_what_is_new_after_the_first_round(tm
 def test_single_run_memory_can_start_a_run_and_all_runs_memory_cannot():
     M.require_implemented({M.SINGLE: True})
     with pytest.raises(ValueError): M.require_implemented({M.ALL_RUNS: True})
+
+
+def test_only_the_runs_own_cli_home_may_be_kept(tmp_path):
+    run = tmp_path / 'run'; (run / 'private-cli-audit').mkdir(parents=True)
+    good = str(run.resolve() / 'private-cli-home')
+    assert N.allowed_conversation_home(run / 'private-cli-audit', good) == Path(good)
+    other = tmp_path / 'elsewhere'; other.mkdir(); (run / 'link').symlink_to(other)
+    for bad in ('/home/someone/.codex', str(run / 'other-home'), good + '/', str(run / 'private-cli-audit' / '..' / 'private-cli-home'),
+                str(run / 'link' / 'private-cli-home')):
+        with pytest.raises(N.NativeError): N.allowed_conversation_home(run / 'private-cli-audit', bad)
+
+
+def test_a_lost_conversation_is_said_openly(tmp_path):
+    import formal_cli
+    publisher, tools, context = _round_fakes(tmp_path); c = M.Conversation(tmp_path)
+    c.update({'conversation': {'thread_id': None, 'resumed_thread_id': None}, 'audit_session': 'a0'}, 0)      # the CLI reported no thread
+    events = [json.loads(line) for line in (tmp_path / 'memory-events.jsonl').read_text().splitlines()]
+    assert events[-1]['event'] == 'no_thread_reported' and not c.continued()
+    _, body, _ = formal_cli.policy_input(tmp_path, publisher, tools, 1, [], False, dict(context), c)
+    assert 'conversation_restarted' in body and 'earlier_rounds' in body and 'available_tools' in body
+
+
+def test_rollback_never_raises_and_gives_up_without_a_copy(tmp_path, monkeypatch):
+    c = M.Conversation(tmp_path); c.home.mkdir(); (c.home / 'session').write_text('round 0')
+    c.update({'conversation': {'thread_id': THREAD, 'resumed_thread_id': None}}, 0)        # a thread exists but no checkpoint was made
+    assert c.restore() is False and not c.continued() and not c.home.exists()
+    assert c.state()['given_up'][0]['thread_id'] == THREAD
+    d = M.Conversation(tmp_path / 'd'); (tmp_path / 'd').mkdir(); d.home.mkdir(); d.update({'conversation': {'thread_id': THREAD}}, 0); assert d.checkpoint()
+    monkeypatch.setattr(M.shutil, 'copytree', lambda *a, **k: (_ for _ in ()).throw(OSError('disk')))
+    monkeypatch.setattr('time.sleep', lambda s: None)
+    assert d.restore() is False and not d.continued()                                       # a failing copy does not raise either
+    assert d.checkpoint() is False
+
+
+def test_links_planted_in_the_cli_home_are_removed(tmp_path):
+    c = M.Conversation(tmp_path); (c.home / 'sessions').mkdir(parents=True); (c.home / 'sessions/a.jsonl').write_text('x')
+    (c.home / 'sessions/host').symlink_to('/etc'); (c.home / 'passwd').symlink_to('/etc/passwd')
+    assert c.sanitize() == 2 and (c.home / 'sessions/a.jsonl').read_text() == 'x'
+    assert not any(p.is_symlink() for p in c.home.rglob('*')) and c.sanitize() == 0

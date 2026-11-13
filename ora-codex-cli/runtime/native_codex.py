@@ -180,6 +180,15 @@ def validate_conversation(conversation):
         raise NativeError('invalid_conversation')
 
 
+def allowed_conversation_home(audit_root, home):
+    """The only CLI home a call may keep: ``private-cli-home`` next to this session's audit directory (the task run's own
+    directory). Any other path, however it is spelled, is refused, so a caller cannot have a host directory mounted."""
+    expected = Path(audit_root).resolve().parent / 'private-cli-home'
+    if os.path.normpath(home) != home or Path(home).resolve() != expected or expected.is_symlink():
+        raise NativeError('conversation_home_not_allowed')
+    return expected
+
+
 def conversation_thread(events_path):
     """Thread id the CLI reported for this call (first thread.started event), or None."""
     try:
@@ -894,7 +903,8 @@ class NativeCodexSession:
             job.pop('images')
             conversation = value.get('conversation'); conversation_home = None
             if conversation:
-                conversation_home = Path(conversation['home']); conversation_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+                conversation_home = allowed_conversation_home(self.audit_root, conversation['home'])
+                conversation_home.mkdir(mode=0o700, exist_ok=True)
                 job['conversation'] = {'thread_id': conversation['thread_id']}   # the sandbox never learns the host path
             (workspace / 'job.json').write_bytes(canonical(job))
             token = secrets.token_urlsafe(32)  # Local gateway credential, not account auth.

@@ -91,7 +91,7 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
             except BaseException:
                 if conversation is not None:conversation.restore()
                 raise
-            if conversation is not None:conversation.update(result.message,round_index);conversation.checkpoint()
+            if conversation is not None:conversation.update(result.message,round_index);conversation.sanitize();conversation.checkpoint()
             return {'output':result.output,'message':result.message}
         except NativeError as exc:
             # The 4 GiB CLI process-tree limit is kept; an over-limit analysis
@@ -164,10 +164,14 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
           'available_tools':tools.definitions(),'history_index':'/history/index.json'}
     if context:body.update(context)
     if conversation is not None:
-        body.pop('earlier_rounds',None)
-        if conversation.state()['thread_id'] is not None:
-            body.pop('available_tools',None);body.pop('history_index',None)
+        if conversation.continued():
+            body.pop('earlier_rounds',None);body.pop('available_tools',None);body.pop('history_index',None)
             body['unchanged']='manual, task and tool list are at the start of this conversation and still apply'
+        elif round_index>0:
+            # The conversation of this run could not be continued (see memory-events.jsonl): this round starts a new one, so it
+            # gets the digest of earlier rounds and the tool list like a run without memory, and is told why.
+            body['conversation_restarted']='the earlier conversation of this task run could not be continued; what happened before is summarised in earlier_rounds and recorded under /history'
+        else:body.pop('earlier_rounds',None)
     profile=tools.profile;manual=lambda name:profile.manual(name,tools.toolset)
     system=manual('MODEL_POLICY_MANUAL.txt' if tools.models_enabled else 'POLICY_MANUAL.txt')+'\nTASK: '+json.loads((public/'task/mission.json').read_text())['task']
     if smoke and not tools.models_enabled:
@@ -199,7 +203,7 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
             'which tools ran with which outcome in every earlier round of this run; previous_tool_results holds the full results of the last round only, '
             'and the full record of every round is under /history. ') if conversation is None else (
             '\nThis task run is one continuous conversation: everything from the earlier rounds (what you were sent, the commands you ran and their output, your replies) '
-            'is above in this conversation, and the full record of every round is also under /history. Each prompt carries run_status (round, time and simulation ticks '
+            'is above in this conversation, and the full record of every round is also under /history (if a prompt carries conversation_restarted, the conversation had to be started again and that prompt has a digest instead). Each prompt carries run_status (round, time and simulation ticks '
             'used and allowed) and previous_tool_results, the full results of the tools you requested in the last round. After the first round the manual and the tool list '
             'are not sent again; they do not change. ')
         system+=(lead+'Files you wrote to /work and exports under /task stay there: do not repeat a query or an export '
