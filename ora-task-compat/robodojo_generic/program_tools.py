@@ -56,12 +56,16 @@ def call(name, arguments=None):
     return _wrap(reply['result'])
 def status(r):
     # One uniform reading of any tool result.
-    inner = (r.get('action_result') or {}).get('result') or {}
-    es = inner.get('execution_status'); out = {'execution_status': es, 'failure_code': inner.get('failure_code')}
+    res = r.get('action_result') or {}; inner = res.get('result') or {}
+    es = inner.get('execution_status'); state = res.get('state')
+    out = {'execution_status': es, 'failure_code': inner.get('failure_code') or (res.get('error') or {}).get('code')}
+    if state: out['action_state'] = state
     for key in ('reached', 'grip_state', 'released', 'refused', 'skipped', 'no_op', 'success', 'code', 'reason', 'remaining_m', 'stop_reason'):
         if r.get(key) is not None: out[key] = r[key]
-    bad = es in ('not_reached', 'plan_rejected', 'refused', 'failed', 'cancelled') or r.get('refused') or r.get('skipped') \
-        or r.get('success') is False or r.get('reached') is False or r.get('released') is False
+    # v0.4.20: an action the execution layer refused or failed has no inner result at all, only action_result.state
+    # ("failed" / "cancelled") and an error code; that used to read as ok.
+    bad = es in ('not_reached', 'plan_rejected', 'refused', 'failed', 'cancelled') or state in ('failed', 'cancelled') \
+        or r.get('refused') or r.get('skipped') or r.get('success') is False or r.get('reached') is False or r.get('released') is False
     out['ok'] = not bad
     return out
 _ns = {'call': call, 'status': status, 'log': log, 'print': log, 'math': math, 'json': json, 'result': None, '__name__': 'program'}
@@ -95,8 +99,8 @@ def definitions(definition):
 def notes():
     return ('run_program lets you send a whole closed-loop sequence in one round. Typical pattern: '
             'r = call("move_pose", {...}); st = status(r); if not st["ok"]: stop and report st. status(r) reads any tool result the same way '
-            '(ok, execution_status, failure_code, reached, grip_state, released, remaining_m ...): primitive tools nest their outcome under '
-            'action_result.result, composite tools (grasp_and_verify, carry_to, place_and_release) report reached / grip_state / released at '
+            '(ok, execution_status, failure_code, action_state, reached, grip_state, released, remaining_m ...): primitive tools nest their outcome under '
+            'action_result.result (an action the execution layer refused has no result there, only action_result.state "failed" and an error code; status reads that as not ok), composite tools (grasp_and_verify, carry_to, place_and_release) report reached / grip_state / released at '
             'top level, and a repeated identical gripper command returns no_op with no action_result. A missing field reads as an empty value, not an error. '
             'Read the measured state from the result (action_result.result.after.<arm>.pose_xyz_xyzw, gripper_finger_qpos) rather than '
             'assuming the command was met. Keep programs short and put the numbers you need into `result`; long open-loop scripts that '
@@ -141,6 +145,9 @@ def _brief(name, value):
     res = value.get('action_result') or {}; inner = res.get('result') or {}
     for key in ('execution_status', 'failure_code'):
         if inner.get(key) is not None: row[key] = inner[key]
+    if res.get('state') in ('failed', 'cancelled'):
+        row['action_state'] = res['state']
+        if (res.get('error') or {}).get('code') and 'failure_code' not in row: row['failure_code'] = res['error']['code']
     for key in ('reached', 'grip_state', 'released', 'refused', 'skipped', 'success', 'code', 'remaining_m', 'stop_reason'):
         if value.get(key) is not None: row[key] = value[key]
     return row

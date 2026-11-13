@@ -144,3 +144,39 @@ def test_a_rewritten_context_is_flagged(tmp_path):
     (folder / 'events.jsonl').write_text('\n'.join(json.dumps(e) for e in events) + '\n')
     index = L.build(run, write=False)
     assert index['rounds'][0]['earlier_context_rewritten'] is True
+
+
+def test_a_resumed_conversation_with_null_keys_added_still_counts_as_continued(tmp_path):
+    # v0.4.20: on resume the CLI writes reasoning items with "content": null; id and encrypted content are unchanged.
+    inside = {'type': 'reasoning', 'id': 'rs_1', 'summary': [], 'encrypted_content': 'e'}
+    assert L.mark(inside) == L.mark({**inside, 'content': None})
+    assert L.mark(inside) != L.mark({**inside, 'encrypted_content': 'other'}) and L.mark(inside) != L.mark({**inside, 'content': []})
+    run = _run(tmp_path, with_full_tool_log=True)
+    first = json.loads((run / 'calls/000.json').read_text())
+    user = {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'prompt'}, {'type': 'input_image', 'image_url': 'data:image/jpeg;base64,' + base64.b64encode(b'jpeg-bytes').decode()}]}
+    call = {'type': 'function_call', 'name': 'exec_command', 'call_id': 'c1', 'arguments': json.dumps({'cmd': 'cat /observations/latest.json /work/notes.md'})}
+    answer = {'type': 'function_call_output', 'call_id': 'c1', 'output': 'Output:\n' + 'x' * 1000}
+    reasoning = {'type': 'reasoning', 'content': [{'type': 'reasoning_text', 'text': 'think'}], 'encrypted_content': 'e'}
+    resumed = [user, {**reasoning, 'summary': None}, call, answer, {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'next round'}]}]
+    usage = _audit(run, 's1', [(resumed, [], {'input_tokens': 200, 'cached_input_tokens': 150, 'output_tokens': 5, 'total_tokens': 205})], first['output'], 1_000_100.0)
+    (run / 'calls/001.json').write_text(json.dumps({'output': first['output'], 'message': {'audit_session': 's1', 'usage': usage, 'call_timing': first['message']['call_timing']}}))
+    (run / 'public/history/round-0001.json').write_text(json.dumps({'round': 1, 'report': {}, 'tool_results': []}))
+    index = L.build(run, write=False)
+    assert [r['continues_previous_round'] for r in index['rounds']] == [False, True], index['rounds'][1]
+
+
+def test_a_request_without_any_response_is_named_with_the_time_waited(tmp_path):
+    # v0.4.20 (sensor-memory-A): one request got no response for about 16 minutes before the CLI sent the next one.
+    run = _run(tmp_path, with_full_tool_log=True)
+    folder = run / 'private-cli-audit/s0'; events = [json.loads(line) for line in (folder / 'events.jsonl').read_text().splitlines()]
+    kept = [e for e in events if not (e['context'].get('request_number') == 1 and e['kind'] != 'native_gateway_received')]
+    (folder / 'events.jsonl').write_text('\n'.join(json.dumps(e) for e in kept) + '\n')
+    index = L.build(run, write=False); row = index['rounds'][0]
+    assert row['requests_without_response'] == {'count': 1, 'waited_s': 1.0}, row['requests_without_response']
+    assert index['totals']['requests_without_response'] == 1 and index['totals']['seconds_waited_on_requests_without_response'] == 1.0
+
+
+def test_ledger_files_are_replaced_whole(tmp_path):
+    target = tmp_path / 'index.json'; target.write_text('x' * 500)
+    L.put(target, '{"a": 1}')
+    assert target.read_text() == '{"a": 1}' and not (tmp_path / 'index.json.tmp').exists()

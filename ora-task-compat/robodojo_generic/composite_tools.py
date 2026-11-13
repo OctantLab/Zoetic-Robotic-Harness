@@ -63,7 +63,10 @@ def notes(names, line=False):
     if line:
         parts.append('After a move that stopped part-way or could not start, the remaining tool calls of that round are skipped so you '
                      'can re-plan from the measured state (inside run_program your program decides instead). recover_pose continues '
-                     'by itself while the arm is still on its way home. '
+                     'by itself while the arm is still on its way home. Returning home costs control ticks (roughly 20 to 45 from a '
+                     'far pose; recover_pose reports its estimate and the ticks that were left as recover_cost): compare with '
+                     'remaining_native_control_ticks in the latest observation and start the way home while enough ticks remain, '
+                     'because the episode ends with the arms where they are when the ticks run out. '
                      'Action results are returned directly; action_query and action_cancel are not provided.')
     else:
         parts.append(f'A single-arm translation of at most {int(DEGRADE_MAX_M*100)} cm that fails planning before moving is retried at '
@@ -87,7 +90,10 @@ def definitions(definition, interactive):
                     'reopen_if_empty': {'type': 'boolean', 'description': 'Default false.'}}, ['arm']),
         definition('carry_to', 'Composite: gentle straight-line translation of one arm to position_m (controlled point, world metres) '
                    'with the current orientation, in steps of at most 2 cm with a settle tick after each, for carrying a held object. '
-                   'Stops at the first step that cannot be planned or executed and reports the pose reached; the gripper is not changed.',
+                   'Stops at the first step that cannot be planned or executed and reports the pose reached; the gripper is not changed. '
+                   f'reached is true only when every step executed and the measured end point is within {ABOVE_TOLERANCE_M*100:g} cm of '
+                   'position_m; remaining_m is the measured distance left, failed_step / stop_reason say why a step stopped, and '
+                   'within_tolerance says whether the end point is inside that distance even though a step stopped.',
                    {'arm': arm, 'position_m': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3}}, ['arm', 'position_m']),
         definition('place_and_release', 'Composite: keep the current gripper orientation, carry gently so the fingertip (or the controlled '
                    'point, see target_point) is above target_xy at the current height, descend until contact (controller stall, or '
@@ -226,6 +232,7 @@ class Composite:
         A long way home (for example joint6 unwinding 3 rad) does not fit one window; v0.3.3 reported
         native_action_budget_exhausted nine times in six runs and the policy spent a round re-sending it.
         """
+        cost = self.recover_cost(args)
         detours = self.clear_way_home(args) if self.line else None
         out = self.raw('recover_pose', args); windows = 1
         while windows < RECOVER_WINDOWS:
@@ -235,7 +242,36 @@ class Composite:
         if detours and isinstance(out, dict): out = dict(out, wrist_detour_before_recover=detours)
         if windows > 1 and isinstance(out, dict):
             out = dict(out, recover_windows=windows, recover_note='continued automatically: the previous window ended while the arm was still moving')
+        if cost and isinstance(out, dict): out = dict(out, recover_cost=cost)
         return out
+
+    def recover_cost(self, args):
+        """Control ticks the way home is expected to take, next to the ticks left before it started (v0.4.20).
+
+        In sensor-memory-A a policy with 54 ticks left started recover_pose home; it needed more, and the episode ended
+        with the arms on their way. The estimate uses this robot's measured recovery rate (profile motion.recover_rad_per_tick,
+        from this harness's own action receipts); without that number it is reported as unknown, not guessed.
+        """
+        try:
+            travel = {}
+            for arm, target in (args.get('targets') or {}).items():
+                home = getattr(self.s, 'home_joints', {}).get(arm) if target == 'home' else None
+                now = self.ee(arm).get('arm_joint_qpos')
+                if home is None or now is None: continue
+                travel[arm] = max(abs(float(a) - float(b)) for a, b in zip(now, home))
+            if not travel: return None
+            try: left = int(self.s.backend.budget().ticks_left)
+            except Exception: left = 'unknown'
+            far = max(travel.values()); rate = (self.p.get('motion') or {}).get('recover_rad_per_tick')
+            estimate = 'unknown' if not rate else int(math.ceil(far / float(rate))) + 1
+            cost = {'largest_joint_travel_rad': round(far, 3), 'estimated_ticks': estimate, 'ticks_left_before': left,
+                    'basis': 'largest joint travel to the stored start joints / this robot\'s measured recovery rate; a wrist detour adds more'}
+            if isinstance(estimate, int) and isinstance(left, int) and estimate > left:
+                cost['warning'] = ('fewer control ticks were left than the way home is estimated to need; when the ticks run out the '
+                                   'episode ends with the arms where they are')
+            return cost
+        except Exception as exc:
+            return {'estimated_ticks': 'unknown', 'error': repr(exc)[:160]}
 
     def clear_way_home(self, args):
         """recover_pose drives one straight joint line. When the robot's own screen refuses that line (wrist against forearm),
@@ -337,9 +373,14 @@ class Composite:
     def carry_to(self, a):
         arm = a['arm']; stages = []; start = self.ee(arm)['pose_xyz_xyzw'][:3]
         left = self.carry(stages, 'carry', arm, a['position_m'])
-        ok = left <= ABOVE_TOLERANCE_M
+        failed = next((s for s in stages if s['execution_status'] not in OK), None)
+        within = left <= ABOVE_TOLERANCE_M
+        # v0.4.20: reached also needs every step to have executed. Before, a move cut short by the robot's own collision
+        # screen 11-14 mm from the target came back as reached=true next to a failed_step (three cases in sensor-memory-A).
+        ok = within and failed is None
         if not ok: self.interrupt_round = 'carry_to stopped before its target'
-        merged = {'steps': len(stages), 'failed_step': next((s for s in stages if s['execution_status'] not in OK), None)}
+        merged = {'steps': len(stages), 'failed_step': failed, 'within_tolerance': within, 'tolerance_m': ABOVE_TOLERANCE_M}
+        if failed is not None: merged['stop_reason'] = str(failed.get('failure_code') or failed.get('execution_status'))
         return {'arm': arm, 'reached': ok, 'remaining_m': round(left, 4), 'start_m': [round(float(x), 4) for x in start],
                 'end_m': [round(float(x), 4) for x in self.ee(arm)['pose_xyz_xyzw'][:3]], **merged,
                 'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])],

@@ -1,5 +1,45 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.20 — 2026-11-13 (fixes for the problems found in the sensor-memory-A batch; user: "先帮我修复已经发现的问题")
+
+Modules (plain groups): 观测与工具, 动作, 记录与检查, 调度.
+
+Source of the list: `collab/notes/20261113-analysis-sensor-memory-A.md`, question 6. Each fix names the record it came from.
+
+- 观测与工具, `carry_to` (`composite_tools.py`): `reached` is true only when every step executed **and** the measured end
+  point is within 1.5 cm of the target. Before, a move cut short by the robot's own collision screen 11-14 mm from the
+  target came back `reached: true` next to a `failed_step` (xylophone memory-on rounds 11 and 12, sweep_blocks e30d377d
+  round 26). New fields `within_tolerance`, `tolerance_m`, `stop_reason`; the tool description now states the 1.5 cm.
+  Consequence: in those cases the rest of the round is skipped so the model re-plans (same rule as any stopped move).
+- 观测与工具, `run_program` (`program_tools.py`): `status()` and the per-call digest read `action_result.state`. An action the
+  execution layer refused (`state: "failed"`, no inner result) used to read `ok: true` (sweep_blocks 4209628e round 24,
+  `recover_pose` after the episode had ended). `status()` now returns `action_state` and the error code and `ok: false`.
+- 动作 / 观测与工具, `recover_pose` (`composite_tools.py`, `robots/b601.json`): the result carries `recover_cost`: largest
+  joint travel to the stored start joints, estimated control ticks, ticks left before it started, and a warning when
+  fewer were left than estimated. The policy manual says that the way home costs ticks and that the episode ends with the
+  arms where they are when ticks run out. B601 rate `motion.recover_rad_per_tick = 0.065` is from 14 `recover_motion`
+  receipts of that batch (0.066-0.077 rad per tick; lower end used). ARX has no measured rate: its estimate is `unknown`.
+  The motion itself is unchanged: it still starts, because part of the way home is no worse than none.
+- 调度, task procedure note (`protocol_notes.py`): `play_Xylophone` gets the lift between strikes from the original task
+  source (`is_lift(mallet, z_threshold=0.025)` between keys), in the same way `press_by_number` already states "release
+  each press fully". Both task runs of the batch struck all eight keys in order, lifted 1.7-2.3 cm, and scored one key.
+  This changes what the model is told for this task: results before and after are not comparable for it.
+- 记录与检查, ledger (`tools/run_ledger.py`):
+  - `continues_previous_round` compares conversation items with null-valued keys left out. On resume the CLI writes
+    reasoning items with `"content": null`; inside the round the key is absent (same id, same encrypted content). The four
+    memory-on runs went from 6/12, 3/14, 18/26, 11/20 rounds marked continued to 11/12, 13/14, 25/26, 19/20 (all but the
+    first round, equal to the resume count). Token and request totals unchanged.
+  - A request with no response on record gets `response_on_record: false` and `waited_without_response_s` (time until the
+    CLI's next request); rounds and totals carry the count and the seconds. Xylophone memory-off round 11: 1 request,
+    964.8 s. No timeout was added (project rule: no hard timeout on a model call).
+  - Ledger files are written through a temporary file and a rename (the data mount does not shorten a rewritten file).
+- 调度, `trial-report.json` (`formal_worker.py`): `harness_checks_passed` (same value as `passed`) and `passed_means`, which
+  says it is about the harness run and not the task. `passed` stays for the tools that read it.
+- Not changed, need a decision: image size (packets are 640x480, the project rule text says 1280x960); the coin that is
+  inside the bank but 1.8 mm under the scorer's reference point; `sweep_blocks` text asks for a handover that is not scored.
+- Tests: 7 new (carry_to, recover cost, refused action in a program, xylophone note, null keys on resume, request without
+  response, whole-file replace). Key code changed: qualification proofs from before v0.4.20 no longer apply.
+
 ## v0.4.19 — 2026-11-12 (stopping, per-step record, scoring and the line executor's hook go through the backend interface; user: "好的")
 
 Modules (plain groups): 动作, 仿真与机器人, 记录与检查, 调度.
