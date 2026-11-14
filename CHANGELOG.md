@@ -1,5 +1,14 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.24 — 2026-11-13 (per-run policy time limit as a switch)
+
+User, 2026-11-13, on the acceptance batch: "90分钟限制". 调度 `launch_formal.py`, `formal_worker.py`, `formal_tools.py`:
+`--policy-time-limit-s` (60 to 3600, default 3600 = unchanged): the policy time after which no new round starts. It was
+a constant. The value goes to the run config, to `request.json` and into the numbers the model already receives
+(`policy_seconds_allowed`, `wall_time_s`). Host modes without a policy model do not read it.
+
+Checks: CHECKS_PLACEHOLDER
+
 ## v0.4.23 — 2026-11-13 (the seven defects of Codex's review of v0.4.22, and three protocol leftovers)
 
 User, 2026-11-13, on Codex's review `codex-harness-review/audit-v0422-20261113-107335b6/REVIEW.md`: "如果是有问题就修补".

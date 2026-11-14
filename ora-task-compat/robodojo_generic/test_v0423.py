@@ -274,3 +274,12 @@ def test_a_result_that_arrives_after_the_total_time_limit_is_not_completed(tmp_p
     monkeypatch.setattr(pt, 'WALL_LIMIT_S', .2)
     out, tools = run(tmp_path, "import time\ntime.sleep(.6)\nresult = 1")
     assert out['termination'] == 'stopped' and out['stopped'] == 'wall_limit' and out['result'] == 1, out
+
+
+# ---- v0.4.24: the per-run policy time is a switch ------------------------------------------------------------------------
+def test_the_policy_time_limit_is_taken_from_the_run_config():
+    launcher = (HERE / 'launch_formal.py').read_text(); worker = (HERE / 'formal_worker.py').read_text(); tools = (HERE / 'formal_tools.py').read_text()
+    assert "p.add_argument('--policy-time-limit-s',type=int,default=3600" in launcher and "if not 60<=args.policy_time_limit_s<=3600" in launcher
+    assert "'max_new_call_wall_seconds':config['policy_time_limit_s']" in launcher
+    assert "BUDGET_S=int(session.config.get('policy_time_limit_s',3600))" in worker and 'BUDGET_S=3600' not in worker
+    assert "'wall_time_s':int(self.session.config.get('policy_time_limit_s',3600))" in tools

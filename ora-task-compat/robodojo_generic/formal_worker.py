@@ -102,7 +102,7 @@ def main():
             report.update(checks=checks,passed=all(checks.get(x,{}).get('passed') is True for x in required))
         else:
             started=time.monotonic();feedback=[];reason='model_call_budget';waits=[];executed=[];tool_checks=[];digest=[]
-            BUDGET_S=3600
+            BUDGET_S=int(session.config.get('policy_time_limit_s',3600))      # --policy-time-limit-s (v0.4.24)
             # Policy time = wall time minus logged host/provider waits (budget.py).
             elapsed=lambda:time.monotonic()-started-budget.credited()
             composite=getattr(tools,'composite',None)
