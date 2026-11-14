@@ -96,20 +96,20 @@ def test_holding_and_lift_in_short_steps():
 def test_place_aborts_without_opening_when_above_unreachable():
     w, t, c = make(); w.fingers['left'] = [.015, .015]
     r = c.place_and_release({'arm': 'left', 'target_xy': [1.5, 0.], 'support_surface_z_m': .765})
-    assert r['released'] is False and r['reason'] == 'above_not_reached' and w.fingers['left'] == [.015, .015]
+    assert r['gripper_opened'] is False and r['reason'] == 'above_not_reached' and w.fingers['left'] == [.015, .015]
     assert c.interrupt_round and 'set_gripper' not in names(w)
 
 
 def test_place_aborts_on_descent_planning_failure():
     w, t, c = make(); w.fingers['left'] = [.015, .015]; w.fail_descent_below = .96
     r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
-    assert r['released'] is False and r['reason'].startswith('descent_failed') and w.fingers['left'] == [.015, .015]
+    assert r['gripper_opened'] is False and r['reason'].startswith('descent_failed') and w.fingers['left'] == [.015, .015]
 
 
 def test_place_aborts_when_fingers_close_during_descent():
     w, t, c = make(); w.fingers['left'] = [.015, .015]; w.slip_below = .95
     r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
-    assert r['released'] is False and r['reason'] == 'held_object_lost:descent', r
+    assert r['gripper_opened'] is False and r['reason'] == 'held_object_lost:descent', r
     assert r['finger_gap_at_start_m'] == .03 and r['finger_gap_now_m'] == .008
     assert 'set_gripper' not in names(w) and c.interrupt_round
 
@@ -118,7 +118,7 @@ def test_place_contact_by_persistent_lag_then_open():
     w, t, c = make(); w.fingers['left'] = [.015, .015]; tip = t.profile.fingertip
     w.contact_z = .765 + tip + .02      # the held object touches down 2 cm above the nominal floor
     r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
-    assert r['released'] is True and r['stop_reason'] == 'contact_measured_lag', r
+    assert r['gripper_opened'] is True and r['stop_reason'] == 'contact_measured_lag', r
     assert abs(r['release_controlled_point_m'][2] - w.contact_z) < 1e-6
     n = names(w); assert n.index('hold_measured') < len(n) - 1 - n[::-1].index('set_gripper')
     assert w.fingers['left'] == [.044, .044]
@@ -127,14 +127,14 @@ def test_place_contact_by_persistent_lag_then_open():
 def test_place_reaches_clearance_without_contact():
     w, t, c = make(); w.fingers['left'] = [.015, .015]
     r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765, 'clearance_m': .004})
-    assert r['released'] is True and r['stop_reason'] == 'reached_clearance'
+    assert r['gripper_opened'] is True and r['stop_reason'] == 'reached_clearance'
     assert abs(r['release_fingertip_m'][2] - .769) < .002
 
 
 def test_place_refuses_sideways_gripper():
     w, t, c = make(); w.quat = [0., 0., 0., 1.]  # approach along world +X
     r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
-    assert r['released'] is False and r['reason'] == 'gripper_not_pointing_down'
+    assert r['gripper_opened'] is False and r['reason'] == 'gripper_not_pointing_down'
 
 
 def test_short_translation_is_retried_shorter_and_keeps_result_shape():
@@ -271,10 +271,10 @@ def test_place_and_release_does_not_claim_a_release_or_retreat_when_the_gripper_
     w, t, c = make(); w.object_width = .03; w.contact_z = .82
     c.grasp_and_verify({'arm': 'left'}); w.calls.clear(); w.open_stalls = True
     r = c.place_and_release({'arm': 'left', 'target_xy': [0., 0.], 'support_surface_z_m': .78, 'fingertip_offset_m': 0., 'held_below_fingertip_m': .04})
-    assert r['released'] is False and r['retreated'] is False and r['reason'].startswith('open_not_confirmed:gripper_stalled'), r
-    assert r['finger_gap_after_open_command_m'] == r['finger_gap_before_open_m'] and c.interrupt_round
+    assert r['gripper_opened'] is False and r['retreated'] is False and r['reason'].startswith('open_not_confirmed:gripper_stalled'), r
+    assert r['finger_gap_after_open_m'] == r['finger_gap_before_open_m'] and r['finger_opened_by_m'] == 0 and c.interrupt_round
     opened = names(w).index('set_gripper')
     assert not any(n in ('move_pose', 'move_to') for n in names(w)[opened + 1:]), names(w)       # nothing moved after the failed open
     w.open_stalls = False; w.calls.clear(); c.interrupt_round = None
     r = c.place_and_release({'arm': 'left', 'target_xy': [0., 0.], 'support_surface_z_m': .78, 'fingertip_offset_m': 0., 'held_below_fingertip_m': .04})
-    assert r['released'] is True and r['retreated'] is True, r
+    assert r['gripper_opened'] is True and r['retreated'] is True and r['retreat_measured_m'] >= .05, r

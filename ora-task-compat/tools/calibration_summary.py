@@ -58,7 +58,7 @@ for run, cfg, res in runs:
             elif plan == 'contact_descent':
                 digest[plan][key] = {'free_air_lag_mm_by_settle': [rng(x) for x in a.get('free_air_lag_mm_by_settle_ticks', [])],
                                      'table_press': [(x.get('commanded_fingertip_above_table_mm'), x.get('status', [None])[:2], x.get('lag_mm_after_0_1_2_3_ticks'), x.get('measured_fingertip_above_table_mm')) for x in a['table_press'] if 'error' not in x],
-                                     'place': [(x.get('support_estimate_error_mm'), x.get('released'), x.get('stop_reason') or x.get('abort_reason'), x.get('release_fingertip_above_table_mm'),
+                                     'place': [(x.get('support_estimate_error_mm'), x.get('gripper_opened', x.get('released')), x.get('stop_reason') or x.get('abort_reason'), x.get('release_fingertip_above_table_mm'),
                                                 x.get('descent_lags_mm'), x.get('final_xy_error_mm'), x.get('final_tilt_deg')) for x in a['place'] if 'error' not in x]}
             elif plan == 'tracking':
                 digest[plan][key] = {'error_mm_by_settle': [rng(x) for x in a['error_mm_by_settle_ticks']], 'failed_legs': a['failed_legs'],
@@ -66,7 +66,7 @@ for run, cfg, res in runs:
                                      'loaded': [(x.get('gauge'), x.get('lifted'), x.get('held_after'), [(l['leg'], l['error_mm_after_0_1_2_3_ticks'], l['z_error_mm']) for l in x.get('legs', [])]) for x in a['loaded'] if 'error' not in x]}
             elif plan == 'repeat_cycle':
                 digest[plan][key] = {'success': f"{a['success']}/{a['trials']}", 'xy_error_mm': rng(a['xy_error_mm']), 'cycle_sim_s': rng(a['cycle_sim_s']), 'cycle_wall_s': rng(a['cycle_wall_s']),
-                                     'rows': [(x.get('grip_state'), x.get('finger_sum_mm'), x.get('released'), x.get('stop_reason') or x.get('abort_reason'), x.get('xy_error_mm'), x.get('final_tilt_deg'), x.get('yaw_change_deg')) for x in a['rows'] if 'error' not in x]}
+                                     'rows': [(x.get('grip_state'), x.get('finger_sum_mm'), x.get('gripper_opened', x.get('released')), x.get('stop_reason') or x.get('abort_reason'), x.get('xy_error_mm'), x.get('final_tilt_deg'), x.get('yaw_change_deg')) for x in a['rows'] if 'error' not in x]}
 
 out = ops_dir()/f'calibration-summary-{robot}.json'
 out.write_text(json.dumps(digest, indent=1))

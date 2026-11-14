@@ -33,7 +33,7 @@ def main():
     p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','deepseek-flash','deepseek-v4-pro'),default='gpt-6-astra',help='policy CLI model (effort stays high). deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
     p.add_argument('--toolset',choices=('classic','composite'),default=None,help='composite (v0.3 default): grasp_and_verify / place_and_release / end_turn, idempotent gripper, reach_map cache, bounded IK retry, tick-based action deadline. classic: the v0.2 tool surface')
     p.add_argument('--harness',choices=('v1','v2'),default=None,help='deprecated alias: v1=classic, v2=composite')
-    p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=False,help='give the original tasks\' procedural conventions (return home, turn/press protocol); default on since v0.3')
+    p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=False,help='give the original tasks\' procedural conventions (return home, turn/press protocol); off by default since v0.4.21, kept only to reproduce v0.3.0-v0.4.20 runs')
     p.add_argument('--no-protocol-notes',dest='protocol_notes',action='store_false',help='v0.2 behaviour: do not tell the policy the completion/turn conventions')
     p.add_argument('--calibration-plans',default='empty_close',help='calibration mode: comma list of empty_close,width_scan,hold_carry,contact_descent,tracking,repeat_cycle,camera_check,line_motion,first_moves,table_contact,table_sweep,stop_conditions')
     p.add_argument('--no-depth',action='store_true',help='RGB-only run: no depth image is published and the depth-reading tools are withdrawn; needs --model-backends disabled')
@@ -52,6 +52,8 @@ def main():
     p.add_argument('--base-offset',default=None,help='B601 cell layout: "inward,forward,up" metres added to both robot bases (inward = toward the table centre line, forward = +y away from the robot side edge, up = pedestal height). Default: the robot profile value, else the upstream ARX placement')
     p.add_argument('--scene-truth-todos',action='store_true',help='oracle runs: also offer scene_truth_todos (scene USD, every mesh, physics properties, layout, asset metadata and the task definition source in the policy workspace)')
     p.add_argument('--no-program-tool',action='store_true',help='v0.4: do not offer run_program')
+    p.add_argument('--task-time-limit',default=None,help="simulated robot-motion time the task may use: 'robodojo' = the task's original limit (its own number of 0.04 s ticks), '<N>x' = N times that limit, a number of seconds, or 'none'. Default: 4x in --mode formal (task runs with a policy model), robodojo in the host modes. The model is told which applies; the private readout records whether the task was done within the original limit")
+    p.add_argument('--clean',action='store_true',help='clean mode: leave out all advice text the harness authors wrote for the model (prompt_mode.py); the tool set is chosen separately')
     p.add_argument('--native-step-limit-scale',type=float,default=1.0,help='multiply the task\'s original native tick limit (step_lim); 1 = original episode length. Recorded as a deviation when not 1')
     p.add_argument('--coarse-finger-spheres',action='store_true',help='use the original 30 mm AABB finger spheres instead of the refined mesh fit')
     p.add_argument('--privileged-scene-info',action='store_true',help='ORACLE: expose live simulator ground truth via scene_truth (user-requested exception to isolation rules)')
@@ -144,6 +146,24 @@ def main():
     # Original RoboDojo episodes end after step_lim native ticks (0.04 s each). A scale other than 1 is a declared deviation.
     if args.native_step_limit_scale<=0:raise ValueError('--native-step-limit-scale must be positive')
     config['native_step_limit_scale']=float(args.native_step_limit_scale)
+    import limits as _limits
+    given=args.task_time_limit is not None
+    limit=str(args.task_time_limit).strip().lower() if given else ('%gx'%_limits.MODEL_RUN_DEFAULT_FACTOR if args.mode=='formal' and args.native_step_limit_scale==1.0 else 'robodojo')
+    if limit in ('robodojo','none'):config['task_time_limit']={'rule':limit}
+    elif limit.endswith('x'):
+        factor=float(limit[:-1])
+        if not .1<=factor<=100:raise ValueError('--task-time-limit: the multiple must be between 0.1x and 100x')
+        config['task_time_limit']={'rule':'robodojo'} if factor==1.0 else {'rule':'multiple','factor':factor}
+    else:
+        seconds=float(limit)
+        if not 1<=seconds<=36000:raise ValueError('--task-time-limit: robodojo, <N>x, none, or 1 to 36000 seconds')
+        config['task_time_limit']={'rule':'custom','seconds':seconds,'ticks':int(round(seconds/.04))}
+    config['task_time_limit']['chosen_by']='command line' if given else 'default for this mode'
+    if given and limit!='robodojo' and args.native_step_limit_scale!=1.0:raise ValueError('use either --task-time-limit or --native-step-limit-scale')
+    # Clean mode: the advice texts are off; switches that exist only to add instructions cannot be combined with it.
+    config['clean_prompts']=bool(args.clean)
+    if args.clean and (args.protocol_notes or args.grasp_journal or args.thin_object_tools):
+        raise ValueError('--clean cannot be combined with --protocol-notes, --grasp-journal or --thin-object-tools (their texts are instructions)')
     # Isaac Sim 5.1 SingleArticulation.dof_properties converts CUDA tensors with
     # numpy and fails under GPU physics; articulated layouts use CPU physics.
     if layout.is_file():
@@ -173,7 +193,7 @@ def main():
         if args.bench_trials:config['bench_trials']=json.loads(args.bench_trials)
     save(run/'config.json',config)
     save(run/'request.json',{'mode':args.mode,'seed_mapping':{'eval_seed':0,'native_environment_seed':args.layout_id},
-        'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'toolset':toolset,'protocol_notes':bool(args.protocol_notes),'harness_release':HARNESS_RELEASE,'max_model_calls':40,'max_new_call_wall_seconds':3600,
+        'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'toolset':toolset,'protocol_notes':bool(args.protocol_notes),'clean_prompts':bool(args.clean),'task_time_limit':config['task_time_limit'],'harness_release':HARNESS_RELEASE,'max_model_calls':40,'max_new_call_wall_seconds':3600,
         'model_call_timeout':None,'fresh_run':True,'formal_benchmark':False})
     save(run/'storage-binding.json',{'mount':mount_info(run),'storage_uuid':STORAGE_UUID,'fallback':False})
     if args.qualification:save(run/'qualification-binding.json',json.loads(args.qualification.read_text()))

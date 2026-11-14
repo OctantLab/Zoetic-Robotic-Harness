@@ -26,7 +26,8 @@ class Profile(dict):
         """Fill {{TOKEN}} placeholders of manuals/tool descriptions for this robot."""
         for key, value in self['text'].items():
             text = text.replace('{{' + key + '}}', value)
-        return text.replace('{{QUERY_SENTENCE}}', QUERY_SENTENCE[toolset])
+        import prompt_mode
+        return prompt_mode.render(text.replace('{{QUERY_SENTENCE}}', QUERY_SENTENCE[toolset]))
 
     def manual(self, name, toolset='classic'):
         return self.render((HERE/name).read_text(), toolset)

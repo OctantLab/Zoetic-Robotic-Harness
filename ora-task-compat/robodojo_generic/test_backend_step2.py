@@ -32,7 +32,7 @@ ALLOWED = {
     # --- writes (later steps) ---------------------------------------------------------------------------------------
     'formal_worker.py': {
         '_original_limit=int(_env.step_lim)': (1, 'episode limit set-up (A12, EpisodeLimits, later step): reads the limit it then rewrites'),
-        '_env.step_lim=int(round(': (1, 'WRITE: scales the episode tick limit (A12)'),
+        "_env.step_lim=int(_budget['applied_ticks'])": (1, 'WRITE: sets the episode tick limit chosen by --task-time-limit / the scale (A12; limits.py)'),
         'session.native_action_limit=int(_env.step_lim)': (1, 'WRITE: session copies of the scaled limit (A12)'),
         "'applied':int(_env.step_lim)": (1, 'host record of the limit just written (motion-options.json), part of the A12 block'),
         '# v0.4.0 scaled only environment.step_lim': (1, 'comment'),

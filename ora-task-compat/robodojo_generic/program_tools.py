@@ -18,6 +18,8 @@ import time
 import uuid
 from pathlib import Path
 
+from prompt_mode import guide
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PYTHON = ROOT / '.tools/python/cpython-3.11-linux-x86_64-gnu'
@@ -61,7 +63,7 @@ def status(r):
     es = inner.get('execution_status'); state = res.get('state')
     out = {'execution_status': es, 'failure_code': inner.get('failure_code') or (res.get('error') or {}).get('code')}
     if state: out['action_state'] = state
-    for key in ('reached', 'grip_state', 'released', 'refused', 'skipped', 'no_op', 'success', 'code', 'reason', 'remaining_m', 'stop_reason'):
+    for key in ('reached', 'grip_state', 'gripper_opened', 'retreated', 'released', 'refused', 'skipped', 'no_op', 'success', 'code', 'reason', 'remaining_m', 'error_xyz_m', 'stop_reason'):
         if r.get(key) is not None: out[key] = r[key]
     # v0.4.21: for a result that went through the action channel, ok needs a status from the success set. The list of
     # failure words used until v0.4.20 missed planner_failed (221 of 7,935 recorded actions) and aborted, and the channel
@@ -69,7 +71,7 @@ def status(r):
     # the execution layer, v0.4.20) is ok only if its state is "completed".
     acted = bool(res)
     done = (es in ('reached', 'completed')) if es is not None else (state in (None, 'completed'))
-    bad = (acted and not done) or r.get('refused') or r.get('skipped') or r.get('success') is False or r.get('reached') is False or r.get('released') is False
+    bad = (acted and not done) or r.get('refused') or r.get('skipped') or r.get('success') is False or r.get('reached') is False or r.get('released') is False or r.get('gripper_opened') is False or r.get('retreated') is False
     out['ok'] = not bad
     return out
 _ns = {'call': call, 'status': status, 'log': log, 'print': log, 'math': math, 'json': json, 'result': None, '__name__': 'program'}
@@ -88,13 +90,14 @@ def definitions(definition):
                        'calls. Inside the program: call(name, arguments) invokes one of your tools (any except run_program and finish_episode) '
                        'and returns the same result dict that tool would return to you; status(result) gives a uniform summary with an ok flag; log(text) keeps a line for the report; assign a JSON-'
                        'serialisable value to the variable `result` to get it back. Only the Python standard modules math and json are '
-                       f'available; there is no file or network access. Limits: {MAX_CALLS} tool calls, {THINK_TIMEOUT_S} s of computation between calls. '
-                       'Use it for closed loops: step toward a pose until a measured value (finger positions, pose error, in oracle runs the '
-                       'object pose from scene_truth) satisfies your condition; retry a grasp with adjusted poses; pick, carry and place '
-                       'several objects in sequence, checking each result before the next step. Tool results inside the program are exactly '
-                       'as reliable as when you call the tools yourself: check execution_status / reached / grip_state before continuing, '
-                       'and stop the program (leave the loop) when a step fails. When a limit is reached the host ends the program: the next call() does not return, '
-                       'so keep `result` up to date as you go. The program consumes simulation ticks and wall time like '
+                       f'available; there is no file or network access. Limits: {MAX_CALLS} tool calls, {THINK_TIMEOUT_S} s of computation between calls, {WALL_LIMIT_S} s in total. '
+                       + guide('Use it for closed loops: step toward a pose until a measured value (finger positions, pose error) '
+                               'satisfies your condition; retry a grasp with adjusted poses; pick, carry and place '
+                               'several objects in sequence, checking each result before the next step. Tool results inside the program are exactly '
+                               'as reliable as when you call the tools yourself: check execution_status / reached / grip_state before continuing, '
+                               'and stop the program (leave the loop) when a step fails. ')
+                       + 'When a limit is reached the host ends the program: the next call() does not return'
+                       + guide(', so keep `result` up to date as you go') + '. The program consumes simulation ticks and wall time like '
                        'the same calls made one by one.',
                        {'purpose': {'type': 'string', 'description': 'One sentence: what the program is meant to achieve and how it decides to stop.'},
                         'source': {'type': 'string', 'description': f'Python source, at most {MAX_SOURCE_CHARS} characters.'},
@@ -102,14 +105,17 @@ def definitions(definition):
 
 
 def notes():
-    return ('run_program lets you send a whole closed-loop sequence in one round. Typical pattern: '
-            'r = call("move_pose", {...}); st = status(r); if not st["ok"]: stop and report st. status(r) reads any tool result the same way '
-            '(ok, execution_status, failure_code, action_state, reached, grip_state, released, remaining_m ...): primitive tools nest their outcome under '
-            'action_result.result (an action the execution layer refused has no result there, only action_result.state "failed" and an error code; status reads that as not ok), composite tools (grasp_and_verify, carry_to, place_and_release) report reached / grip_state / released at '
+    return ('run_program lets you send a whole closed-loop sequence in one round. '
+            + guide('Typical pattern: r = call("move_pose", {...}); st = status(r); if not st["ok"]: stop and report st. ',
+                    'Syntax: r = call("move_pose", {...}); st = status(r). ')
+            + 'status(r) reads any tool result the same way '
+            '(ok, execution_status, failure_code, action_state, reached, grip_state, gripper_opened, retreated, remaining_m ...): primitive tools nest their outcome under '
+            'action_result.result (an action the execution layer refused has no result there, only action_result.state "failed" and an error code; status reads that as not ok), composite tools (grasp_and_verify, carry_to, place_and_release) report reached / grip_state / gripper_opened at '
             'top level, and a repeated identical gripper command returns no_op with no action_result. A missing field reads as an empty value, not an error. '
-            'Read the measured state from the result (action_result.result.after.<arm>.pose_xyz_xyzw, gripper_finger_qpos) rather than '
-            'assuming the command was met. Keep programs short and put the numbers you need into `result`; long open-loop scripts that '
-            'ignore failures waste the simulation tick budget.')
+            + guide('Read the measured state from the result (action_result.result.after.<arm>.pose_xyz_xyzw, gripper_finger_qpos) rather than '
+                    'assuming the command was met. Keep programs short and put the numbers you need into `result`; long open-loop scripts that '
+                    'ignore failures waste the simulation tick budget.',
+                    'The measured state after an action is under action_result.result.after.<arm> (pose_xyz_xyzw, gripper_finger_qpos).'))
 
 
 def sandbox_command(runner_path):
@@ -143,6 +149,27 @@ def _read_line(proc, timeout):
     return line
 
 
+def _write_line(proc, payload, timeout, pump=None):
+    """Send one protocol line to the sandbox within ``timeout`` seconds; False when the program does not take it.
+
+    v0.4.22 (Codex review B1): the host used a blocking write. A program that asked for a tool and then did not read
+    the answer left the host stuck in that write once the answer was larger than the pipe (64 KiB), and none of the
+    compute, wall or stop limits could act. Now the pipe is non-blocking and the write has its own deadline."""
+    data = memoryview((payload + '\n').encode()); fd = proc.stdin.fileno(); deadline = time.monotonic() + timeout
+    os.set_blocking(fd, False)
+    while data:
+        left = deadline - time.monotonic()
+        if left <= 0: return False
+        _, ready, _ = select.select([], [fd], [], min(left, .5))
+        if pump: pump()
+        if not ready:
+            if proc.poll() is not None: raise BrokenPipeError('program exited')
+            continue
+        try: data = data[os.write(fd, data):]
+        except BlockingIOError: continue
+    return True
+
+
 def _brief(name, value):
     """Compact per-call line for the report returned to the policy."""
     row = {'tool': name}
@@ -153,7 +180,7 @@ def _brief(name, value):
     if res.get('state') in ('failed', 'cancelled'):
         row['action_state'] = res['state']
         if (res.get('error') or {}).get('code') and 'failure_code' not in row: row['failure_code'] = res['error']['code']
-    for key in ('reached', 'grip_state', 'released', 'refused', 'skipped', 'success', 'code', 'remaining_m', 'stop_reason'):
+    for key in ('reached', 'grip_state', 'gripper_opened', 'retreated', 'released', 'refused', 'skipped', 'success', 'code', 'remaining_m', 'error_xyz_m', 'stop_reason'):
         if value.get(key) is not None: row[key] = value[key]
     return row
 
@@ -175,8 +202,8 @@ def run_program(tools, arguments, pump=None):
     proc._program_buffer = bytearray()
     composite = getattr(tools, 'composite', None)
     try:
-        proc.stdin.write((json.dumps({'source': source}) + '\n').encode()); proc.stdin.flush()
-        while True:
+        if not _write_line(proc, json.dumps({'source': source}), THINK_TIMEOUT_S, pump): termination = 'program_not_reading'
+        while termination is None:
             line = _read_line(proc, THINK_TIMEOUT_S)
             if pump: pump()
             if line is None:
@@ -195,8 +222,8 @@ def run_program(tools, arguments, pump=None):
                 # exception raised by call() could keep asking (each request getting a fresh compute timeout) and end as
                 # "completed". Now: tell it once, wait a bounded moment for its result and log, then end and kill it.
                 host_stop = stop
-                proc.stdin.write((json.dumps({'stop': stop}) + '\n').encode()); proc.stdin.flush()
-                line = _read_line(proc, STOP_GRACE_S)
+                told = _write_line(proc, json.dumps({'stop': stop}), STOP_GRACE_S)
+                line = _read_line(proc, STOP_GRACE_S) if told else None
                 try: message = json.loads(line) if line else {}
                 except ValueError: message = {}
                 if message.get('done'): final = message
@@ -218,7 +245,9 @@ def run_program(tools, arguments, pump=None):
             if pump: pump()
             try: payload = json.dumps({'result': value}, allow_nan=False, default=str)
             except ValueError: payload = json.dumps({'result': {'success': False, 'error': 'result_not_serialisable'}})
-            proc.stdin.write((payload + '\n').encode()); proc.stdin.flush()
+            if not _write_line(proc, payload, THINK_TIMEOUT_S, pump):
+                # The tool ran and its result is in the record, but the program did not read it in time.
+                termination = 'program_not_reading'; break
     except BrokenPipeError:
         termination = termination or 'program_exited_without_result'
     finally:

@@ -86,7 +86,7 @@ class Bench:
         self.log.write(json.dumps({'i': self.n_calls, 'tool': name, 'args': args, 'wall_s': round(dt, 3),
                                    'status': inner_res.get('execution_status') or res.get('state'), 'failure': inner_res.get('failure_code'),
                                    'steps': res.get('executed_physics_steps'), 'exception': (out or {}).get('bench_exception'),
-                                   'summary': {k: out.get(k) for k in ('grip_state', 'finger_sum_m', 'released', 'stop_reason', 'reason', 'reached', 'remaining_m') if k in (out or {})}},
+                                   'summary': {k: out.get(k) for k in ('grip_state', 'finger_sum_m', 'gripper_opened', 'retreated', 'released', 'stop_reason', 'reason', 'reached', 'remaining_m') if k in (out or {})}},
                                   default=str) + '\n'); self.log.flush()
         if self.n_calls % 10 == 0: self.prune()
         return out
@@ -365,13 +365,13 @@ class Bench:
                                                             'support_surface_z_m': float(self.table_z + err), 'clearance_m': .004,
                                                             'held_below_fingertip_m': PINCH_Z})
                         self.wait(5); g, _, tilt = self.gauges.pose('m100')
-                        row.update(released=p.get('released'), stop_reason=p.get('stop_reason'), abort_reason=p.get('reason'),
+                        row.update(released=p.get('gripper_opened', p.get('released')), stop_reason=p.get('stop_reason'), abort_reason=p.get('reason'),
                                    release_fingertip_above_table_mm=None if not p.get('release_fingertip_m') else round((p['release_fingertip_m'][2] - self.table_z)*1000, 2),
                                    descent_lags_mm=[round(s['settled_lag_m']*1000, 2) for s in p.get('stages', []) if s.get('settled_lag_m') is not None],
                                    descent_statuses=[(s['execution_status'], s.get('failure_code')) for s in p.get('stages', []) if s['stage'] == 'descend'],
                                    final_xy_error_mm=round(float(np.linalg.norm(g[:2] - g0))*1000, 2), final_tilt_deg=round(tilt, 1),
                                    final_bottom_above_table_mm=round(float(g[2] - self.table_z)*1000, 2), upright=bool(tilt < 15))
-                        if p.get('released') is False: self.drop(arm, 'm100')
+                        if p.get('gripper_opened', p.get('released')) is False: self.drop(arm, 'm100')
                         else: self.gauges.park('m100')
                         return row
                     self.trial(res['place'], one, arm, 'm100')
@@ -676,7 +676,7 @@ class Bench:
             res = res or {}; r = res.get('action_result') or {}; i = r.get('result') or {}
             row = {'state': r.get('state'), 'status': i.get('execution_status'), 'code': i.get('failure_code'), 'steps': r.get('executed_physics_steps'),
                    'strategy': i.get('motion_strategy'), 'exception': res.get('bench_exception')}
-            row.update({k: res.get(k) for k in ('reached', 'remaining_m', 'stop_reason', 'grip_state', 'released', 'reason', 'skipped', 'refused') if k in res})
+            row.update({k: res.get(k) for k in ('reached', 'remaining_m', 'stop_reason', 'grip_state', 'gripper_opened', 'retreated', 'released', 'reason', 'skipped', 'refused') if k in res})
             if isinstance(res.get('stages'), list):
                 row['stages'] = [[x.get('stage'), x.get('execution_status') or x.get('status'), x.get('failure_code')] for x in res['stages'] if isinstance(x, dict)]
             identifier = r.get('action_id')
@@ -911,18 +911,18 @@ class Bench:
                     p = self.call('place_and_release', {'arm': arm, 'target_xy': [float(B['xy'][0]), float(B['xy'][1])],
                                                         'support_surface_z_m': float(self.table_z), 'clearance_m': .004, 'held_below_fingertip_m': PINCH_Z})
                     self.wait(5); g2, _, tilt = self.gauges.pose('m100'); expected = B['xy'] + offset
-                    row.update(released=p.get('released'), stop_reason=p.get('stop_reason'), abort_reason=p.get('reason'),
+                    row.update(released=p.get('gripper_opened', p.get('released')), stop_reason=p.get('stop_reason'), abort_reason=p.get('reason'),
                                xy_error_mm=round(float(np.linalg.norm(g2[:2] - expected))*1000, 2),
                                xy_error_vs_target_mm=round(float(np.linalg.norm(g2[:2] - B['xy']))*1000, 2),
                                in_hand_offset_mm=round(float(np.linalg.norm(offset))*1000, 2), final_tilt_deg=round(tilt, 1), upright=bool(tilt < 15),
                                yaw_change_deg=round(abs((self.yaw('m100') - yaw0 + 180) % 360 - 180), 1),
                                cycle_sim_s=round((self.s._clock() - c0)*.004, 1), cycle_wall_s=round(time.monotonic() - t0, 1))
                     self.keep_current()
-                    if p.get('released') is False: self.drop(arm, 'm100')
+                    if p.get('gripper_opened', p.get('released')) is False: self.drop(arm, 'm100')
                     else: self.gauges.park('m100')
                     return row
                 self.trial(rows, one, arm, 'm100')
-            good = [r for r in rows if r.get('released') and r.get('upright')]
+            good = [r for r in rows if r.get('gripper_opened', r.get('released')) and r.get('upright')]
             out[arm] = {'rows': rows, 'success': len(good), 'trials': len(rows), 'xy_error_mm': stats([r['xy_error_mm'] for r in good]),
                         'cycle_sim_s': stats([r.get('cycle_sim_s') for r in good]), 'cycle_wall_s': stats([r.get('cycle_wall_s') for r in good])}
             self.home()

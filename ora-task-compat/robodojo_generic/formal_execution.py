@@ -141,12 +141,22 @@ class ActionChannel:
             state.update(state='cancelled' if cancelled else 'completed',terminal=True,result=feedback,
                          executed_physics_steps=self.session.backend.physics_step()-before)
         except Exception as exc:
-            import traceback as _tb;save(self.run/'private-action-errors'/f'{identifier}.json',{'exception':repr(exc),'action':action,'traceback':_tb.format_exc()})
-            arms=sorted(skill_arms) if is_skill else list(action.get('arguments',{}).get('targets',{}))
-            if arms and self.session.backend.physics_step()>before:self.hold_measured(arms,gripper=action.get('action')=='set_gripper')
+            # v0.4.22 (Codex review E3): hold first, record second, each on its own. Until v0.4.21 the diagnostic file was
+            # written before the hold; when that write failed too, the hold and the measured state were skipped and the
+            # drives kept the target from before the fault.
+            import traceback as _tb;trace=_tb.format_exc();unsaved=[]
+            arms=sorted(skill_arms) if is_skill else list((action.get('arguments') or {}).get('targets',{}))
+            try:
+                if arms and self.session.backend.physics_step()>before:self.hold_measured(arms,gripper=action.get('action')=='set_gripper')
+            except Exception as hold_exc:unsaved.append('hold:'+repr(hold_exc)[:200])
+            try:save(self.run/'private-action-errors'/f'{identifier}.json',{'exception':repr(exc),'action':action,'traceback':trace,'hold_problems':unsaved})
+            except Exception as save_exc:unsaved.append('diagnostic:'+repr(save_exc)[:200])
             state.update(state='failed',terminal=True,error={'code':'action_rejected_or_execution_failed',
-                'detail':'Private diagnostic saved; use current measured state and fresh observation.'},
-                executed_physics_steps=self.session.backend.physics_step()-before,after=self.session.backend.proprioception()['end_effectors'])
+                'detail':'Private diagnostic saved; use current measured state and fresh observation.' if not unsaved else
+                         'Use current measured state and fresh observation.'})
+            if unsaved:state['fault_handling_problems']=len(unsaved)
+            try:state.update(executed_physics_steps=self.session.backend.physics_step()-before,after=self.session.backend.proprioception()['end_effectors'])
+            except Exception:pass
             if is_skill:state['stages']=public_stages(skill_stages)
         finally:
             try:

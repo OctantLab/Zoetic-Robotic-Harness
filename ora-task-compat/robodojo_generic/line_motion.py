@@ -120,6 +120,12 @@ def hop_solver(session, arm, static_other_arm=True):
     return solve
 
 
+def _advice(text):
+    """Advice attached to a result; absent in clean mode (prompt_mode.py)."""
+    import prompt_mode
+    return {} if prompt_mode.CLEAN else {'advice': text}
+
+
 def plan_line(session, arm, target, *, start_joints=None, static_other_arm=True, max_hops=MAX_HOPS):
     """Chain IK along the straight line from the arm's current controlled-frame pose to ``target``."""
     from ora.environment.backends.robodojo.ik import measured_arm_joints
@@ -181,7 +187,7 @@ def plan_joint(session, arm, target, *, static_other_arm=True):
     if refused:
         return {'complete': False, 'waypoints': [q0.tolist()],
                 'blocked': {'reason': 'joint_path_dips', 'dip_below_both_ends_m': round(float(dip), 3), 'limit_m': DIP_LIMIT_M,
-                            'advice': 'go through an intermediate pose (for example lift first, turn the wrist there, then descend)'}}
+                            **_advice('go through an intermediate pose (for example lift first, turn the wrist there, then descend)')}}
     return {'complete': True, 'blocked': None, 'fraction': 1., 'waypoints': [q0.tolist(), q1.tolist()], 'joint_space': True,
             'dip_below_both_ends_m': round(float(dip), 3)}
 
