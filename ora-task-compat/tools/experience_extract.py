@@ -35,19 +35,36 @@ import time
 import uuid
 from pathlib import Path
 
-SCHEMA = 'zoetic.experience.v1'
+SCHEMA = 'zoetic.experience.v2'
 RULES = {
     'outcomes': 'model_visible_only: public/history reports, tool calls and returned results; private-* files are never read; no offline score',
     'coordinates': 'no scene coordinates in cards; kind=coordinates cards only for sim_direct_read / sim_direct_read_plus_source runs',
     'sources': 'robot_self, tool_use, grasp, scene_recognition: all task runs; task_procedure: same task, different layout, labelled',
     'decided': 'user, 2026-11-12'}
+# Four levels, from the whole task down to one reading (2026-11-14). A category belongs to exactly one level.
+#   plan    how the task is split, in which order, when to look, when to check, when to stop
+#   skill   how one sub-goal is done (pick a flat object, push a block, find the target in the picture)
+#   action  how one tool behaves: its failure codes, what was tried next
+#   fact    readings of the robot itself
+# 'data' holds scene coordinates and is never a level a sensor-only run can receive.
+LEVELS = {'plan': '规划', 'skill': '做法', 'action': '动作细节', 'fact': '机器人事实', 'data': '坐标数据'}
 CATEGORIES = {
-    'robot_self': {'zh': '机器人自身', 'sources': 'all_runs', 'built': True},
-    'tool_use': {'zh': '工具使用', 'sources': 'all_runs', 'built': True},
-    'grasp': {'zh': '抓取', 'sources': 'all_runs', 'built': False},
-    'scene_recognition': {'zh': '场景识别', 'sources': 'all_runs', 'built': False},
-    'task_procedure': {'zh': '任务流程', 'sources': 'same_task_other_layout', 'built': False},
-    'coordinates': {'zh': '具体坐标和尺寸', 'sources': 'same_task_other_layout', 'built': False}}
+    'robot_self': {'zh': '机器人自身', 'sources': 'all_runs', 'built': True, 'level': 'fact'},
+    'tool_use': {'zh': '工具使用', 'sources': 'all_runs', 'built': True, 'level': 'action'},
+    'grasp': {'zh': '抓取', 'sources': 'all_runs', 'built': False, 'level': 'skill'},
+    'scene_recognition': {'zh': '场景识别', 'sources': 'all_runs', 'built': False, 'level': 'skill'},
+    'task_procedure': {'zh': '任务流程', 'sources': 'same_task_other_layout', 'built': False, 'level': 'plan'},
+    'coordinates': {'zh': '具体坐标和尺寸', 'sources': 'same_task_other_layout', 'built': False, 'level': 'data'},
+    # Not one of the six categories the user decided on 2026-11-12: planning habits that hold across tasks. Proposed by
+    # Claude on 2026-11-14; lessons of this category stay candidates until the user confirms the category.
+    'general_planning': {'zh': '通用规划', 'sources': 'all_runs', 'built': False, 'level': 'plan', 'proposed': '2026-11-14, not confirmed by the user'}}
+MODE_GROUPS = {'sensor_only': ('sensor_only',), 'direct_read': ('sim_direct_read', 'sim_direct_read_plus_source')}
+# Tools only a simulator-direct-read run is offered; a sensor-only run never gets a card about them.
+DIRECT_READ_TOOLS = ('scene_truth', 'scene_truth_todos')
+# Release in which a tool's result changed its meaning; calls recorded before it do not feed that tool's card.
+#   carry_to           0.4.22  reached = measured end point within accept_error_m; error_xyz_m added
+#   place_and_release  0.4.22  gripper_opened (measured) replaces released
+TOOL_CHANGED = {'carry_to': '0.4.22', 'place_and_release': '0.4.22'}
 DIRECT_READ = ('sim_direct_read', 'sim_direct_read_plus_source')
 MODEL_DRIVEN = ('formal', 'smoke')
 MOVES = ('move_pose', 'move_to', 'rotate_wrist', 'rotate_pitch', 'recover_pose', 'carry_to')
@@ -65,6 +82,16 @@ def information_mode(config):
     if config.get('scene_truth_todos'): return 'sim_direct_read_plus_source'
     if config.get('privileged_scene_info'): return 'sim_direct_read'
     return 'sensor_only'
+
+
+def mode_group(mode):
+    return 'sensor_only' if mode == 'sensor_only' else 'direct_read'
+
+
+def current_format(row):
+    """False for a call recorded before its tool's result changed meaning (TOOL_CHANGED)."""
+    changed = TOOL_CHANGED.get(row['tool'])
+    return changed is None or release_key(row['harness_release']) >= release_key(changed)
 
 
 def release_key(release):
@@ -89,10 +116,13 @@ def run_info(run):
     for path in rounds: digest.update(path.name.encode()); digest.update(path.read_bytes())
     kind = run.name.split('-')[0]; request = load(public_file(run / 'request.json'), {}) or {}
     return {'ref': f'{run.parent.name}/{run.name}', 'task': config.get('task') or run.parent.name, 'layout_id': config.get('layout_id'),
-            'robot': config.get('robot') or 'not_recorded', 'model': config.get('model') or request.get('model') or 'not_recorded',
+            'robot': config.get('robot') or 'not_recorded',
+            'model': config.get('policy_model') or config.get('model') or request.get('model') or 'not_recorded',
             'harness_release': config.get('harness_release') or 'not_recorded', 'information_mode': information_mode(config),
             'toolset': config.get('toolset') or 'not_recorded', 'run_kind': kind,
-            'driver': 'model' if kind in MODEL_DRIVEN else 'script',
+            # a run whose model was reached through the file bridge had no isolation and no audit: listed, never used
+            'driver': ('model_unaudited' if (run / 'claude-bridge').exists() else 'model') if kind in MODEL_DRIVEN else 'script',
+            'clean_prompts': bool(config.get('clean_prompts')),
             'memory': {'single_run_memory_hindsight': bool(config.get('single_run_memory_hindsight')),
                        'todos_run_memory_hindsight': bool(config.get('todos_run_memory_hindsight'))},
             'rounds': len(rounds), 'history_sha256': digest.hexdigest(), '_rounds': rounds}
@@ -272,14 +302,25 @@ def recoveries(rows):
 
 
 # --- cards -----------------------------------------------------------------------------------------------------------
-def card(category, robot, slug, title_en, title_zh, text_en, text_zh, rows, data, tools=()):
-    return {'id': f'{category}/{robot}/{slug}', 'category': category, 'category_zh': CATEGORIES[category]['zh'], 'kind': 'method',
-            'contains_scene_coordinates': False, 'applies_to': {'robot': robot, 'tools': sorted(tools)},
+def card(category, robot, slug, title_en, title_zh, text_en, text_zh, rows, data, tools=(), group=None):
+    """``group`` (a key of MODE_GROUPS) marks a card counted over one kind of information mode only; such a card goes
+    only to runs of that kind. None: counted over every mode (readings of the robot itself)."""
+    suffix = '' if group is None else '--' + group.replace('_', '-')
+    label_en = {'sensor_only': ' (sensor-only runs)', 'direct_read': ' (simulator-direct-read runs)'}.get(group, '')
+    label_zh = {'sensor_only': '（仅传感器模式的任务运行）', 'direct_read': '（仿真直读模式的任务运行）'}.get(group, '')
+    title_en += label_en; title_zh += label_zh
+    return {'id': f'{category}/{robot}/{slug}{suffix}', 'category': category, 'category_zh': CATEGORIES[category]['zh'],
+            'level': CATEGORIES[category]['level'], 'kind': 'method', 'origin': 'counted', 'status': 'counted',
+            'contains_scene_coordinates': False,
+            'applies_to': {'robot': robot, 'tools': sorted(tools), 'information_modes': list(MODE_GROUPS[group]) if group else None},
             'title_en': title_en, 'title_zh': title_zh, 'text_en': [t for t in text_en if t], 'text_zh': [t for t in text_zh if t],
             'evidence': evidence(rows), 'data': data}
 
 
-def tool_card(robot, tool, rows, recover):
+def tool_card(robot, tool, rows, recover, group=None, older=0):
+    """Counted over the calls the model made directly. Calls made inside a submitted program are a separate line: the
+    model saw only a one-line summary of each, so they carry no cost, no arm and often no failure code."""
+    inside = [r for r in rows if r['level'] != 'top']; rows = [r for r in rows if r['level'] == 'top']
     total = len(rows); outcomes = collections.Counter(r['outcome'] for r in rows)
     codes = collections.Counter(r['code'] for r in rows if r['code'] and r['outcome'] != 'ok')
     endings = collections.Counter(r['code'] for r in rows if r['code'] and r['outcome'] == 'ok')
@@ -312,12 +353,20 @@ def tool_card(robot, tool, rows, recover):
     elif steps and steps['max']:
         en.append(f'Cost when executed: median {steps["median"]:g} physics steps, 90% within {steps["p90"]:g}.')
         zh.append(f'执行一次的开销：中位数 {steps["median"]:g} 个物理步，90% 在 {steps["p90"]:g} 以内。')
+    inside_outcomes = collections.Counter(r['outcome'] for r in inside)
+    if inside:
+        en.append(f'Inside submitted programs (counted separately; only the one-line summary is known): {len(inside)} calls, {share(inside_outcomes["ok"], len(inside))} reported no failure.')
+        zh.append(f'在提交的程序里调用（单独统计，只知道每次调用的一行摘要）：{len(inside)} 次，其中 {share(inside_outcomes["ok"], len(inside))} 没有报告失败。')
+    if older:
+        en.append(f'{older} earlier calls are left out: the result of {tool} changed its meaning in harness {TOOL_CHANGED[tool]}.')
+        zh.append(f'另有 {older} 次较早的调用没有计入：{tool} 的结果含义在 harness {TOOL_CHANGED[tool]} 变了。')
     data = {'calls': total, 'executed': len(ran), 'outcomes': dict(outcomes), 'codes': dict(codes), 'control_ticks': ticks, 'physics_steps': steps,
-            'robot_moved_by_code': {k: {'moved': v[0], 'known': v[1]} for k, v in moved.items()}, 'successful_endings': dict(endings)}
-    return card('tool_use', robot, tool, f'How {tool} behaves', f'{tool} 的实际表现', en, zh, rows, data, tools=[tool])
+            'robot_moved_by_code': {k: {'moved': v[0], 'known': v[1]} for k, v in moved.items()}, 'successful_endings': dict(endings),
+            'in_program': {'calls': len(inside), 'outcomes': dict(inside_outcomes)}, 'left_out_older_format': older}
+    return card('tool_use', robot, tool, f'How {tool} behaves', f'{tool} 的实际表现', en, zh, rows + inside, data, tools=[tool], group=group)
 
 
-def after_failure_card(robot, rows, recover, least=10):
+def after_failure_card(robot, rows, recover, least=10, group=None):
     """One card: what the same arm did next after a move that did not reach its target, and how that went."""
     en, zh, data, used = [], [], {}, []
     for code, item in sorted(recover.items(), key=lambda kv: -kv[1]['n']):
@@ -336,7 +385,7 @@ def after_failure_card(robot, rows, recover, least=10):
     used = [r for r in rows if r['level'] == 'top' and r['tool'] in MOVES and (r['code'] or r['outcome']) in data and r['outcome'] != 'ok']
     en.append('Counted over calls the model made directly; moves inside a submitted program are not included (their arm is not in the summary).')
     zh.append('只统计模型直接发出的调用；模型提交的程序里的移动不在内（摘要里没有写是哪条臂）。')
-    return card('tool_use', robot, 'after-a-failed-move', 'After a move that did not reach its target', '移动没到位之后，下一步怎么样', en, zh, used, data, tools=MOVES)
+    return card('tool_use', robot, 'after-a-failed-move', 'After a move that did not reach its target', '移动没到位之后，下一步怎么样', en, zh, used, data, tools=MOVES, group=group)
 
 
 def robot_cards(robot, rows):
@@ -387,6 +436,11 @@ def robot_cards(robot, rows):
             zh.append('以上是闭合并抬起后的手指读数；工具自己的说明是：读数不能单独证明抓住了。')
         out.append(card('robot_self', robot, 'gripper', f'{robot}: gripper readings', f'{name}：夹爪读数', en, zh, grips + closes, data,
                         tools=sorted({r['tool'] for r in grips + closes})))
+    return out
+
+
+def reply_card(robot, rows, group=None):
+    out = []
     skipped = [r for r in rows if r['outcome'] == 'skipped']; limits = [r for r in rows if r['code'] == 'query_limit_since_last_motion']
     if skipped or limits:
         causes = collections.Counter((r['facts'].get('after_tool'), r['facts'].get('after_code')) for r in skipped)
@@ -398,20 +452,29 @@ def robot_cards(robot, rows):
               f'两次移动之间查询太多而被拒绝：{len(limits)} 次。' if limits else '']
         out.append(card('tool_use', robot, 'calls-in-one-reply', 'Several calls in one reply', '一次回复里放多个调用', en, zh, skipped + limits,
                         {'skipped': len(skipped), 'skipped_after': [{'tool': k[0], 'code': k[1], 'n': n} for k, n in causes.most_common()],
-                         'query_limit_refusals': len(limits)}))
+                         'query_limit_refusals': len(limits)}, group=group))
     return out
 
 
 def build_cards(rows, min_calls=20):
+    """Tool cards are counted separately for sensor-only runs and for simulator-direct-read runs: with exact positions
+    from the simulator the same tool fails for other reasons and at another rate. Readings of the robot itself are counted
+    over every mode. Calls recorded before a tool's result changed meaning are left out of that tool's card."""
     cards = []
     for robot in sorted({r['robot'] for r in rows}):
-        mine = [r for r in rows if r['robot'] == robot]; recover = recoveries(mine)
-        by_tool = collections.defaultdict(list)
-        for row in mine: by_tool[row['tool']].append(row)
-        for tool in sorted(by_tool):
-            if len(by_tool[tool]) >= min_calls: cards.append(tool_card(robot, tool, by_tool[tool], recover))
-        cards.extend(c for c in [after_failure_card(robot, mine, recover)] if c)
-        cards.extend(robot_cards(robot, mine))
+        mine = [r for r in rows if r['robot'] == robot]; usable = [r for r in mine if current_format(r)]
+        for group in MODE_GROUPS:
+            part = [r for r in usable if mode_group(r['information_mode']) == group]
+            if not part: continue
+            recover = recoveries(part); by_tool = collections.defaultdict(list)
+            for row in part: by_tool[row['tool']].append(row)
+            for tool in sorted(by_tool):
+                if sum(r['level'] == 'top' for r in by_tool[tool]) < min_calls: continue
+                older = sum(r['tool'] == tool and r['level'] == 'top' and mode_group(r['information_mode']) == group and not current_format(r) for r in mine)
+                cards.append(tool_card(robot, tool, by_tool[tool], recover, group, older))
+            cards.extend(c for c in [after_failure_card(robot, part, recover, group=group)] if c)
+            cards.extend(reply_card(robot, part, group))
+        cards.extend(robot_cards(robot, usable))
     for item in cards: check_card(item)
     return cards
 
@@ -433,16 +496,22 @@ def check_card(item):
 
 
 # --- who may get which card ------------------------------------------------------------------------------------------
+SERVED = ('approved', 'verified')      # a written lesson reaches a model only after the user approved its wording
+
 def select(cards, robot, mode, task=None, layout_id=None, tools=None, sources=None):
     """Cards a task run may receive, and the ones held back with the reason. ``sources`` maps run ref -> source row
     (needed only for task_procedure / coordinates cards, whose source runs must be the same task with another layout)."""
     kept, held = [], []
     for item in cards:
-        rule = CATEGORIES[item['category']]['sources']; reason = None
+        rule = CATEGORIES[item['category']]['sources']; reason = None; mine = item['applies_to'].get('tools') or []
+        modes = item['applies_to'].get('information_modes')
         if item['applies_to']['robot'] != robot: reason = 'other robot'
+        elif item.get('origin') == 'lesson' and item.get('status') not in SERVED: reason = f'lesson not approved for a model (status {item.get("status")})'
+        elif modes and mode not in modes: reason = 'counted over runs of another information mode'
+        elif mode not in DIRECT_READ and mine and set(mine) <= set(DIRECT_READ_TOOLS): reason = 'its tools exist only in simulator-direct-read runs'
         elif (item['kind'] == 'coordinates' or item.get('contains_scene_coordinates')) and mode not in DIRECT_READ:
             reason = 'scene coordinates are not given to a sensor-only run'
-        elif tools is not None and item['applies_to']['tools'] and not set(item['applies_to']['tools']) & set(tools):
+        elif tools is not None and mine and not set(mine) & set(tools):
             reason = 'none of its tools is enabled in this run'
         elif rule == 'same_task_other_layout':
             rows = [(sources or {}).get(ref) for ref in item['evidence']['source_runs']]
@@ -478,8 +547,9 @@ def markdown(cards, manifest, language):
         for item in mine:
             proof = item['evidence']
             lines += [f'### {item["title_zh"] if zh else item["title_en"]}', ''] + (item['text_zh'] if zh else item['text_en']) + ['']
-            lines += [(f'来源：{proof["task_runs"]} 次任务运行，{len(proof["tasks"])} 个任务；最后见于 harness {proof["last_seen_release"]}。' if zh else
-                       f'Source: {proof["task_runs"]} task runs, {len(proof["tasks"])} tasks; last seen in harness {proof["last_seen_release"]}. Card id: {item["id"]}'), '']
+            modes = ', '.join(f'{k} {v}' for k, v in (proof.get('information_modes') or {}).items())
+            lines += [(f'来源：{proof["task_runs"]} 次任务运行，{len(proof["tasks"])} 个任务；最后见于 harness {proof["last_seen_release"]}；信息模式（调用次数）：{modes}。' if zh else
+                       f'Source: {proof["task_runs"]} task runs, {len(proof["tasks"])} tasks; last seen in harness {proof["last_seen_release"]}; information modes (calls): {modes}. Card id: {item["id"]}'), '']
     return '\n'.join(lines).replace('\n  ', '\n- ') + '\n'
 
 

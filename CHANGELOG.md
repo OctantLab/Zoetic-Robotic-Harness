@@ -1,5 +1,43 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.25 — 2026-11-14 (experience library: four levels, written lessons, a summary after every batch)
+
+User, 2026-11-14: "请构建这个经验库，先想想怎么规划这个经验库，怎么在每批运行以后去总结经验，是总体规划的经验还是细节动作的经验".
+记录与检查 only (`tools/experience_extract.py`, new `tools/experience_library.py`, `tools/experience_summariser_brief.md`,
+`robodojo_generic/test_experience.py`). No launcher, worker, tool or prompt code changed; `--todos-run-memory-hindsight`
+is still refused at start, so nothing in this release can reach a model.
+
+- Four levels, each category in exactly one: plan (规划: `task_procedure`, and the proposed `general_planning`), skill
+  (做法: `grasp`, `scene_recognition`), action (动作细节: `tool_use`), fact (机器人事实: `robot_self`); `coordinates` stays
+  a data level no sensor-only run receives. `general_planning` (planning habits that hold across tasks) is not one of
+  the six categories the user decided on 2026-11-12; it is marked proposed and every lesson in it is flagged.
+- The four defects found before any card reached a model (dataset schema `zoetic.experience.v2`):
+  1. sources were almost all simulator-direct-read+source runs -> tool cards are counted separately for sensor-only runs
+     and for simulator-direct-read runs, and `select` gives a run only the cards of its own kind;
+  2. direct calls and calls inside a submitted program were added together -> headline numbers use direct calls only,
+     calls inside programs are a line of their own;
+  3. `select` kept cards about tools the run does not have -> cards about `scene_truth*` are held back from sensor-only
+     runs even when no tool list is given;
+  4. most cards came from old releases -> `TOOL_CHANGED` (`carry_to`, `place_and_release`: 0.4.22) leaves out calls
+     recorded before a tool's result changed its meaning, and the card says how many.
+  Also: a run driven through the file bridge (`claude-bridge/`, no isolation, no audit) is listed but never used.
+- Written lessons (`experience_library.py`): `digest` writes one record per task run from `config.json`,
+  `task-instruction.json` and `public/history` only; a summariser (brief in the repo) writes candidates; `ingest` checks
+  them (evidence rounds exist, same robot and information mode, isolated and audited runs only, no scene coordinates in
+  sensor-only text, task-procedure lessons cite their own task only; scoring wording is flagged, not refused), pools the
+  evidence and writes `summary.zh.md` for the user. Status: candidate -> recurring (3 task runs; cross-task plan and skill
+  lessons also need 2 tasks) -> approved (user, `decide`) -> verified; only approved or verified lessons pass `select`.
+  `export` writes the folder one task run would receive, grouped by level (preview; `--include-unapproved` is for the
+  user's reading only).
+- First use, in the Test container under `work/ora-task-compat/experience/`: dataset `exp-20261114-5b342deb` (275 task
+  runs scanned, 81 used, 22 counted cards) and `library/` with the two acceptance batches of 11-13 (`v0424-accept`,
+  `v0424-accept-mem`, 18 task runs): 48 candidates from four summariser agents (Claude Opus, one per task), merged by
+  the main session to 41 lessons (plan 8, skill 16, action 17); 22 recurring, 19 candidate, none approved.
+- Tests: `test_experience.py` 13 pass (9 kept, 3 adjusted to the per-mode ids, 4 new).
+
+Not done: mounting the selected files into the sandbox, the source list in the run manifest, the isolation check, the
+paired model runs; a limit on how much one run is given (the preview for one task is 49 files, 42 kB).
+
 ## v0.4.24 — 2026-11-13 (per-run policy time limit as a switch)
 
 User, 2026-11-13, on the acceptance batch: "90分钟限制". 调度 `launch_formal.py`, `formal_worker.py`, `formal_tools.py`:
