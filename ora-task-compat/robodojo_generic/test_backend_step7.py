@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 #: (65250820bb25..., moved without a change). v0.4.21 changed two things on purpose (Codex review F8): the first-met tick
 #: counts triggered condition groups too, and the readout says so. v0.4.22 adds the per-condition readout (explained).
 #: The pin now guards against unintended edits.
-MOVED_CLASS_SHA256 = 'dc057b561c6f234568ad4a8c3e72b11a04c12eee79ac8268de1fd7fa85fd39e6'
+MOVED_CLASS_SHA256 = '6828f12cdfb1597901c9f387129ebfffdae737919bad23b850cebe3fd79e6887'
 
 
 def world(groups=2, limit=5):

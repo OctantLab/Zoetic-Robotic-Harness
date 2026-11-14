@@ -8,6 +8,39 @@ import private_marker
 from formal_io import save
 
 
+def applied_limit(env):
+    try:return int(env.step_lim)
+    except Exception:return None
+
+
+def within_original_limit(limit,steps_at_end,at_limit,success_at_end,applied):
+    """Would the task have counted as done when its ORIGINAL tick limit ran out?  (answer, how it was decided)
+
+    True / False only where the record decides it; None otherwise. Under the original rules the episode ends at the limit
+    and the reward is read then: every sequential and triggered group gone, every counter exactly at its required number,
+    the environment not marked failed, and the end-only groups passing at that moment.
+    """
+    if not limit:return None,'the original tick limit of this task is not known'
+    if at_limit is None or steps_at_end<=int(limit):
+        # The run did not go beyond the original limit, so its final readout is the readout at (or before) that limit.
+        if success_at_end:return True,'the run did not go beyond the original limit and the final readout is success'
+        if applied is not None and applied<int(limit) and steps_at_end>=applied:
+            return None,'the run was given fewer ticks than the original limit and used them up without success'
+        return False,'the run did not go beyond the original limit and the final readout is not success'
+    if 'error' in at_limit:return None,'the state at the original limit could not be read: '+str(at_limit['error'])
+    values=[at_limit.get(k) for k in ('sequential_groups_left','triggered_groups_left','end_only_groups_left','counters_required_and_counted',
+        'triggered_counters_required_and_counted','environment_marked_failed')]
+    if any(v is None for v in values):return None,'part of the state at the original limit could not be read'
+    groups,triggered,end_only,counters,triggered_counters,failed=values
+    if failed:return False,'the environment was marked failed when the original limit was reached'
+    if groups or triggered:return False,'condition groups were still unmet when the original limit was reached'
+    if any(required!=counted for required,counted in counters+triggered_counters):
+        return False,'a counter was not at its required number when the original limit was reached'
+    if end_only:return None,('all groups and counters were satisfied at the original limit, but this task also has end-only conditions; '
+        'they are evaluated once, at the end of this longer run, so whether they held at the original limit was not measured')
+    return True,'at the original limit no group was left, every counter stood at its required number and the task has no end-only condition'
+
+
 def label(check):
     """One condition as text: its name and arguments as registered by the task."""
     return ' '.join(str(x) for x in check)[:240] if isinstance(check,(tuple,list)) else str(check)[:240]
@@ -24,6 +57,27 @@ class OfflineEvaluation:
         self.steps=0;self.blocked=0;self.closed=False
         original_step=self.reward.step
         self.first_met_tick=None;self.groups_at_start=None;self.score_defined=None
+        # v0.4.23 (Codex review R6): what the manager held on the tick the task's ORIGINAL limit was reached. Plain reads of its
+        # lists and counters, no condition is evaluated. first_met_tick alone looks only at sequential and triggered groups; a
+        # task that also needs a counter to stand at an exact value, or an end-only condition, was reported as "met within
+        # the original limit" from that tick although the complete task condition came later (or was not known).
+        self.at_original_limit=None
+        def snapshot():
+            r=self.reward
+            def left(name):
+                try:return len(getattr(r,name)[0])
+                except Exception:return None
+            def counts(name,aim,count):
+                try:return [[q[aim],q[count]] for q in getattr(r,name)[0]]
+                except Exception:return None
+            try:failed=not bool(self.env.success[0])
+            except Exception:failed=None
+            try:native=int(self.env.take_action_cnt[0])
+            except Exception:native=None
+            return {'private_steps':self.steps,'native_ticks':native,'sequential_groups_left':left('check_list'),
+                'triggered_groups_left':left('trigger_check_list'),'end_only_groups_left':left('final_check_list'),
+                'counters_required_and_counted':counts('query_list',1,2),'triggered_counters_required_and_counted':counts('trigger_query_list',4,5),
+                'environment_marked_failed':failed}
         def groups():
             # v0.4.21: ordinary and triggered groups; the manager removes either kind on the tick it is met. Until v0.4.20
             # only check_list was counted, so a task with triggered groups only never got a first-met tick. Groups of
@@ -43,6 +97,10 @@ class OfflineEvaluation:
             # v0.4.8: the original manager removes a condition group on the tick it is met. Remember the first tick at which
             # none is left, so the readout can say whether success came inside the task's original tick limit.
             if self.first_met_tick is None and self.groups_at_start and groups()==0:self.first_met_tick=self.steps
+            original=getattr(self.session,'original_native_step_limit',None)
+            if self.at_original_limit is None and original and self.steps>=int(original):
+                try:self.at_original_limit=snapshot()
+                except Exception as exc:self.at_original_limit={'error':repr(exc)[:160]}
             return out
         def deny(*a,**k):
             self.blocked+=1
@@ -56,7 +114,9 @@ class OfflineEvaluation:
         def heard(check,env_idx,*a,**k):
             value=original_call(check,env_idx,*a,**k)
             try:
-                row=self.seen.setdefault(label(check),{'evaluations':0,'changes':0,'last_value':None,'first_tick_positive':None,'last_tick_positive':None})
+                # v0.4.23: one row per registered condition (the manager passes the registered tuple itself). Until v0.4.22 rows
+                # were kept per condition text, so two groups with the same condition shared their counts and ticks.
+                row=self.seen.setdefault(id(check),{'registered':check,'evaluations':0,'changes':0,'last_value':None,'first_tick_positive':None,'last_tick_positive':None})
                 number=None if value is None else float(value);positive=number is not None and number>0
                 if row['evaluations'] and (row['last_value'] is not None and row['last_value']>0)!=positive:row['changes']+=1
                 row['evaluations']+=1;row['last_value']=number;row['last_tick_evaluated']=self.steps
@@ -93,8 +153,8 @@ class OfflineEvaluation:
             """One registered check with what the manager last found. A tuple is a single condition; a list alternates
             between either-or (outermost) and all-of, as in the manager's check_once."""
             if isinstance(check,tuple):
-                row=self.seen.get(label(check))
-                return {'condition':label(check),**(row or {'evaluations':0,'note':'never evaluated: an earlier condition of its group, or an earlier group, was not met'})}
+                row=self.seen.get(id(check))
+                return {'condition':label(check),**({k:v for k,v in row.items() if k!='registered'} if row else {'evaluations':0,'note':'never evaluated: an earlier condition of its group, or an earlier group, was not met'})}
             if isinstance(check,list):return {'any_of' if either else 'all_of':[explain(c,not either) if isinstance(c,list) else explain(c) for c in check]}
             return {'condition':str(check)[:240]}
         def met(row):
@@ -135,6 +195,7 @@ class OfflineEvaluation:
             except Exception as exc:native_score={'unavailable':repr(exc)[:160]}
         except Exception as exc:error=repr(exc)
         limit=getattr(self.session,'original_native_step_limit',None)
+        within,basis=within_original_limit(limit,self.steps,self.at_original_limit,bool(reward and reward[0]>=1.0),applied_limit(self.env))
         value={'task':self.session.config['task'],'online_private_reward_steps':self.steps,'online_reward_reads_blocked':self.blocked,
             'evaluation_phase':'after all model/execution activity','original_reward':reward,
             'original_final_task_condition':bool(reward and reward[0]>=1.0),'error':error,
@@ -144,11 +205,16 @@ class OfflineEvaluation:
             'original_native_score_defined':self.score_defined,
             'first_tick_all_condition_groups_met':self.first_met_tick,
             'original_tick_limit':limit,
-            'met_within_original_tick_limit':(self.first_met_tick<=limit) if (self.first_met_tick and limit) else (False if limit and reward and reward[0]<1.0 else None),
+            'met_within_original_tick_limit':within,'met_within_original_tick_limit_basis':basis,
+            'state_at_original_tick_limit':self.at_original_limit,'private_steps_at_end':self.steps,'applied_tick_limit':applied_limit(self.env),
             'environment_success_flag':bool(self.env.success[0]) if hasattr(self.env,'success') else None,
             'evaluator_readout':'v0.4.2: conditions are not re-registered before the final read; v0.4.8: first-met tick and original limit recorded; '
                 'v0.4.21: the first-met tick counts ordinary and triggered condition groups (final-check groups are read only at the end); '
                 'v0.4.22: original_conditions_still_unmet.explained lists every remaining condition with the manager\'s own last result. '
+                'v0.4.23: first_tick_all_condition_groups_met is the first tick with no sequential or triggered group left; counters and '
+                'end-only conditions are not part of it. met_within_original_tick_limit is decided from the manager\'s state on the tick '
+                'the original limit was reached (state_at_original_tick_limit) and is null when that state cannot decide it; '
+                'explained keeps one row per registered condition. '
                 'environment_success_flag is the simulator\'s "not failed" flag, not task success: read original_final_task_condition',
             'scoring':'original RoboDojo reward manager; transitions recorded privately every tick, read once at the end',
             'not_official_benchmark':True}

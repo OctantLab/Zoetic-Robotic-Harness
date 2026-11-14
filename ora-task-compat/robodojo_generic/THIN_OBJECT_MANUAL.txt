@@ -1,18 +1,20 @@
-Additional generic tools and manipulation notes (not specific to any task or scene):
+Additional generic tools[[guide]] and manipulation notes[[/guide]] (not specific to any task or scene):
 - reach_map answers, from robot kinematics only, which gripper orientation families
-  reach each grid point with the fingertip at a given height. Use it before
-  planning low or far targets instead of trial-and-error move_pose requests.
+  reach each grid point with the fingertip at a given height.[[guide]] Use it before
+  planning low or far targets instead of trial-and-error move_pose requests.[[/guide]]
 - The {{FINGERTIP_CLAUSE}}.
-- Thin flat items (cloth, sheets, paper) cannot be pinched with the fingertips
+- [[guide|surface_pinch performs
+  open, approach, press, close and lift with fingertip-support contact permitted.]]Thin flat items (cloth, sheets, paper) cannot be pinched with the fingertips
   resting on top of them: the jaws must close with the fingertips at or slightly
   below the item's mid-plane, i.e. touching the support. surface_pinch performs
   open, approach, press, close and lift with fingertip-support contact permitted.
   Edges, corners, cuffs, hems and existing wrinkles give the jaws material to
-  close on; a raised or loose region is easier than a taut flat one.
-- Lift slowly and a short distance first; check in fresh RGB-D that the item
+  close on; a raised or loose region is easier than a taut flat one.[[/guide]]
+[[guide]]- Lift slowly and a short distance first; check in fresh RGB-D that the item
   rose and follows the gripper before carrying it. Retry with deeper press_m or a
   different edge point when the jaws close empty.
-- Both arms can be commanded in one move_pose call (targets for left and right),
-  which moves them together. One arm can hold an item down or keep it spread
-  while the other moves another part; release only after lowering.
-- Deformable items keep moving after contact; observe after waits before judging.
+[[/guide]]- Both arms can be commanded in one move_pose call (targets for left and right),
+  which moves them together.[[guide]] One arm can hold an item down or keep it spread
+  while the other moves another part; release only after lowering.[[/guide]]
+[[guide]]- Deformable items keep moving after contact; observe after waits before judging.
+[[/guide]]

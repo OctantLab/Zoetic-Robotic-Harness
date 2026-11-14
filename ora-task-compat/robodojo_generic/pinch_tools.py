@@ -8,6 +8,7 @@ import uuid
 import numpy as np
 from scipy.spatial.transform import Rotation
 from formal_io import sha
+from prompt_mode import guide
 
 # Default only; formal_tools sets this from the robot profile (B601: 0, the finger mesh ends at gripper_end X = 0).
 FINGERTIP_M = 0.
@@ -38,8 +39,8 @@ def definitions(definition):
                    'your own estimate of the item top-surface point. The tool opens, moves 5 cm above, descends until the '
                    'fingertips are press_m below that estimate (touching the support is permitted for the fingertips only), '
                    'closes, lifts lift_m straight up and returns measured feedback per stage. If orientation_xyzw is omitted '
-                   'the first IK-admitted family from reach_map is used. Finger closure is not a grasp: verify lift-off and '
-                   'following in fresh observations. Arm-body clearance is not certified.',
+                   'the first IK-admitted family from reach_map is used. Finger closure is not a grasp[[guide]]: verify lift-off and '
+                   'following in fresh observations[[/guide]]. Arm-body clearance is not certified.',
                    {'arm': arm, 'surface_point_m': xyz,
                     'press_m': {'type': 'number', 'minimum': 0, 'maximum': .015},
                     'lift_m': {'type': 'number', 'minimum': .02, 'maximum': .15},
@@ -194,4 +195,4 @@ def surface_pinch(session, base_origin, publisher, refresh, channel, args):
             'commanded_fingertip_m': tip.tolist(), 'commanded_gripper_end_m': low.tolist(), 'stages': stages,
             'completed_all_stages': len(stages) == len(plan) and stages[-1]['execution_status'] in ('reached', 'completed'),
             'observation_id': publisher.current['observation_id'],
-            'note': 'Measured feedback only. Verify lift-off and following from fresh RGB-D; closure is not a grasp.'}
+            'note': guide('Measured feedback only. Verify lift-off and following from fresh RGB-D; closure is not a grasp.', 'Measured feedback only; closure is not a grasp.')}

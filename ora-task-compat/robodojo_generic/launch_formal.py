@@ -52,7 +52,7 @@ def main():
     p.add_argument('--base-offset',default=None,help='B601 cell layout: "inward,forward,up" metres added to both robot bases (inward = toward the table centre line, forward = +y away from the robot side edge, up = pedestal height). Default: the robot profile value, else the upstream ARX placement')
     p.add_argument('--scene-truth-todos',action='store_true',help='oracle runs: also offer scene_truth_todos (scene USD, every mesh, physics properties, layout, asset metadata and the task definition source in the policy workspace)')
     p.add_argument('--no-program-tool',action='store_true',help='v0.4: do not offer run_program')
-    p.add_argument('--task-time-limit',default=None,help="simulated robot-motion time the task may use: 'robodojo' = the task's original limit (its own number of 0.04 s ticks), '<N>x' = N times that limit, a number of seconds, or 'none'. Default: 4x in --mode formal (task runs with a policy model), robodojo in the host modes. The model is told which applies; the private readout records whether the task was done within the original limit")
+    p.add_argument('--task-time-limit',default=None,help="simulated robot-motion time the task may use: 'robodojo' = the task's original limit (its own number of 0.04 s ticks), '<N>x' = N times that limit, a number of seconds, or 'none'. Default: 4x in the modes that call a policy model (formal, smoke), robodojo in the host modes. The model is told which applies; the private readout records whether the task was done within the original limit")
     p.add_argument('--clean',action='store_true',help='clean mode: leave out all advice text the harness authors wrote for the model (prompt_mode.py); the tool set is chosen separately')
     p.add_argument('--native-step-limit-scale',type=float,default=1.0,help='multiply the task\'s original native tick limit (step_lim); 1 = original episode length. Recorded as a deviation when not 1')
     p.add_argument('--coarse-finger-spheres',action='store_true',help='use the original 30 mm AABB finger spheres instead of the refined mesh fit')
@@ -148,7 +148,7 @@ def main():
     config['native_step_limit_scale']=float(args.native_step_limit_scale)
     import limits as _limits
     given=args.task_time_limit is not None
-    limit=str(args.task_time_limit).strip().lower() if given else ('%gx'%_limits.MODEL_RUN_DEFAULT_FACTOR if args.mode=='formal' and args.native_step_limit_scale==1.0 else 'robodojo')
+    limit=str(args.task_time_limit).strip().lower() if given else ('%gx'%_limits.MODEL_RUN_DEFAULT_FACTOR if args.mode in _limits.POLICY_MODEL_MODES and args.native_step_limit_scale==1.0 else 'robodojo')
     if limit in ('robodojo','none'):config['task_time_limit']={'rule':limit}
     elif limit.endswith('x'):
         factor=float(limit[:-1])
@@ -162,8 +162,10 @@ def main():
     if given and limit!='robodojo' and args.native_step_limit_scale!=1.0:raise ValueError('use either --task-time-limit or --native-step-limit-scale')
     # Clean mode: the advice texts are off; switches that exist only to add instructions cannot be combined with it.
     config['clean_prompts']=bool(args.clean)
-    if args.clean and (args.protocol_notes or args.grasp_journal or args.thin_object_tools):
-        raise ValueError('--clean cannot be combined with --protocol-notes, --grasp-journal or --thin-object-tools (their texts are instructions)')
+    # v0.4.23 (Codex review R3): --thin-object-tools adds real tools (reach_map, surface_pinch), so it must be combinable with
+    # --clean for "same tools, text differs" pairs; its manual and descriptions carry guide marks now.
+    if args.clean and (args.protocol_notes or args.grasp_journal):
+        raise ValueError('--clean cannot be combined with --protocol-notes or --grasp-journal (they only add instructions)')
     # Isaac Sim 5.1 SingleArticulation.dof_properties converts CUDA tensors with
     # numpy and fails under GPU physics; articulated layouts use CPU physics.
     if layout.is_file():
@@ -199,6 +201,11 @@ def main():
     if args.qualification:save(run/'qualification-binding.json',json.loads(args.qualification.read_text()))
     if args.models_proof:save(run/'models-binding.json',json.loads(args.models_proof.read_text()))
     if selection:save(run/'seed-selection.json',selection)
+    # v0.4.23 (Codex review R1): identity first. The waits below (GPU lock, free memory) can take 30 minutes; a queue that is
+    # restarted meanwhile must be able to see that this launcher is alive.
+    try:_pid_start=Path('/proc/self/stat').read_text().rsplit(')',1)[1].split()[19]
+    except Exception:_pid_start=None
+    save(run/'launch-status.json',{'state':'starting','mode':args.mode,'pid':os.getpid(),'pid_start':_pid_start,'started':time.time()})
     print('RUN',run,flush=True)
     raw=subprocess.check_output(['bash','-c','source "$1" && env -0', 'zrh-env', str(ROOT / 'claude-work/runtime/no-wrapper-environment.sh')])
     env=worker_environment(dict(item.decode().split('=',1) for item in raw.split(b'\0') if item))
@@ -234,7 +241,7 @@ def main():
                 return 3
             save(run/'gpu-lease.json',{'lock':str(lockpath),'queued_at':queued,'acquired_at':time.time(),
                 'worker_inherits_lock':True,'model_processes_share_worker_lifetime_lease':True})
-        save(run/'launch-status.json',{'state':'running','mode':args.mode,'pid':os.getpid(),'started':time.time()})
+        save(run/'launch-status.json',{'state':'running','mode':args.mode,'pid':os.getpid(),'pid_start':_pid_start,'started':time.time()})
         script={'qualification':'qualify_formal.py','models':'qualify_models.py'}.get(args.mode,'formal_worker.py')
         with (run/'worker.log').open('w') as log:
             code=subprocess.call([str(python),'-B',str(HERE/script),'--run',str(run),'--mode',args.mode],env=env,stdout=log,stderr=subprocess.STDOUT,pass_fds=(lock.fileno(),) if args.mode!='qualification' else ())
