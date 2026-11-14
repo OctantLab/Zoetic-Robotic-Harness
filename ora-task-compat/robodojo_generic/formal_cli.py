@@ -138,11 +138,15 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
             _time.sleep(delays[min(attempt,len(delays)-1)])
 
 
-TODOS_NOTE=('scene_truth_todos gives you the complete simulator description of the scene: call it once early. It writes the scene USD, every '
+def todos_note():
+    """v0.4.23 (Codex review R2): the advice in this note is under the clean switch like every other advice text. What the
+    tool exports (including the task definition source) is a property of the mode and is the same in both text modes."""
+    from prompt_mode import guide
+    return ('scene_truth_todos gives you the complete simulator description of the scene'+guide(': call it once early')+'. It writes the scene USD, every '
     'object mesh (metres, object frame), physics properties, the layout and asset documents and the task definition source to /task/scene_truth_todos/ '
     'and returns measured mesh sizes and current world extents per object. The sizes in asset metadata (scene_truth geometry / physics_size) are not always '
-    'the real mesh size; when they differ, the measured mesh values are the real ones. Use the meshes to choose grasp points, working faces of tools, '
-    'hole and slot positions and clearances, and the task definition to know exactly what the end state must satisfy.')
+    'the real mesh size; when they differ, the measured mesh values are the real ones.'+guide(' Use the meshes to choose grasp points, working faces of tools, '
+    'hole and slot positions and clearances, and the task definition to know exactly what the end state must satisfy.'))
 
 
 def line_motion_note():
@@ -207,7 +211,7 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
     if tools.session.config.get('thin_object_tools'):system+='\n'+manual('THIN_OBJECT_MANUAL.txt')
     elif tools.session.config.get('reach_map_tool'):system+='\n'+manual('REACH_MANUAL.txt')
     if tools.session.config.get('privileged_scene_info'):system+='\n'+manual('PRIVILEGED_MANUAL.txt')
-    if tools.session.config.get('scene_truth_todos'):system+='\n'+TODOS_NOTE
+    if tools.session.config.get('scene_truth_todos'):system+='\n'+todos_note()
     if tools.session.config.get('depth_camera') is False:system+='\n'+manual('NO_DEPTH_MANUAL.txt')
     if tools.session.config.get('grasp_journal'):system+='\n'+manual('GRASP_JOURNAL_MANUAL.txt')
     if tools.toolset=='composite':

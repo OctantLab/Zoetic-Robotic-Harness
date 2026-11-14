@@ -1,5 +1,65 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.23 — 2026-11-13 (the seven defects of Codex's review of v0.4.22, and three protocol leftovers)
+
+User, 2026-11-13, on Codex's review `codex-harness-review/audit-v0422-20261113-107335b6/REVIEW.md`: "如果是有问题就修补".
+Modules (plain groups): 调度, 观测与工具, 记录与检查.
+
+调度 `tools/queue_runner.py`, `launch_formal.py`, `limits.py`:
+- **R1** a queue restarted while a launcher was still waiting for the GPU lock or for free memory (up to 30 minutes, no
+  status file with a pid and no worker yet) declared that living launcher dead after 180 s, freed its lane and could
+  report STOP as finished; the launcher started its worker later anyway. Now the queue keeps the launcher's pid and
+  kernel start time in its own state, the launcher writes a `starting` status (pid, start time) before it prints RUN,
+  a reused pid is told apart by the start time, and a run with no recorded identity at all is never declared dead.
+- **R7** the 4x default of `--task-time-limit` applies to every mode that calls a policy model (`formal`, `smoke`);
+  until now `smoke` kept the original limit.
+- **R3** `--clean --thin-object-tools` is accepted (it adds the tools `reach_map` and `surface_pinch`, so a
+  "same tools, text differs" pair must be possible). `--clean` is still refused with `--protocol-notes` and
+  `--grasp-journal`, which only add instructions.
+
+观测与工具 `composite_tools.py`, `program_tools.py`, `pinch_tools.py`, `formal_cli.py`, `THIN_OBJECT_MANUAL.txt`:
+- **R4** `place_and_release`: `retreated` is true only when the retreat move finished normally and the measured height
+  gained is within `retreat_tolerance_m` of `retreat_m` (5 mm, or 10% of `retreat_m` if larger). v0.4.22 accepted a
+  shortfall of max(1 cm, 20%) whatever the move's own outcome and did not say so (1.1 cm of 2 cm with `not_reached`
+  came back as `retreated: true`). New result fields `retreat_shortfall_m`, `retreat_tolerance_m`,
+  `retreat_move_status`. **Model-facing text changed** (tool description): "... the arm retreats only then. retreated
+  is true only when the retreat move finished and the measured height gained is within retreat_tolerance_m of retreat_m
+  (5 mm, or 10% of retreat_m if larger); retreat_measured_m, retreat_shortfall_m and retreat_move_status give the
+  numbers."
+- **R5** `carry_to`: the settle wait after the move is a stage of its own; a wait that fails or is cancelled gives
+  `reached: false` with `failed_step.stage == "settle"`. Its result used to be dropped. `steps` still counts moves only.
+- **R3 / R2 (text part)** the thin-object manual, the `surface_pinch` description and result note, and the note of the
+  source mode (`scene_truth_todos`) carry guide marks: in clean mode their advice is left out, the interface facts stay.
+  Without `--clean` these texts are unchanged byte for byte.
+- Program protocol: a line that is valid JSON but not an object ends the program as `protocol_error` (it raised
+  AttributeError and no program record was written); a `log` that is not a list no longer raises; a result that arrives
+  after the total time limit is kept but reported as `stopped` / `wall_limit`, not `completed`.
+
+记录与检查 `backend_isaac_scoring.py`:
+- **R6** `met_within_original_tick_limit` was derived from the first tick with no sequential or triggered group left,
+  which ignores counters that must stand at an exact number and end-only conditions; with the 4x default this field
+  carries the comparison with the original rules. Now the host records the manager's state on the tick the original
+  limit is reached (`state_at_original_tick_limit`: groups left, counters required / counted, environment failed flag;
+  plain reads, no condition is evaluated) and the answer is three-valued: true, false, or null with the reason in
+  `met_within_original_tick_limit_basis`. It is null for a run that goes beyond the original limit on a task with
+  end-only conditions when everything else was satisfied at the limit: those conditions are evaluated once, at the end
+  of the longer run. **So a 4x run answers the original-limit question for most outcomes, not for all.**
+- `explained` keeps one row per registered condition (rows were shared by conditions with the same text).
+
+Not changed, waiting for the user (rule conflict named by Codex and by Claude): the source mode
+(`--scene-truth-todos`) still exports the task definition source, which contains the original success conditions. The
+mode was defined that way on 2026-11-12 ("任务源码与成功条件"); the 2026-11-13 rule says scoring conditions do not go to
+the experiment model outside long-term memory.
+
+Corrections to the v0.4.22 check paragraph below (Codex): besides the renamed and added fields, the motion timeline of
+the plug_in_charger acceptance run has 355 sampled rows against 354 (first and last time equal; the row count of that
+file depends on wall-clock sampling and also differed between earlier releases). The comparison covers receipts,
+observation packets, the main physics record, reports and calibration results; it does not cover
+`private-drive-diagnostics` of the three bench runs, images, depth or video, and its 712,554 numbers include values that
+reports repeat.
+
+Checks: CHECKS_PLACEHOLDER
+
 ## v0.4.22 — 2026-11-13 (clean mode; task time limit switch; limits told to the model; measured tool results; Codex review 3)
 
 User, 2026-11-13: the harness exists to build our own data set and instruction set, compared against a clean baseline —

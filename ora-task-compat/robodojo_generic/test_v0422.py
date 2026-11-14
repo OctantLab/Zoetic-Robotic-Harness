@@ -123,7 +123,7 @@ def test_model_runs_get_four_times_the_original_budget_unless_told_otherwise():
     import limits
     assert limits.MODEL_RUN_DEFAULT_FACTOR == 4.0
     source = (HERE / 'launch_formal.py').read_text()
-    assert "'%gx'%_limits.MODEL_RUN_DEFAULT_FACTOR if args.mode=='formal' and args.native_step_limit_scale==1.0 else 'robodojo'" in source
+    assert "'%gx'%_limits.MODEL_RUN_DEFAULT_FACTOR if args.mode in _limits.POLICY_MODEL_MODES and args.native_step_limit_scale==1.0 else 'robodojo'" in source
     assert "p.add_argument('--task-time-limit',default=None" in source
     told = limits.sentence(session(task_time_limit={'rule': 'multiple', 'factor': 4.0}))
     assert 'Task budget: 1200 ticks (48 s of robot motion), set for this run; the original RoboDojo limit for this task (300 ticks) is not applied.' in told
@@ -238,7 +238,7 @@ def test_a_failed_diagnostic_write_does_not_skip_the_hold(tmp_path, monkeypatch)
 # ---- Q1: a restarted queue lets go of runs whose processes are gone ----------------------------------------------------
 def test_a_run_without_any_process_left_is_recognised(tmp_path):
     source = (TOOLS / 'queue_runner.py').read_text()
-    space = {'Path': Path}; exec(source[source.index('def alive('):source.index('state = read_state() if STATE.exists() else')], space)
+    space = {'Path': Path}; exec(source[source.index('def started_at('):source.index('state = read_state() if STATE.exists() else')], space)
     proc = tmp_path / 'proc'
     def process(pid, *argv): (proc / str(pid)).mkdir(parents=True); (proc / str(pid) / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv))
     process(100, 'python', 'something_else.py'); process(200, 'python', '-B', 'formal_worker.py', '--run', '/data/run-b')

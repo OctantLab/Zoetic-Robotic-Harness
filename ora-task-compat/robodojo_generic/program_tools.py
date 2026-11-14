@@ -210,8 +210,15 @@ def run_program(tools, arguments, pump=None):
                 termination = 'program_exited_without_result' if proc.poll() is not None else 'compute_timeout'; break
             try: message = json.loads(line)
             except ValueError: termination = 'protocol_error'; break
+            # v0.4.23 (Codex review 4): a line that is valid JSON but not an object (a list, a number) raised AttributeError
+            # here and the program record was never written.
+            if not isinstance(message, dict): termination = 'protocol_error'; break
             if message.get('done'):
-                final = message; termination = 'error' if message.get('error') else ('stopped' if message.get('stopped') else 'completed'); break
+                final = message; termination = 'error' if message.get('error') else ('stopped' if message.get('stopped') else 'completed')
+                # The total time limit also applies to the program's own last stretch: a result that arrives after it is
+                # kept but the program is not reported as completed.
+                if termination == 'completed' and time.monotonic() - started > WALL_LIMIT_S: host_stop = 'wall_limit'; termination = 'stopped'
+                break
             name = str(message.get('call')); args = message.get('arguments')
             stop = None
             if len(calls) >= limit: stop = 'tool_call_limit'
@@ -226,6 +233,7 @@ def run_program(tools, arguments, pump=None):
                 line = _read_line(proc, STOP_GRACE_S) if told else None
                 try: message = json.loads(line) if line else {}
                 except ValueError: message = {}
+                if not isinstance(message, dict): message = {}
                 if message.get('done'): final = message
                 else: stop_ignored = True
                 termination = 'stopped'; break
@@ -257,10 +265,11 @@ def run_program(tools, arguments, pump=None):
         except Exception: pass
         if composite is not None: composite.interrupt_round = None
     result_text = json.dumps(final.get('result'), default=str)
+    log_lines = final.get('log'); log_lines = log_lines if isinstance(log_lines, list) else ([] if log_lines is None else [str(log_lines)])
     out = {'program_id': identifier, 'termination': termination, 'tool_calls_made': len(calls), 'tool_call_limit': limit,
            'calls': [_brief(c['name'], c['result']) for c in calls][-MAX_CALLS:],
            'result': final.get('result') if len(result_text) <= RESULT_CHARS else {'truncated': result_text[:RESULT_CHARS]},
-           'log': (final.get('log') or [])[-LOG_LINES:], 'error': final.get('error'), 'stopped': host_stop or final.get('stopped'),
+           'log': log_lines[-LOG_LINES:], 'error': final.get('error'), 'stopped': host_stop or final.get('stopped'),
            **({'stop_ignored_by_program': True} if stop_ignored else {}),
            'physics_steps': tools.session.backend.physics_step() - clock0, 'wall_seconds': round(time.monotonic() - started, 2),
            'physics_advanced': tools.session.backend.physics_step() != clock0,

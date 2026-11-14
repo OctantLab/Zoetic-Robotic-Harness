@@ -54,8 +54,21 @@ def read_state():
     return json.JSONDecoder().raw_decode(STATE.read_text().lstrip())[0]
 
 
-def alive(run, status, proc_root='/proc'):
+def started_at(pid, proc_root='/proc'):
+    """The kernel's start time of a process (field 22 of /proc/<pid>/stat), which tells a recorded process from a later one
+    that got the same pid. None when it cannot be read."""
+    try: return (Path(proc_root)/str(pid)/'stat').read_text().rsplit(')', 1)[1].split()[19]
+    except (OSError, ValueError, IndexError): return None
+
+
+def alive(run, status, proc_root='/proc', launcher=None):
     """True while the launcher recorded for this run, or any process started for it, still exists (v0.4.22, Codex review Q1).
+
+    v0.4.23 (Codex review R1): the launcher writes its status with its pid only after it has waited for the GPU lock and
+    for free memory (up to 30 minutes), and no worker exists until then. A queue restarted in that time found neither and
+    declared a waiting, living launcher dead: lane freed, STOP could report "finished", and the launcher started its worker
+    later anyway. Now the queue keeps the launcher's pid and start time in its own state (`launcher`), the launcher writes a
+    "starting" status before it waits, and a run for which no identity is recorded at all is never declared dead.
 
     A restarted runner holds no process handle for runs an earlier instance started. When such a run's launcher had died
     without writing its final status, the entry stayed "running" for ever, kept its lane and made STOP wait. The launcher
@@ -64,10 +77,16 @@ def alive(run, status, proc_root='/proc'):
     def cmdline(pid):
         try: return (Path(proc_root)/str(pid)/'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
         except (OSError, ValueError): return ''
-    if status.get('pid') and 'launch_formal' in cmdline(status['pid']): return True
+    known = False
+    for who in (status or {}, launcher or {}):
+        pid = who.get('pid')
+        if not pid: continue
+        known = True; recorded = who.get('pid_start'); now = started_at(pid, proc_root)
+        if 'launch_formal' in cmdline(pid) and (recorded is None or now is None or str(recorded) == str(now)): return True
     try: entries = [e.name for e in Path(proc_root).iterdir() if e.name.isdigit()]
     except OSError: return True     # cannot tell: never declare a run dead on missing information
-    return any(str(run) in cmdline(pid) for pid in entries)
+    if any(str(run) in cmdline(pid) for pid in entries): return True
+    return not known                # no launcher identity recorded anywhere (state written before v0.4.23): cannot tell
 
 
 state = read_state() if STATE.exists() else {'next': 0, 'requeued': [], 'running': {}, 'quick_deaths': 0}
@@ -80,7 +99,7 @@ while True:
         try: status = json.loads(st.read_text())
         except Exception: status = {}
         done = status.get('state') in ('exited', 'refused') or (p is not None and p.poll() is not None)
-        if not done and p is None and time.time() - info['started'] > ORPHAN_GRACE_S and not alive(run, status):
+        if not done and p is None and time.time() - info['started'] > ORPHAN_GRACE_S and not alive(run, status, launcher=info):
             # Not restarted automatically: what the run did before its launcher died has to be looked at first.
             log(f'ORPHANED {info["job"]} run={run} (no launcher or worker process left, status "{status.get("state")}"); lane freed, job not restarted')
             state['running'].pop(run); write_state(state); continue
@@ -116,7 +135,8 @@ while True:
             if run is None:
                 state['quick_deaths'] += 1; log(f'DONE {job} rc={p.poll()} run=None (failed before creating a run)')
             else:
-                state['running'][run] = {'job': job, 'started': time.time()}; procs[run] = p; log(f'START {job} run={run}')
+                state['running'][run] = {'job': job, 'started': time.time(), 'pid': p.pid, 'pid_start': started_at(p.pid)}
+                procs[run] = p; log(f'START {job} run={run}')
             write_state(state); time.sleep(90); continue
     if not state['running'] and (STOP.exists() or not pending):
         log('IDLE queue finished' if not STOP.exists() else 'STOPPED'); break

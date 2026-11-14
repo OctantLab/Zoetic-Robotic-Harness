@@ -13,6 +13,7 @@ Nothing here is a scoring or completion condition.
 """
 TICK_S = .04
 NO_LIMIT_TICKS = 2_000_000      # 'none': about 22 hours of simulated motion; the round and wall-time limits end a run long before
+POLICY_MODEL_MODES = ('formal', 'smoke')     # launcher modes in which a policy model is called (v0.4.23, Codex review R7)
 MODEL_RUN_DEFAULT_FACTOR = 4.0  # user 2026-11-13: task runs with a policy model get 4x the original budget unless told otherwise;
                                 # the private readout still records whether the task was done within the original limit
 

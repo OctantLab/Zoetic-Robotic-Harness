@@ -30,6 +30,11 @@ DEGRADE_FRACTIONS = (.66, .4)
 DEGRADE_MAX_M = .12          # only short single-arm translations are retried shorter
 ABOVE_TOLERANCE_M = .015
 OPEN_CONFIRM_GAIN_M = .004   # the finger opening must grow by this much (or reach the open end) to count as opened
+
+
+def retreat_tolerance(requested_m):
+    """How far the measured retreat may fall short of the request and still count: 5 mm, or 10% of the request if larger."""
+    return max(.005, .1*float(requested_m))
 FINE_DESCENT_M = .03         # final part of a placement descent uses settled 1 cm steps
 OK = ('reached', 'completed')
 RECOVER_WINDOWS = 3
@@ -110,8 +115,9 @@ def definitions(definition, interactive):
                    'below the fingertips. If the arm cannot get above target_xy, the gripper does not point downward, a descent '
                    'step fails for a reason other than contact, or contact comes more than max_contact_above_floor_m (default 0.03) above '
                    'the place height, nothing is opened (gripper_opened=false, object still held). gripper_opened is true when the measured '
-                   'finger opening grew after the open command; the arm retreats only then, and retreated says whether the measured '
-                   'height gained reached retreat_m. Whether the object left the fingers, and where it is now, is not measured'
+                   'finger opening grew after the open command; the arm retreats only then. retreated is true only when the retreat move '
+                   'finished and the measured height gained is within retreat_tolerance_m of retreat_m (5 mm, or 10% of retreat_m '
+                   'if larger); retreat_measured_m, retreat_shortfall_m and retreat_move_status give the numbers. Whether the object left the fingers, and where it is now, is not measured'
                    + guide(': judge it from fresh RGB-D') + '.',
                    {'arm': arm, 'target_xy': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
                     'support_surface_z_m': {'type': 'number'},
@@ -368,7 +374,9 @@ class Composite:
                            'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
             finally:
                 self.s.line_speed_scale = 1.
-            self.raw('wait_ticks', {'ticks': settle})
+            # v0.4.23 (Codex review R5): the settle wait is a stage of its own. Its result used to be dropped, so a wait that
+            # was cancelled or failed after the move left carry_to reporting reached=true.
+            self.stage(stages, 'settle', 'wait_ticks', {'ticks': settle})
             return float(np.linalg.norm(target - np.array(self.ee(arm)['pose_xyz_xyzw'][:3])))
         for _ in range(200):
             cur = np.array(self.ee(arm)['pose_xyz_xyzw'][:3]); delta = target - cur; dist = float(np.linalg.norm(delta))
@@ -377,7 +385,7 @@ class Composite:
             st = self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'absolute', 'position_m': nxt.round(5).tolist(),
                             'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
             if st['execution_status'] not in OK: break
-            self.raw('wait_ticks', {'ticks': settle})
+            if self.stage(stages, 'settle', 'wait_ticks', {'ticks': settle})['execution_status'] not in OK: break
             if float(np.linalg.norm(target - np.array(self.ee(arm)['pose_xyz_xyzw'][:3]))) > dist - 1e-3: break  # no progress
         return float(np.linalg.norm(target - np.array(self.ee(arm)['pose_xyz_xyzw'][:3])))
 
@@ -394,7 +402,7 @@ class Composite:
         if not ok: self.interrupt_round = 'carry_to stopped before its target'
         end = [float(x) for x in self.ee(arm)['pose_xyz_xyzw'][:3]]
         # v0.4.22 (user 2026-11-13): report the error itself, per axis, and let the policy say how much of it is acceptable.
-        merged = {'steps': len(stages), 'failed_step': failed, 'within_tolerance': within, 'tolerance_m': accept,
+        merged = {'steps': sum(s['stage'] == 'carry' for s in stages), 'failed_step': failed, 'within_tolerance': within, 'tolerance_m': accept,
                   'error_xyz_m': [round(float(t) - e, 4) for t, e in zip(a['position_m'], end)]}
         if failed is not None: merged['stop_reason'] = str(failed.get('failure_code') or failed.get('execution_status'))
         return {'arm': arm, 'reached': ok, 'remaining_m': round(left, 4), 'start_m': [round(float(x), 4) for x in start],
@@ -553,11 +561,20 @@ class Composite:
                     'retreated': False, 'retreat_measured_m': 0.,
                     'note': 'the measured finger opening did not grow and the arm did not retreat',
                     'observation_id': self.t.publisher.current['observation_id']}
-        z1 = float(self.ee(arm)['pose_xyz_xyzw'][2])
+        z1 = float(self.ee(arm)['pose_xyz_xyzw'][2]); before = len(stages)
         self.vertical(stages, 'retreat', arm, up)
-        gained = float(self.ee(arm)['pose_xyz_xyzw'][2]) - z1; retreated = gained >= up - max(.01, .2*up)
+        gained = float(self.ee(arm)['pose_xyz_xyzw'][2]) - z1
+        # v0.4.23 (Codex review R4): v0.4.22 accepted a retreat that fell short by up to max(1 cm, 20%) whatever the move's
+        # own outcome, without saying so: 1.1 cm of a requested 2 cm with status not_reached came back as retreated=true.
+        # Now the move must have finished normally and the shortfall must be within a stated tolerance (the measured pose
+        # lags the command by about 3 mm at the end of an action); the numbers are all in the result.
+        moves = stages[before:]; move_status = next((str(s.get('failure_code') or s['execution_status']) for s in moves if s['execution_status'] not in OK), None)
+        tolerance = retreat_tolerance(up); shortfall = up - gained
+        retreated = bool(moves) and move_status is None and shortfall <= tolerance
         if not retreated: self.interrupt_round = 'place_and_release: the retreat stopped early'
-        return {**base, 'gripper_opened': True, 'retreated': retreated, 'retreat_measured_m': round(gained, 4), **facts,
+        return {**base, 'gripper_opened': True, 'retreated': retreated, 'retreat_measured_m': round(gained, 4),
+                'retreat_shortfall_m': round(max(0., shortfall), 4), 'retreat_tolerance_m': round(tolerance, 4),
+                'retreat_move_status': move_status or 'finished', **facts,
                 'claim_boundary': 'stages executed; gripper_opened is the measured finger opening, not evidence of where the object is'
                                   + guide(': verify the object stays placed in fresh RGB-D'),
                 'observation_id': self.t.publisher.current['observation_id']}
