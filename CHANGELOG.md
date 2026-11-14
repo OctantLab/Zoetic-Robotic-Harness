@@ -58,7 +58,19 @@ observation packets, the main physics record, reports and calibration results; i
 `private-drive-diagnostics` of the three bench runs, images, depth or video, and its 712,554 numbers include values that
 reports repeat.
 
-Checks: CHECKS_PLACEHOLDER
+Checks: offline tests in the main tree 213 pass, the 2 known `test_formal.py` failures unchanged (`test_v0423.py` new,
+16 tests, each reproducing one of Codex's cases). No-model simulator checks after the merge (`_ops/v0423-check`, 6 task
+runs, all rc 0, compared with the v0.4.22 check runs in `_ops/v0423-check-compare/`): 343 receipts with the same status
+and tick counts; receipts, observation packets and the main physics record identical number for number. Differences,
+all intended: (1) `evaluations` of the first unmet condition in four runs now equals the number of ticks of the run
+(279, 1480, 302, 1255 ...) where v0.4.22 showed the sum over all conditions with the same text (431, 2466 ...);
+(2) new readout fields `state_at_original_tick_limit`, `met_within_original_tick_limit_basis`, `private_steps_at_end`,
+`applied_tick_limit`; in the three bench runs that go past the original limit the state at that tick was recorded;
+(3) the place sequence of the three acceptance runs lists the `settle` stage; (4) observation ids; (5) the sampled
+motion timeline has 356 rows against 355 (plug_in_charger) and 143 against 146 (ARX), as between earlier releases.
+Not covered by the comparison: `private-drive-diagnostics` of the bench runs, images, depth, video. Not checked with a
+model: no task run with a policy model has used v0.4.22 or v0.4.23 yet. Not checked live: a queue restart while a
+launcher waits for the GPU (unit test on the decision function only).
 
 ## v0.4.22 — 2026-11-13 (clean mode; task time limit switch; limits told to the model; measured tool results; Codex review 3)
 
