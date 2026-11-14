@@ -52,7 +52,7 @@ def main():
     p.add_argument('--base-offset',default=None,help='B601 cell layout: "inward,forward,up" metres added to both robot bases (inward = toward the table centre line, forward = +y away from the robot side edge, up = pedestal height). Default: the robot profile value, else the upstream ARX placement')
     p.add_argument('--scene-truth-todos',action='store_true',help='oracle runs: also offer scene_truth_todos (scene USD, every mesh, physics properties, layout, asset metadata and the task definition source in the policy workspace)')
     p.add_argument('--no-program-tool',action='store_true',help='v0.4: do not offer run_program')
-    p.add_argument('--task-time-limit',default='robodojo',help="simulated robot-motion time the task may use: 'robodojo' = the task's original limit (its own number of 0.04 s ticks, default), a number of seconds, or 'none'. The model is told which applies")
+    p.add_argument('--task-time-limit',default=None,help="simulated robot-motion time the task may use: 'robodojo' = the task's original limit (its own number of 0.04 s ticks), '<N>x' = N times that limit, a number of seconds, or 'none'. Default: 4x in --mode formal (task runs with a policy model), robodojo in the host modes. The model is told which applies; the private readout records whether the task was done within the original limit")
     p.add_argument('--clean',action='store_true',help='clean mode: leave out all advice text the harness authors wrote for the model (prompt_mode.py); the tool set is chosen separately')
     p.add_argument('--native-step-limit-scale',type=float,default=1.0,help='multiply the task\'s original native tick limit (step_lim); 1 = original episode length. Recorded as a deviation when not 1')
     p.add_argument('--coarse-finger-spheres',action='store_true',help='use the original 30 mm AABB finger spheres instead of the refined mesh fit')
@@ -146,13 +146,20 @@ def main():
     # Original RoboDojo episodes end after step_lim native ticks (0.04 s each). A scale other than 1 is a declared deviation.
     if args.native_step_limit_scale<=0:raise ValueError('--native-step-limit-scale must be positive')
     config['native_step_limit_scale']=float(args.native_step_limit_scale)
-    limit=str(args.task_time_limit).strip().lower()
+    import limits as _limits
+    given=args.task_time_limit is not None
+    limit=str(args.task_time_limit).strip().lower() if given else ('%gx'%_limits.MODEL_RUN_DEFAULT_FACTOR if args.mode=='formal' and args.native_step_limit_scale==1.0 else 'robodojo')
     if limit in ('robodojo','none'):config['task_time_limit']={'rule':limit}
+    elif limit.endswith('x'):
+        factor=float(limit[:-1])
+        if not .1<=factor<=100:raise ValueError('--task-time-limit: the multiple must be between 0.1x and 100x')
+        config['task_time_limit']={'rule':'robodojo'} if factor==1.0 else {'rule':'multiple','factor':factor}
     else:
         seconds=float(limit)
-        if not 1<=seconds<=36000:raise ValueError('--task-time-limit: robodojo, none, or 1 to 36000 seconds')
+        if not 1<=seconds<=36000:raise ValueError('--task-time-limit: robodojo, <N>x, none, or 1 to 36000 seconds')
         config['task_time_limit']={'rule':'custom','seconds':seconds,'ticks':int(round(seconds/.04))}
-    if limit!='robodojo' and args.native_step_limit_scale!=1.0:raise ValueError('use either --task-time-limit or --native-step-limit-scale')
+    config['task_time_limit']['chosen_by']='command line' if given else 'default for this mode'
+    if given and limit!='robodojo' and args.native_step_limit_scale!=1.0:raise ValueError('use either --task-time-limit or --native-step-limit-scale')
     # Clean mode: the advice texts are off; switches that exist only to add instructions cannot be combined with it.
     config['clean_prompts']=bool(args.clean)
     if args.clean and (args.protocol_notes or args.grasp_journal or args.thin_object_tools):

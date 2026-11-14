@@ -13,6 +13,8 @@ Nothing here is a scoring or completion condition.
 """
 TICK_S = .04
 NO_LIMIT_TICKS = 2_000_000      # 'none': about 22 hours of simulated motion; the round and wall-time limits end a run long before
+MODEL_RUN_DEFAULT_FACTOR = 4.0  # user 2026-11-13: task runs with a policy model get 4x the original budget unless told otherwise;
+                                # the private readout still records whether the task was done within the original limit
 
 
 def resolve(config, original_ticks):
@@ -20,6 +22,7 @@ def resolve(config, original_ticks):
     rule = (config.get('task_time_limit') or {}).get('rule', 'robodojo'); scale = float(config.get('native_step_limit_scale', 1.0))
     if rule == 'custom': applied = int((config['task_time_limit'])['ticks'])
     elif rule == 'none': applied = NO_LIMIT_TICKS
+    elif rule == 'multiple': applied = int(round(original_ticks*float(config['task_time_limit']['factor'])))
     else: applied = int(round(original_ticks*scale))
     return {'rule': rule if (rule != 'robodojo' or scale == 1.0) else 'robodojo_scaled', 'original_ticks': int(original_ticks),
             'applied_ticks': applied, 'applied_seconds': round(applied*TICK_S, 2), 'scale': scale,

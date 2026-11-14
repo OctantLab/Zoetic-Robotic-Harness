@@ -25,9 +25,12 @@ What the model is told (调度, 观测与工具):
 - "half speed" is now "reduced speed": the gentle moves run at 0.02 of 0.05 rad per tick (`round(2.5)` is 2).
 
 调度 `launch_formal.py`, `formal_worker.py`, `limits.py`:
-- `--task-time-limit robodojo | <seconds> | none` (default `robodojo`, the task's original tick budget). The private
-  scoring readout keeps reporting whether success came within the original limit, so one run answers both questions.
-  `--native-step-limit-scale` still works; the two cannot be combined.
+- `--task-time-limit robodojo | <N>x | <seconds> | none`. **Default (user 2026-11-13): `4x` the task's original tick
+  budget in `--mode formal` (task runs with a policy model); `robodojo` in the host modes (acceptance, calibration, ...),
+  so the no-model checks are unchanged.** The private scoring readout keeps reporting whether success came within the
+  original limit (`met_within_original_tick_limit`), so one run answers both questions. Model runs from v0.4.22 on are
+  therefore not comparable on time with earlier ones unless started with `--task-time-limit robodojo`.
+  `--native-step-limit-scale` still works (and keeps its own value when given); the two cannot be combined.
 
 观测与工具 `composite_tools.py`, `program_tools.py`:
 - `carry_to`: result has `error_xyz_m` (target minus measured end point, per world axis); new argument `accept_error_m`
