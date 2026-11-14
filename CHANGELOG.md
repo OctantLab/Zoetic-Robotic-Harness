@@ -65,8 +65,16 @@ estimate without detours, recover from a pose next to a tool, rotate moves that 
 calls stored with string arguments. Not switchable yet: the gripper's 20%-per-tick rule (RoboDojo control code) and the
 harness motion limits (speed, move length, action deadline); they are told to the model.
 
-Checks: 188 offline tests pass in the worktree (`test_v0422.py` new, 14 tests). No-model simulator checks: pending,
-run after the merge; baselines that contain `place_and_release` results will differ in the renamed fields.
+Checks: offline tests in the main tree 198 pass, the 2 known `test_formal.py` failures unchanged (`test_v0422.py` new,
+15 tests). No-model simulator checks after the merge (`_ops/v0422-check`, 6 task runs, all rc 0, compared with the
+v0.4.21 check runs in `_ops/v0422-check-compare/`): 343 receipts with the same status and tick counts, 102,055 receipt
+numbers and 712,554 numbers in all compared files (physics record, observation packets, calibration results) identical,
+0 different. The only differences are the intended ones: `place_and_release` in the acceptance reports has
+`gripper_opened` / `finger_opened_by_m` / `retreated` / `retreat_measured_m` instead of `released` (measured in the three
+acceptance runs: opening gain 52-62 mm, retreat 57 mm); new `explained` in the scoring readout; new `limits_in_force`
+and `rule` in `motion-options.json`; observation ids. These six runs are the baselines for the next release. Not checked
+with a model: no task run with a policy model has used v0.4.22 yet (clean mode, the 4x default, the new result fields
+as the model reads them).
 
 ## v0.4.21 — 2026-11-13 (task notes off by default; the 12 defects of Codex's two module reviews)
 
