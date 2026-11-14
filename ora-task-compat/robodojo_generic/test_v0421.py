@@ -151,7 +151,7 @@ def test_the_storage_tools_own_command_line_is_not_a_reference():
 # ---- N1: queue state survives a shorter rewrite and old damaged files are still read ---------------------------------
 def test_queue_state_is_written_whole_and_an_old_tail_is_tolerated(tmp_path):
     source = (TOOLS / 'queue_runner.py').read_text()
-    assert 'STATE.write_text' not in source and source.count('write_state(state)') == 2
+    assert 'STATE.write_text' not in source and source.count('write_state(state)') == 3
     block = source[source.index('def write_state(value):'):source.index('state = read_state() if STATE.exists() else')]
     space = {'STATE': tmp_path / 'q.state.json', 'json': json, 'os': os}; exec(block, space)
     space['write_state']({'next': 1, 'running': {'/a/long/run/path': {'job': 'x' * 200}}})

@@ -1,7 +1,7 @@
 Additional generic tool: reach_map answers, from robot kinematics only, which gripper
 orientation families reach each grid point with the fingertip at a given height (the
-{{FINGERTIP_CLAUSE}}). Use it before
-planning low, far or awkward targets instead of repeated trial move_pose requests.
+{{FINGERTIP_CLAUSE}}).[[guide]] Use it before
+planning low, far or awkward targets instead of repeated trial move_pose requests.[[/guide]]
 Optional orientations_xyzw lets you test specific orientations (for example the
 pose needed to re-orient a held item) over a grid before commanding them.
 It certifies no collision clearance and no grasp.

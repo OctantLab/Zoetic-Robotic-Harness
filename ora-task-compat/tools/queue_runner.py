@@ -18,6 +18,7 @@ from ops_paths import ROOT, PY, LAUNCH, PROFILES, ops_dir
 name = sys.argv[1]; OPS = ops_dir()
 Q, STATE, LOG, STOP, MAXF = (OPS/f'{name}{s}' for s in ('.queue.txt', '.state.json', '.log.txt', '.STOP', '.max'))
 QUICK_DEATH_S = 300
+ORPHAN_GRACE_S = 180
 
 
 def log(msg):
@@ -53,6 +54,22 @@ def read_state():
     return json.JSONDecoder().raw_decode(STATE.read_text().lstrip())[0]
 
 
+def alive(run, status, proc_root='/proc'):
+    """True while the launcher recorded for this run, or any process started for it, still exists (v0.4.22, Codex review Q1).
+
+    A restarted runner holds no process handle for runs an earlier instance started. When such a run's launcher had died
+    without writing its final status, the entry stayed "running" for ever, kept its lane and made STOP wait. The launcher
+    is recognised by its recorded pid still being a launch_formal process; workers and model services carry the run
+    directory in their command line. A reused pid that again belongs to a launcher only delays the detection."""
+    def cmdline(pid):
+        try: return (Path(proc_root)/str(pid)/'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
+        except (OSError, ValueError): return ''
+    if status.get('pid') and 'launch_formal' in cmdline(status['pid']): return True
+    try: entries = [e.name for e in Path(proc_root).iterdir() if e.name.isdigit()]
+    except OSError: return True     # cannot tell: never declare a run dead on missing information
+    return any(str(run) in cmdline(pid) for pid in entries)
+
+
 state = read_state() if STATE.exists() else {'next': 0, 'requeued': [], 'running': {}, 'quick_deaths': 0}
 procs = {}
 log(f'RUNNER start queue={name} next={state["next"]} requeued={len(state["requeued"])}')
@@ -63,6 +80,10 @@ while True:
         try: status = json.loads(st.read_text())
         except Exception: status = {}
         done = status.get('state') in ('exited', 'refused') or (p is not None and p.poll() is not None)
+        if not done and p is None and time.time() - info['started'] > ORPHAN_GRACE_S and not alive(run, status):
+            # Not restarted automatically: what the run did before its launcher died has to be looked at first.
+            log(f'ORPHANED {info["job"]} run={run} (no launcher or worker process left, status "{status.get("state")}"); lane freed, job not restarted')
+            state['running'].pop(run); write_state(state); continue
         if not done: continue
         rc = status.get('returncode', p.returncode if p is not None else None); lived = time.time() - info['started']
         if status.get('state') == 'refused':

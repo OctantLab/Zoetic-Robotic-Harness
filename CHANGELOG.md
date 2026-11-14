@@ -1,5 +1,70 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.22 — 2026-11-13 (clean mode; task time limit switch; limits told to the model; measured tool results; Codex review 3)
+
+User, 2026-11-13: the harness exists to build our own data set and instruction set, compared against a clean baseline —
+"我们需要一个干净模式，这个模式disable掉所有我们自己加的提示"; on the task tick budget: "我们需要放宽这个限制，再设置一个指令开关，
+可以自定义任务执行时的时间，也可以按照robodojo的规定来"; on the limits: tell the model which apply; on carry_to and the
+gripper: report measured values and let the model judge; on Codex's three new gaps: "修改".
+Modules (plain groups): 调度, 观测与工具, 动作, 记录与检查.
+
+What the model is told (调度, 观测与工具):
+- **Clean mode** `--clean` (`prompt_mode.py`, new): leaves out every piece of advice we wrote — in the manuals
+  (`[[guide]]` marks), the tool notes and descriptions (`guide()`), tool results, and two upstream field texts
+  (`formal_tools.CLEAN_PHRASES`). Kept: the original task sentence, what is needed to call a tool and read its result,
+  facts about robot, sensors and limits, the reply format. The tool set is a separate axis. `--clean` cannot be combined
+  with `--protocol-notes`, `--grasp-journal`, `--thin-object-tools`. Without `--clean` the manuals, the primitive tool
+  descriptions and the calibration notes are byte-identical to v0.4.21 (`test_v0422_text_pins.json`).
+- **Completion hints removed in every mode**: "start the way home while enough ticks remain, because the episode ends
+  with the arms where they are when the ticks run out" (`composite_tools.notes`, sent in all 111 rounds of batch
+  sensor-memory-B although task notes were off); the turn rule in the `end_turn` description and its result note; the
+  mention of `scene_truth` ("in oracle runs") in the `run_program` description of sensor-only runs.
+- **Limits sentence** (`limits.py`, new; both modes): tick length, task budget and which rule sets it, action deadline,
+  length and speed of a straight move, workspace box, gripper travel per tick, program limits, and which of these come
+  from RoboDojo and which from the harness. The same table goes to `motion-options.json` (`limits_in_force`).
+- "half speed" is now "reduced speed": the gentle moves run at 0.02 of 0.05 rad per tick (`round(2.5)` is 2).
+
+调度 `launch_formal.py`, `formal_worker.py`, `limits.py`:
+- `--task-time-limit robodojo | <seconds> | none` (default `robodojo`, the task's original tick budget). The private
+  scoring readout keeps reporting whether success came within the original limit, so one run answers both questions.
+  `--native-step-limit-scale` still works; the two cannot be combined.
+
+观测与工具 `composite_tools.py`, `program_tools.py`:
+- `carry_to`: result has `error_xyz_m` (target minus measured end point, per world axis); new argument `accept_error_m`
+  (0.002-0.05, default 0.015) sets what counts as reached. The description no longer says "2 cm steps" (with line motion
+  it is one streamed move).
+- `place_and_release`: reports `gripper_opened` (measured: the finger opening grew by 4 mm or stands at the open end),
+  `finger_gap_before_open_m` / `finger_gap_after_open_m` / `finger_opened_by_m`, `open_command_status`, and `retreated`
+  with `retreat_measured_m` (Codex E1: `retreated: true` was unconditional). The arm retreats only when the fingers
+  opened; a retreat that stops early interrupts the round. **`released` is gone**: the tool does not know where the
+  object is. `status()` in programs reads `gripper_opened` / `retreated`. Host-side readers accept both field names.
+- Codex E2: an open command that did not reach its target is no longer remembered as applied, so asking again is
+  dispatched instead of answered with `no_op`. A close that stops on an object is remembered as before.
+- Codex B1 `program_tools.py`: writes to the program are non-blocking with a deadline (`_write_line`); a program that
+  does not read a large result ends as `program_not_reading` instead of holding the host past every limit.
+
+动作 `formal_execution.py`:
+- Codex E3: after a fault the arm is held first and the diagnostic is written second, each on its own; a failed
+  diagnostic write is counted (`fault_handling_problems`) and no longer skips the hold.
+
+调度 `tools/queue_runner.py`:
+- Codex Q1: a restarted queue releases a run whose launcher and workers are gone (`ORPHANED`, after 180 s; the job is
+  not restarted automatically).
+
+记录与检查 `backend_isaac_scoring.py`:
+- The private readout lists every remaining condition (`original_conditions_still_unmet.explained`): name and arguments,
+  the evaluator's own last result, how often it was asked, first and last tick it held; either-or conditions with all
+  alternatives; later groups marked as not being checked yet. It listens to the evaluator's own calls and asks nothing
+  extra. `environment_success_flag` is described as the simulator's "not failed" flag.
+
+Not changed, recorded in `collab/notes/20261113-claude-搁置事项与待定改法.md` (user: leave for now): the recover-home tick
+estimate without detours, recover from a pose next to a tool, rotate moves that do not interrupt the round, skipped
+calls stored with string arguments. Not switchable yet: the gripper's 20%-per-tick rule (RoboDojo control code) and the
+harness motion limits (speed, move length, action deadline); they are told to the model.
+
+Checks: 188 offline tests pass in the worktree (`test_v0422.py` new, 14 tests). No-model simulator checks: pending,
+run after the merge; baselines that contain `place_and_release` results will differ in the renamed fields.
+
 ## v0.4.21 — 2026-11-13 (task notes off by default; the 12 defects of Codex's two module reviews)
 
 User, 2026-11-13: "请撤回 跑实验的模型不应该被告知 除非是在长期记忆里"; on the three older notes: "帮我撤掉"; on Codex's

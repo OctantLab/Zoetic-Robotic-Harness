@@ -95,7 +95,7 @@ def basic_checks(session, tools, h):
     fingers_after = [float(x) for x in ee('right').get('gripper_finger_qpos', [])]
     g2 = call('grasp_and_verify', {'arm': 'right', 'lift_m': .02, 'hold_ticks': 2, 'reopen_if_empty': True})
     record('empty_close_and_safe_abort', {'passed': g.get('grip_state') == 'empty' and not any(s['stage'] == 'reopen_empty' for s in g['stages'])
-                                          and p.get('released') is False and np.allclose(fingers_closed, fingers_after, atol=.002)
+                                          and p.get('gripper_opened', p.get('released')) is False and np.allclose(fingers_closed, fingers_after, atol=.002)
                                           and any(s['stage'] == 'reopen_empty' for s in g2['stages']),
                                           'grip_state': g.get('grip_state'), 'finger_sum_m': g.get('finger_sum_m'),
                                           'place_reason': p.get('reason'), 'fingers_before_after': [fingers_closed, fingers_after]})
@@ -158,12 +158,12 @@ def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name):
     p = call('place_and_release', {'arm': arm, 'target_xy': [float(x) for x in dest_xy], 'support_surface_z_m': float(support_z), 'clearance_m': .004,
                                    'held_below_fingertip_m': round(below, 4)})
     z2 = h['block'](label); expected = np.asarray(dest_xy) + offset
-    result['place_and_release'] = {k: p.get(k) for k in ('released', 'stop_reason', 'reason', 'descent_floor_z_m', 'release_fingertip_m')}
+    result['place_and_release'] = {k: p.get(k) for k in ('gripper_opened', 'retreated', 'retreat_measured_m', 'finger_opened_by_m', 'stop_reason', 'reason', 'descent_floor_z_m', 'release_fingertip_m')}
     result['place_stages'] = [(s['stage'], s['execution_status'], s.get('failure_code'), s.get('settled_lag_m')) for s in p.get('stages', [])]
     result['object_final'] = z2.round(4).tolist(); result['expected_object_xy'] = expected.round(4).tolist()
     result['object_xy_error_mm'] = round(float(np.linalg.norm(z2[:2] - expected)) * 1000, 1)
     result['object_height_error_mm'] = round((float(z2[2]) - float(support_z) - (float(z0[2]) - float(bot))) * 1000, 1)
-    passed = p.get('released') is True and result['object_xy_error_mm'] < 30 and abs(result['object_height_error_mm']) < 15
+    passed = p.get('gripper_opened', p.get('released')) is True and result['object_xy_error_mm'] < 30 and abs(result['object_height_error_mm']) < 15
     h['record'](name, {'passed': bool(passed), **result})
     return result
 

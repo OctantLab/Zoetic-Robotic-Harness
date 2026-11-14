@@ -174,7 +174,7 @@ def classify(name, result):
         return ('ok', None, facts) if result['reached'] else ('partial', step.get('failure_code') or step.get('execution_status') or 'not_reached', facts)
     if name == 'place_and_release':
         code = result.get('stop_reason') or mask(result.get('reason'), 60) or None
-        return ('ok' if result.get('released') else 'partial'), code, {'released': bool(result.get('released'))}
+        return ('ok' if result.get('gripper_opened', result.get('released')) else 'partial'), code, {'released': bool(result.get('gripper_opened', result.get('released')))}
     if name == 'run_program':
         facts = {'tool_calls_made': result.get('tool_calls_made'), 'tool_call_limit': result.get('tool_call_limit'),
                  'physics_steps': result.get('physics_steps')}

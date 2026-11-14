@@ -33,6 +33,7 @@ def main():
     robot_id=json.loads((run/'config.json').read_text()).get('robot')
     initial_fingerprint=fingerprint(robot_id);save(run/'source-fingerprint.json',initial_fingerprint)
     import budget;budget.bind(run)
+    import prompt_mode;prompt_mode.configure(json.loads((run/'config.json').read_text()))   # before any tool or manual text is built
     from ora.environment.backends.robodojo import start_gate
     cache=run/'runtime/cache/start-gate';cache.mkdir(parents=True,exist_ok=True);start_gate.root=lambda:cache
     import private_marker
@@ -50,14 +51,18 @@ def main():
         # v0.4 host-side motion options. Robot-only; the table plane comes from workstation.py (scene only in a truth run).
         _cfg=session.config;_env=session.environment;_motion={'line_motion':None}
         _original_limit=int(_env.step_lim);session.original_native_step_limit=_original_limit;_scale=float(_cfg.get('native_step_limit_scale',1.0))
-        if _scale!=1.0:
+        # v0.4.22 (user 2026-11-13): the task time limit is a switch. 'robodojo' keeps the task's original tick budget (it was
+        # set for policies that output one action per tick), a number of seconds replaces it, 'none' removes it.
+        import limits as _limits;_budget=_limits.resolve(_cfg,_original_limit)
+        if _budget['applied_ticks']!=_original_limit:
             # The session keeps its own copies of the limit (native ticks and physics steps); all three must move together.
             # v0.4.0 scaled only environment.step_lim and episodes still ended at the original tick count.
-            _env.step_lim=int(round(_original_limit*_scale))
+            _env.step_lim=int(_budget['applied_ticks'])
             session.native_action_limit=int(_env.step_lim);session.max_sim_steps=int(_env.step_lim)*10
         _motion['native_step_limit']={'original':_original_limit,'scale':_scale,'applied':int(_env.step_lim),
             'session_native_action_limit':int(session.native_action_limit),'session_max_sim_steps':int(session.max_sim_steps),
-            'deviation_from_original_episode_length':_scale!=1.0}
+            'deviation_from_original_episode_length':_budget['deviation_from_original_episode_length'],'rule':_budget['rule']}
+        _motion['limits_in_force']=_limits.table(session)
         if _cfg.get('line_motion'):
             import line_motion,robot_profile as _rp
             _p=_rp.load(_cfg.get('robot') or 'b601')
@@ -156,7 +161,7 @@ def main():
                             continue
                         tick_before=session.backend.physics_step()
                         if composite is not None and composite.interrupt_round and name!='finish_episode':
-                            value={'skipped':True,'reason':'not executed: '+composite.interrupt_round+'; re-plan from the measured state','physics_advanced':False}
+                            value={'skipped':True,'reason':'not executed: '+composite.interrupt_round+prompt_mode.guide('; re-plan from the measured state'),'physics_advanced':False}
                             feedback.append({'name':name,'arguments':arguments,'result':value});tool_checks.append({'name':name,'returned':False,'skipped':True})
                             continue
                         try:
@@ -172,7 +177,7 @@ def main():
                             value={'success':False,'error':'tool_refused; check published schema, approved paths and current observation',
                                    'code':str(getattr(exc,'code','tool_refused')),'field':str(getattr(exc,'field','')),
                                    'physics_advanced':bool(delta),
-                                   **({'note':'the tool failed after physics advanced; observe before continuing'} if delta else {})}
+                                   **({'note':'the tool failed after physics advanced'+prompt_mode.guide('; observe before continuing')} if delta else {})}
                         feedback.append({'name':name,'arguments':arguments,'result':value});executed.append(name)
                     publisher.history({'round':turn,'report':output['report'],'tool_results':feedback})
                     # v0.4.3: a short digest of every finished round goes into the next prompts (models that never opened /history

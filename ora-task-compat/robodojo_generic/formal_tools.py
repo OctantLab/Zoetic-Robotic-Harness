@@ -29,6 +29,12 @@ DESCRIPTIONS={
     'set_gripper':'Open or close selected grippers. Commands, measured finger positions and contact estimates are distinct. This cannot establish a grasp.',
     'report_issue':'Record a current-run interface issue locally.'}
 
+CLEAN_PHRASES=(('; inspect actual execution feedback',''),(' Inspect actual execution feedback.',''),
+    (' Inspect alternatives and current previews;',' Masks are estimates.'),(' masks are estimates.',''),
+    (' Inspect complete poses and previews.',''),(' Query measured terminal results and verify retention visually.',''),
+    ('; use only after its current orientation is already suitable',''),
+    ('; use rotate_pitch, rotate_wrist or move_pose before this call when orientation must change',''))
+
 
 def mounting_origin(session,arm):
     """The arm's IK planner origin in the episode frame, from the robot's own mount pose."""
@@ -112,6 +118,9 @@ class TaskTools:
                 {'action_id':{'type':'string'}},['action_id'])]
         for d in self._definitions:
             if d['name'] in DESCRIPTIONS:d['description']=self.profile.render(DESCRIPTIONS[d['name']])
+        # Clean mode: advice inside tool descriptions (ours above, and the upstream field texts) is left out; see prompt_mode.py.
+        import prompt_mode;self._definitions=prompt_mode.strip(self._definitions,CLEAN_PHRASES)
+        for d in self._definitions:
             if d['name']=='vision_ground':
                 d['inputSchema']['properties']['max_candidates']['description']='Maximum estimated regions to return, from 1 to 3.'
         self._definitions=[d for d in self._definitions if d['name'] not in ('align_plan','observe')]+[

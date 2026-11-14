@@ -145,16 +145,20 @@ TODOS_NOTE=('scene_truth_todos gives you the complete simulator description of t
     'hole and slot positions and clearances, and the task definition to know exactly what the end state must satisfy.')
 
 
-LINE_MOTION_NOTE=('Single-arm move_pose / move_to / rotate_wrist / rotate_pitch move the controlled frame on a straight line from the current pose to the target '
+def line_motion_note():
+  from prompt_mode import guide
+  return ('Single-arm move_pose / move_to / rotate_wrist / rotate_pitch move the controlled frame on a straight line from the current pose to the target '
     '(orientation turns at a constant rate along the way), so the hand never swings below or beside that segment. The result carries line_motion: '
     'planned_fraction (how much of the segment has a continuous arm configuration), blocked (what stops the rest: joint_branch_change names the joint '
     'that would have to jump and how close it is to its limit; self_collision_path / inter_arm_collision_path name the links), end_joint_margin, and executed. '
-    'When only part of the segment can be done, that part is executed (failure_code line_partial:<reason>) and the arm stops there: read the pose reached and '
-    'continue from it, for example with a different wrist orientation or through an intermediate pose. line_blocked:<reason> means nothing moved. '
+    'When only part of the segment can be done, that part is executed (failure_code line_partial:<reason>) and the arm stops there'
+    +guide(': read the pose reached and continue from it, for example with a different wrist orientation or through an intermediate pose')
+    +'. line_blocked:<reason> means nothing moved. '
     'With open jaws a blocked segment is retried with the gripper turned 180 degrees about its approach axis (same jaw line, path "turned_180"); the reported '
     'orientation then differs from your request by that half turn. controller_stalled means the arm stopped moving before the end of the segment (contact or load). '
-    'carry_to, the lift in grasp_and_verify and the first part of the descent in place_and_release are each one such straight move at half speed. '
-    'This screen covers the robot only (itself and the other arm): nothing checks the table, scene objects or a held object for you, so choose segments that are clear.')
+    'carry_to, the lift in grasp_and_verify and the first part of the descent in place_and_release are each one such straight move at reduced speed. '
+    'This screen covers the robot only (itself and the other arm): nothing checks the table, scene objects or a held object for you'
+    +guide(', so choose segments that are clear')+'.')
 
 
 ENVELOPE={'type':'object','properties':{'report':{'type':'object','properties':
@@ -209,11 +213,12 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
     if tools.toolset=='composite':
         import composite_tools;system+='\n'+composite_tools.notes({d['name'] for d in tools.definitions()},line=bool(tools.session.config.get('line_motion')))
         if tools.session.config.get('line_motion'):
-            system+='\n'+LINE_MOTION_NOTE
+            system+='\n'+line_motion_note()
         if tools.session.config.get('program_tool'):
             import program_tools;system+='\n'+program_tools.notes()
         # Measured characteristics of this robot (sensor statistics and their validity range only; v0.3.1).
         if tools.profile.get('calibration_notes'):system+='\n'+' '.join(tools.profile['calibration_notes'])
+    import limits;system+='\n'+limits.sentence(tools.session)
     if tools.session.config.get('protocol_notes'):
         import protocol_notes;note=protocol_notes.text(tools.session.config['task'])
         if note:system+='\n'+note
@@ -228,9 +233,10 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
             'is above in this conversation, and the full record of every round is also under /history (if a prompt carries conversation_restarted, the conversation had to be started again and that prompt has a digest instead). Each prompt carries run_status (round, time and simulation ticks '
             'used and allowed) and previous_tool_results, the full results of the tools you requested in the last round. After the first round the manual and the tool list '
             'are not sent again; they do not change. ')
-        system+=(lead+'Files you wrote to /work and exports under /task stay there: do not repeat a query or an export '
-            f'whose answer you already have. Inside one round you have at most {limit} model requests (every shell command you run costs one); when they are used up the round '
-            'is lost, so keep the analysis of one round short and return the JSON reply. The robot tools are NOT functions of your CLI: you request them only through '
+        from prompt_mode import guide
+        system+=(lead+'Files you wrote to /work and exports under /task stay there'+guide(': do not repeat a query or an export '
+            'whose answer you already have')+f'. Inside one round you have at most {limit} model requests (every shell command you run costs one); when they are used up the round '
+            'is lost'+guide(', so keep the analysis of one round short and return the JSON reply')+'. The robot tools are NOT functions of your CLI: you request them only through '
             'tool_calls in your JSON reply, and the host runs them after the round.')
     system+='\nReturn the JSON report and your NEXT external tool calls. Arguments is JSON encoded text. Host executes external calls; do not invent results. Use CLI freely for approved data analysis and save your own code in /work.'
     return system,body,paths
