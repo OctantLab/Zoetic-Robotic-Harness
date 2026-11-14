@@ -7,7 +7,17 @@ User, 2026-11-13, on the acceptance batch: "90分钟限制". 调度 `launch_form
 a constant. The value goes to the run config, to `request.json` and into the numbers the model already receives
 (`policy_seconds_allowed`, `wall_time_s`). Host modes without a policy model do not read it.
 
-Checks: CHECKS_PLACEHOLDER
+Checks: offline tests in the main tree 214 pass, the 2 known `test_formal.py` failures unchanged. No-model simulator
+checks (`_ops/v0424-check`, 6 task runs, all rc 0; run after the model batch below, on the same code): identical to the
+v0.4.23 check runs in every compared file (343 receipts, 712,908 numbers, 0 different; only observation ids differ).
+
+First task runs with a policy model on v0.4.22-v0.4.24: acceptance batch `_ops/v0424-accept` (9 runs, B601, sensor-only,
+gpt-6-astra, standard speed, `--policy-time-limit-s 1320`, four lanes, 70 minutes in all): all nine ended with the
+harness run checks passed and no worker traceback; clean-mode inputs carried none of the advice sentences and the same
+19 tools; the limits paragraph carried the right budgets; the new result fields were returned and used. Findings for
+the next release are in `collab/handouts/20261113-claude-v0.4.24-验收批次报告.md` (among them: `place_and_release`
+answers "held_object_lost" from a finger-gap change while the grip state still reads holding, and its advice names
+`scene_truth` in sensor-only runs; the policy time counts tool execution, which was 31-66 % model time).
 
 ## v0.4.23 — 2026-11-13 (the seven defects of Codex's review of v0.4.22, and three protocol leftovers)
 
