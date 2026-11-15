@@ -18,6 +18,11 @@ The option already existed as `--no-depth` (v0.3.2), but only withheld depth fro
   have no depth for later replay, scoring diagnostics or training data, and are labelled separately.
 - Test: `test_v0426.py`.
 
+Validation (no model, B601, standard acceptance check `arrange_largest_number 29 --privileged-scene-info --reach-map
+--scene-truth-todos`): with `--no-depth` 7/7 checks passed, 28 observations, 0 depth files anywhere in the run
+(`acceptance-15ab6624`); without it 7/7 passed, 28 observations, 169 depth files (`acceptance-71ffe509`). Offline tests
+216 passed, 1 skipped, 2 known failures. Not run with a model.
+
 ## v0.4.25 — 2026-11-14 (experience library: four levels, written lessons, a summary after every batch)
 
 User, 2026-11-14: "请构建这个经验库，先想想怎么规划这个经验库，怎么在每批运行以后去总结经验，是总体规划的经验还是细节动作的经验".
