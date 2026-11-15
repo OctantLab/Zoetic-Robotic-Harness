@@ -117,6 +117,8 @@ def test_coordinates_are_left_out_unless_asked_for(tmp_path):
     assert plain[0]['situation']['robot']['left']['finger_sum_m'] == 0.1                               # the robot's own reading stays
     assert kept[0]['contains_scene_coordinates'] is True and kept[0]['execution']['calls'][0]['arguments']['targets']['left']['position_m'] == [0.1, 0.2, 0.9]
     assert '位置略' in R.markdown(plain, {'rounds': 2, 'receipts': 3, 'receipts_not_linked': 0})
+    assert plain[1]['execution']['calls'][1]['arguments'] == {'source': '（程序源码见 program-runs/p1/source.py）'}      # the program text is not copied
+    assert kept[1]['execution']['calls'][1]['arguments'] == {'source': 'call(...)'}
 
 
 def test_the_three_extra_report_fields_fill_the_gaps(tmp_path):

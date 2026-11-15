@@ -246,6 +246,9 @@ def build(run, keep_coordinates=False):
             'contains_scene_coordinates': True,
         }
         if not keep_coordinates:
+            for c in calls:      # a program's text is full of positions; the record points to the file instead
+                if c.get('program') and isinstance(c.get('arguments'), dict) and 'source' in c['arguments']:
+                    c['arguments'] = dict(c['arguments'], source=f'（程序源码见 {c["program"]["source"]}）')
             for part in ('situation', 'subtask', 'target_state', 'constraints', 'motion', 'execution', 'effect'): record[part] = scrub(record[part])
             record['contains_scene_coordinates'] = False
         records.append(record)
