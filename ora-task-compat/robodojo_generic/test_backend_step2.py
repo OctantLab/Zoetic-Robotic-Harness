@@ -31,10 +31,7 @@ EXEMPT = {'backend_isaac.py', 'backend_protocol.py', 'backend_isaac_scoring.py'}
 ALLOWED = {
     # --- writes (later steps) ---------------------------------------------------------------------------------------
     'formal_worker.py': {
-        '_original_limit=int(_env.step_lim)': (1, 'episode limit set-up (A12, EpisodeLimits, later step): reads the limit it then rewrites'),
-        "_env.step_lim=int(_budget['applied_ticks'])": (1, 'WRITE: sets the episode tick limit chosen by --task-time-limit / the scale (A12; limits.py)'),
-        'session.native_action_limit=int(_env.step_lim)': (1, 'WRITE: session copies of the scaled limit (A12)'),
-        "'applied':int(_env.step_lim)": (1, 'host record of the limit just written (motion-options.json), part of the A12 block'),
+        # T2 steps 9-13: the episode limit is set through the host face (set_episode_ticks); only the comment is left
         '# v0.4.0 scaled only environment.step_lim': (1, 'comment'),
     },
     'cloth_bench.py': {

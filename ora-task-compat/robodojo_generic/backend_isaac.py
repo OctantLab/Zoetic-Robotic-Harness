@@ -1,8 +1,10 @@
-"""Isaac Sim / RoboDojo backend behind the narrow protocol (T2 steps 1-8).
+"""Isaac Sim / RoboDojo backend behind the narrow protocol (T2 steps 1-13).
 
 Two faces. The policy face (``session.backend``) is what the tool layer, the execution channel and the executor use:
 time, budget, robot state and joint feedback (steps 2-3), holding at the measured position (4), the stop condition in
-the control loop (5) and the registration of a motion strategy (8). The host face is held by the coordinator only:
+the control loop (5), the registration of a motion strategy (8), the declared motion options and the stored start state
+(9), the robot-only kinematics handle (10), scripted task events (11) and the gate to the simulator's scene for the
+direct-read tools (12). The host face is held by the coordinator only:
 per-step physics callbacks, simulator object poses and raw camera frames for the private record (6) and the original
 task scoring (7). Every method does exactly what the harness did before at its call site; nothing is re-implemented
 with a different rule. ``COVERAGE`` / ``HOST_COVERAGE`` say what is here and what still waits for a later step.
@@ -21,10 +23,14 @@ COVERAGE = {'describe': 'forwarding', 'observe': 'forwarding', 'proprioception':
             'clock': 'forwarding', 'budget': 'forwarding', 'run_control': 'forwarding_legacy_arguments (request object: step 8)',
             'guard_control': 'in_backend', 'pose_strategy_installed': 'in_backend', 'route_pose_targets': 'in_backend',
             'hold': 'forwarding', 'retain_arm_target': 'forwarding', 'idle_begin': 'forwarding', 'idle_pump': 'forwarding', 'idle_end': 'forwarding',
-            'kinematics': 'not_yet (step 10)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding',
-            'physics_step': 'forwarding', 'backend_seconds': 'forwarding'}
+            'kinematics': 'forwarding (backend_isaac_kinematics.py)', 'workcell': 'forwarding', 'status': 'forwarding', 'abort': 'forwarding',
+            'physics_step': 'forwarding', 'backend_seconds': 'forwarding', 'has': 'in_backend', 'home': 'forwarding',
+            'record_pose_target': 'forwarding', 'gripper_directive': 'forwarding', 'pose_list': 'forwarding',
+            'remember_backtrack': 'forwarding', 'task_instruction': 'forwarding', 'task_events': 'forwarding',
+            'scene_access': 'in_backend (gate; truth_tools.py reads the scene)', 'task_source_root': 'in_backend'}
 HOST_COVERAGE = {'scoring': 'in_backend (start_scoring; backend_isaac_scoring.py)', 'physics_record': 'in_backend (subscribe_physics, object_poses)', 'motion_camera': 'in_backend (camera_frames)',
-                 'scene_truth': 'not_yet (step 12)', 'task_events': 'not_yet (step 11)', 'bench': 'not_yet (step 2)',
+                 'scene_truth': 'policy face: scene_access() gate (step 12)', 'task_events': 'policy face: task_events() (step 11; the end_turn tool needs it)',
+                 'episode_limits': 'in_backend (set_episode_ticks, episode_limits)', 'bench': 'not_yet (host bench modes still reach into the session)',
                  'receipt_hooks': 'in_backend (set by start_scoring)'}
 CAMERAS = ('head', 'left_wrist', 'right_wrist')
 
@@ -33,18 +39,29 @@ class IsaacRobodojoBackend:
     kind = 'isaac_robodojo'
 
     def __init__(self, session, mode=None):
+        from motion_options import MotionOptions
         self._session, self._mode = session, mode
+        self.motion = MotionOptions()      # T2 step 9: what the tools hand to the executor (was loose session attributes)
+        self._kinematics = None
 
     # --- description -------------------------------------------------------------------------------------------------
-    def describe(self):
+    def _available(self):
         s = self._session; config = s.config; env = s.environment
-        direct_read = bool(config.get('privileged_scene_info'))
-        bench = self._mode in ('calibration', 'cloth_bench')
-        available = {'pause_between_actions': True, 'stream_joint_targets': True, 'hold_measured': True,
-                     'depth_camera': config.get('depth_camera') is not False, 'effort_feedback': True, 'kinematics_local': True,
-                     'episode_reset': True, 'scene_truth': direct_read, 'official_scoring': True, 'physics_record': True,
-                     'scripted_task_events': bool(getattr(env, 'interact', False)), 'host_bench_override': bench,
-                     'emergency_stop': False}
+        return {'pause_between_actions': True, 'stream_joint_targets': True, 'hold_measured': True,
+                'depth_camera': config.get('depth_camera') is not False, 'effort_feedback': True, 'kinematics_local': True,
+                'episode_reset': True, 'scene_truth': bool(config.get('privileged_scene_info')), 'official_scoring': True,
+                'physics_record': True, 'scripted_task_events': bool(getattr(env, 'interact', False)),
+                'host_bench_override': self._mode in ('calibration', 'cloth_bench'), 'emergency_stop': False}
+
+    def has(self, capability):
+        """True when this backend offers the capability in this run (the same table describe() reports)."""
+        available = self._available()
+        if capability not in available: raise ValueError(f'unknown capability name: {capability}')
+        return bool(available[capability])
+
+    def describe(self):
+        s = self._session; config = s.config
+        available = self._available()
         reasons = {'depth_camera': 'run configured without the depth camera',
                    'scene_truth': 'simulator direct read is off for this run (--privileged-scene-info not set)',
                    'scripted_task_events': 'this task has no scripted opponent',
@@ -55,7 +72,7 @@ class IsaacRobodojoBackend:
                 'arms': list(s.robots), 'cameras': list(CAMERAS), 'control_period_s': P.CONTROL_PERIOD_S,
                 'physics_step_s': P.PHYSICS_STEP_S, 'time_model': 'paused_between_actions',
                 'capabilities': P.capability_table(available, reasons), 'coverage': dict(COVERAGE),
-                'note': 'T2 steps 2-8: reads of time, budget and robot state, hold, stop condition and motion-strategy registration go through this object'}
+                'note': 'T2 steps 2-13: time, budget, robot state, hold, stop condition, motion strategy, motion options, kinematics, task events and the scene gate go through this object'}
 
     # --- observation and state ---------------------------------------------------------------------------------------
     def observe(self, destination):
@@ -179,12 +196,62 @@ class IsaacRobodojoBackend:
 
     # --- robot model and work cell -----------------------------------------------------------------------------------
     def kinematics(self):
-        raise NotImplementedError('kinematics handle is wrapped in T2 step 10; callers still use the ORA ik module directly')
+        """Robot-only kinematics and collision queries (T2 step 10). One handle per backend."""
+        if self._kinematics is None:
+            from backend_isaac_kinematics import IsaacKinematics
+            self._kinematics = IsaacKinematics(self._session)
+        return self._kinematics
+
+    def home(self, arm):
+        """The arm's stored state at the start of the episode: {'joints', 'pose'} as the session recorded them, or None
+        when it has none (T2 step 9: composites read session.home_joints / home_poses themselves until v0.4.27)."""
+        s = self._session; joints = getattr(s, 'home_joints', {})
+        if arm not in joints: return None
+        return {'joints': joints[arm], 'pose': getattr(s, 'home_poses', {}).get(arm)}
+
+    def record_pose_target(self, arm, pose):
+        """Remembered pose target of the arm := ``pose`` (bookkeeping the stock executor keeps on the session)."""
+        self._session.pose_targets[arm] = [float(v) for v in pose]
+
+    def gripper_directive(self, arm):
+        """Last commanded gripper opening of the arm (0 closed .. 1 open), as the session remembers it."""
+        return float(self._session.gripper_directives[arm])
+
+    def pose_list(self, target):
+        """A pose target of the stock executor as a plain [x, y, z, qx, qy, qz, qw] list (its own conversion)."""
+        from ora.environment.backends.robodojo.sparse_motion import _pose_list
+        return _pose_list(target)
+
+    def remember_backtrack(self, before, arms):
+        """Tell the stock executor where these arms were before the action, for recover_pose 'previous' (its own record)."""
+        from ora.environment.backends.robodojo.sparse_motion import _remember_backtrack
+        return _remember_backtrack(self._session, before, arms)
+
+    # --- task ----------------------------------------------------------------------------------------------------------
+    def task_instruction(self):
+        return self._session._task_instruction()
+
+    def task_events(self):
+        """Scripted events of the task (T2 step 11): the opponent of a turn-based task. On a task without one the counters
+        read 0 and an empty queue, as the end_turn tool read them before."""
+        return _TaskEvents(self._session.environment)
+
+    def scene_access(self, host_bench=False):
+        """The simulator's environment object, for the direct-read tools only (T2 step 12). Refused unless this run was
+        started in 空间坐标开放模式 (--privileged-scene-info) or the caller is a host bench. truth_tools.py is the only
+        reader; it keeps its own check (SceneTruthNotAllowed) in front of this one."""
+        if not (host_bench or self._session.config.get('privileged_scene_info')):
+            raise P.CapabilityUnavailable('scene_truth', self.kind, 'simulator direct read is off for this run')
+        return self._session.environment
+
+    def task_source_root(self):
+        """Folder of the original task sources of this benchmark (full-information runs export from it)."""
+        return Path(__file__).resolve().parents[3] / 'ora-runtime/robodojo-runtime/source/RoboDojo/task/RoboDojo'
 
     def workcell(self):
         """Table plane the executor uses. The plane line_motion.install resolved (declared constant, depth estimate, or
         the scene in a simulator-direct-read run) when present; otherwise resolved the same way."""
-        s = self._session; plane = getattr(s, 'table_plane', None)
+        s = self._session; plane = self.motion.table_plane
         if plane is None:
             import workstation
             plane = workstation.resolve(s)
@@ -201,6 +268,25 @@ class IsaacRobodojoBackend:
 
     def abort(self, reason):
         return self._session.abort(reason)
+
+
+class _TaskEvents:
+    def __init__(self, environment):
+        self._environment = environment
+
+    def opponent_turns(self):
+        return int(getattr(self._environment, 'query_support_times', [0])[0])
+
+    def opponent_queue_len(self):
+        return len(getattr(self._environment, 'support_arm_action', [[]])[0])
+
+
+def prepare_process(run):
+    """Process-wide simulator settings that must be in place before a session is made: the start gate's cache goes to
+    this run's folder (formal_worker set this itself until v0.4.27)."""
+    from ora.environment.backends.robodojo import start_gate
+    cache = Path(run) / 'runtime/cache/start-gate'; cache.mkdir(parents=True, exist_ok=True); start_gate.root = lambda: cache
+    return cache
 
 
 class IsaacHostPrivate:
@@ -221,6 +307,26 @@ class IsaacHostPrivate:
         from backend_isaac_scoring import OfflineEvaluation
         self.scoring = OfflineEvaluation(self._session)
         return self.scoring
+
+    def set_episode_ticks(self, ticks):
+        """Episode length in control ticks := ``ticks``. The session keeps its own copies of the limit (native ticks and
+        physics steps); all three move together (v0.4.0 scaled only the first and episodes still ended at the old count)."""
+        s = self._session; s.environment.step_lim = int(ticks)
+        s.native_action_limit = int(s.environment.step_lim); s.max_sim_steps = int(s.environment.step_lim) * 10
+
+    def episode_limits(self):
+        s = self._session
+        return {'applied': int(s.environment.step_lim), 'session_native_action_limit': int(s.native_action_limit),
+                'session_max_sim_steps': int(s.max_sim_steps)}
+
+    def flush_diagnostics(self):
+        """Flush the robot adapter's drive diagnostics stream when it has one (B601)."""
+        diagnostics = getattr(self._session, 'drive_diagnostics', None)
+        if diagnostics: diagnostics.stream.flush()
+
+    def close_diagnostics(self):
+        diagnostics = getattr(self._session, 'drive_diagnostics', None)
+        if diagnostics: diagnostics.close()
 
     def subscribe_physics(self, callback, priority=0):
         """Call ``callback()`` after every physics step (250 Hz), in priority order, then in subscription order (T2 step 6).

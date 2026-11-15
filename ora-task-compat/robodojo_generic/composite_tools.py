@@ -273,7 +273,7 @@ class Composite:
         try:
             travel = {}
             for arm, target in (args.get('targets') or {}).items():
-                home = getattr(self.s, 'home_joints', {}).get(arm) if target == 'home' else None
+                home = (self.s.backend.home(arm) or {}).get('joints') if target == 'home' else None
                 now = self.ee(arm).get('arm_joint_qpos')
                 if home is None or now is None: continue
                 travel[arm] = max(abs(float(a) - float(b)) for a, b in zip(now, home))
@@ -294,19 +294,19 @@ class Composite:
     def clear_way_home(self, args):
         """recover_pose drives one straight joint line. When the robot's own screen refuses that line (wrist against forearm),
         go to the stored joints by the forearm-roll detour first; the stock recovery then only confirms arrival (v0.4.4)."""
-        from ora.environment.backends.robodojo import ik
-        done = {}
+        backend = self.s.backend; done = {}
         for arm, target in (args.get('targets') or {}).items():
             try:
-                if target != 'home' or arm not in getattr(self.s, 'home_joints', {}): continue
-                goal = [float(v) for v in self.s.home_joints[arm]]; pose = [float(v) for v in self.s.home_poses[arm]]
-                now = [float(v) for v in ik.measured_arm_joints(self.s, arm)]
+                home = backend.home(arm) if target == 'home' else None   # T2 step 9: the stored start state, from the backend
+                if home is None: continue
+                kin = backend.kinematics()                              # T2 step 10: robot-only screen through the handle
+                goal = [float(v) for v in home['joints']]; pose = [float(v) for v in home['pose']]
+                now = [float(v) for v in kin.measured_joints(arm)]
                 if max(abs(a - b) for a, b in zip(now, goal)) < .02: continue
-                screen, _ = ik.path_screen(self.s, arm)
+                screen, _ = kin.path_screen(arm)
                 evidence = screen(now, goal)
                 if evidence.get('status') == 'clear': continue
-                if not hasattr(self.s, 'line_goal_joints'): self.s.line_goal_joints = {}
-                self.s.line_goal_joints[arm] = goal
+                backend.motion.set_goal_joints(arm, goal)
                 st = status(self.raw('move_pose', {'targets': {arm: {'position_mode': 'absolute', 'position_m': pose[:3],
                             'orientation_mode': 'absolute_quaternion', 'orientation_xyzw': pose[3:], 'interaction': 'free_space'}}}))
                 done[arm] = {'straight_joint_line': evidence.get('status'), 'limiting_pair': evidence.get('limiting_pair'),
@@ -314,7 +314,7 @@ class Composite:
             except Exception as exc:
                 done[arm] = {'error': repr(exc)[:200]}
             finally:
-                getattr(self.s, 'line_goal_joints', {}).pop(arm, None)
+                backend.motion.clear_goal_joints(arm)
         return done or None
 
     def degradable(self, name, args):
@@ -342,6 +342,11 @@ class Composite:
             tgt['translation_m'] = (np.array(tgt['translation_m'], float)*f).round(5).tolist()
         return dict(args, targets={arm: tgt})
 
+    def gentle(self):
+        """Half speed for the line executor while a held object is moved (T2 step 9: a declared option, restored on exit)."""
+        from contextlib import nullcontext
+        return self.s.backend.motion.slowed(.5) if self.line else nullcontext()
+
     def vertical(self, stages, label, arm, distance):
         """Straight vertical move in short steps to absolute heights from the starting pose; returns the height gained so far.
 
@@ -350,8 +355,7 @@ class Composite:
         """
         p0 = [float(x) for x in self.ee(arm)['pose_xyz_xyzw'][:3]]; step = float(self.p['motion']['max_step_m']); done = 0.; total = float(distance)
         if self.line: step = abs(total) + 1.  # one streamed straight move; the executor keeps whatever part it can do
-        if self.line: self.s.line_speed_scale = .5
-        try:
+        with self.gentle():
             while abs(total - done) > 1e-4:
                 d = math.copysign(min(step, abs(total - done)), total)
                 st = self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
@@ -359,8 +363,6 @@ class Composite:
                                 'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
                 if st['execution_status'] not in OK: break
                 done += d
-        finally:
-            self.s.line_speed_scale = 1.
         return self.ee(arm)['pose_xyz_xyzw'][2] - p0[2]
 
     def carry(self, stages, label, arm, target):
@@ -368,12 +370,9 @@ class Composite:
         step = float(self.p['motion']['max_step_m']); settle = int(self.p['motion']['settle_ticks']); target = np.array(target, float)
         if self.line:
             # v0.4: one gentle streamed straight move instead of 2 cm actions (each action costs an observation publish).
-            self.s.line_speed_scale = .5
-            try:
+            with self.gentle():
                 self.stage(stages, label, 'move_pose', {'targets': {arm: {'position_mode': 'absolute', 'position_m': target.round(5).tolist(),
                            'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
-            finally:
-                self.s.line_speed_scale = 1.
             # v0.4.23 (Codex review R5): the settle wait is a stage of its own. Its result used to be dropped, so a wait that
             # was cancelled or failed after the move left carry_to reporting reached=true.
             self.stage(stages, 'settle', 'wait_ticks', {'ticks': settle})
@@ -585,9 +584,8 @@ class Composite:
         return bool(after - before >= float(g.get('open_confirm_gain_m', OPEN_CONFIRM_GAIN_M)) or (top and after >= .9*2*float(top[1])))
 
     def end_turn(self, a):
-        env = self.s.environment; max_ticks = int(a.get('max_ticks', 400)); stages = []
-        turns = lambda: int(getattr(env, 'query_support_times', [0])[0])
-        queue = lambda: len(getattr(env, 'support_arm_action', [[]])[0])
+        events = self.s.backend.task_events(); max_ticks = int(a.get('max_ticks', 400)); stages = []   # T2 step 11
+        turns, queue = events.opponent_turns, events.opponent_queue_len
         t0 = turns()
         self.stage(stages, 'home', 'recover_pose', {'targets': {'left': 'home', 'right': 'home'}})
         used = 0; started = turns() > t0

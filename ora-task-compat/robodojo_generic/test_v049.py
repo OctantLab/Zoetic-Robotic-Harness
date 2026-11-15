@@ -25,7 +25,9 @@ class _Layout:
 
 def _session(**config):
     env = types.SimpleNamespace(scene_manager=types.SimpleNamespace(layout_manager=_Layout()))
-    return types.SimpleNamespace(config=config, environment=env, robots={})
+    session = types.SimpleNamespace(config=config, environment=env, robots={})
+    import backend_isaac; backend_isaac.attach(session)   # T2 step 12: the scene is read through the backend's gate
+    return session
 
 
 def test_non_truth_run_uses_declared_plane_and_never_calls_scene_truth(monkeypatch):
@@ -60,10 +62,9 @@ def test_override_needs_a_source():
 
 def test_dip_rule_uses_the_resolved_plane():
     heights = [1.30, 1.20, 1.30]                       # dips 0.10 m below both ends
-    low = types.SimpleNamespace(line_table_z=W.declared()['table_top_z_m'])        # 0.765 + 0.40 = 1.165 <= 1.20 -> allowed
-    assert L.dip_refused(low, heights)[0] is False
-    assert L.dip_refused(types.SimpleNamespace(line_table_z=.9), heights)[0] is True
-    assert L.dip_refused(types.SimpleNamespace(line_table_z=None), heights)[0] is True
+    assert L.dip_refused(W.declared()['table_top_z_m'], heights)[0] is False       # 0.765 + 0.40 = 1.165 <= 1.20 -> allowed
+    assert L.dip_refused(.9, heights)[0] is True
+    assert L.dip_refused(None, heights)[0] is True                                  # T2 step 9: the height is a parameter
 
 
 def test_executor_source_has_no_direct_scene_truth_call():
@@ -129,15 +130,22 @@ def test_apply_estimate_only_changes_the_dip_rule_when_asked(tmp_path):
     depth, K, T = _synthetic_depth(.80)
     head = tmp_path / 'obs-1' / 'head'; head.mkdir(parents=True); np.savez(head / 'depth.npz', depth=depth)
     (head / 'calibration.json').write_text(json.dumps({'intrinsic_cv': K.tolist(), 'cam2world_cv': T.tolist(), 'source': 'synthetic'}))
-    def session(**config): return types.SimpleNamespace(config=config, line_table_z=.765, table_plane=W.declared())
+    from motion_options import MotionOptions
+    def session(**config):   # T2 step 9: the executor's table plane is a declared option of the backend, not a session attribute
+        options = MotionOptions(); options.set_table_plane(W.declared())
+        return types.SimpleNamespace(config=config, backend=types.SimpleNamespace(motion=options))
+    def z(s): return s.backend.motion.table_top_z_m
     kept = session(); report = W.apply_estimate(kept, head)
-    assert report['used_for_dip_rule'] is False and kept.line_table_z == .765 and abs(report['estimate']['table_top_z_m'] - .80) < 5e-4
+    assert report['used_for_dip_rule'] is False and z(kept) == .765 and abs(report['estimate']['table_top_z_m'] - .80) < 5e-4
     used = session(table_plane_source='depth_estimate'); report = W.apply_estimate(used, head)
-    assert report['used_for_dip_rule'] is True and abs(used.line_table_z - .80) < 5e-4 and used.table_plane['kind'] == 'depth_estimate'
+    assert report['used_for_dip_rule'] is True and abs(z(used) - .80) < 5e-4 and used.backend.motion.table_plane['kind'] == 'depth_estimate'
+    assert report['executor_table_top_z_m'] == z(used) and report['executor_table_plane_kind'] == 'depth_estimate'
     truth = session(table_plane_source='depth_estimate', privileged_scene_info=True)
-    assert W.apply_estimate(truth, head)['used_for_dip_rule'] is False and truth.line_table_z == .765
+    assert W.apply_estimate(truth, head)['used_for_dip_rule'] is False and z(truth) == .765
     missing = session(table_plane_source='depth_estimate'); report = W.apply_estimate(missing, tmp_path / 'nowhere')
-    assert report['used_for_dip_rule'] is False and missing.line_table_z == .765 and 'fallback' in report
+    assert report['used_for_dip_rule'] is False and z(missing) == .765 and 'fallback' in report
+    bare = types.SimpleNamespace(config={'table_plane_source': 'depth_estimate'})   # line executor not installed: nothing to change
+    assert W.apply_estimate(bare, head)['used_for_dip_rule'] is False
 
 
 def test_scene_truth_todos_guard(tmp_path):

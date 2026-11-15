@@ -145,11 +145,12 @@ def apply_estimate(session, head_folder):
     report = {'requested_source': requested, 'estimate': estimate, 'used_for_dip_rule': False,
               'planner_table_slab': 'declared cell constant or, in a truth run, the scene (built before the first observation)'}
     usable = estimate.get('table_top_z_m') is not None
-    if requested == 'depth_estimate' and not config.get('privileged_scene_info') and hasattr(session, 'line_table_z'):
+    options = getattr(getattr(session, 'backend', None), 'motion', None)   # T2 step 9: the executor's declared options
+    if requested == 'depth_estimate' and not config.get('privileged_scene_info') and options is not None and options.installed:
         if usable:
-            session.line_table_z = float(estimate['table_top_z_m']); session.table_plane = estimate; report['used_for_dip_rule'] = True
+            estimate['table_top_z_m'] = float(estimate['table_top_z_m']); options.set_table_plane(estimate); report['used_for_dip_rule'] = True
         else:
             report['fallback'] = 'estimate refused; dip rule keeps the declared cell constant'
-    report['executor_table_top_z_m'] = getattr(session, 'line_table_z', None)
-    report['executor_table_plane_kind'] = (getattr(session, 'table_plane', None) or {}).get('kind')
+    report['executor_table_top_z_m'] = options.table_top_z_m if options is not None else None
+    report['executor_table_plane_kind'] = ((options.table_plane if options is not None else None) or {}).get('kind')
     return report

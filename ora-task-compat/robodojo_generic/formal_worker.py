@@ -34,14 +34,13 @@ def main():
     initial_fingerprint=fingerprint(robot_id);save(run/'source-fingerprint.json',initial_fingerprint)
     import budget;budget.bind(run)
     import prompt_mode;prompt_mode.configure(json.loads((run/'config.json').read_text()))   # before any tool or manual text is built
-    from ora.environment.backends.robodojo import start_gate
-    cache=run/'runtime/cache/start-gate';cache.mkdir(parents=True,exist_ok=True);start_gate.root=lambda:cache
+    import backend_isaac;backend_isaac.prepare_process(run)   # start-gate cache in this run's folder (T2: in the backend)
     import private_marker
     if json.loads((run/'config.json').read_text()).get('private_marker_test'):private_marker.enable(run)
     from adapter import make_session
     from formal_execution import ActionChannel,Recorder
     from formal_tools import TaskTools
-    session=None;recorder=None;guard=None;calls=[];code=1;report={'mode':args.mode,'passed':False}
+    session=None;recorder=None;guard=None;_host_backend=None;calls=[];code=1;report={'mode':args.mode,'passed':False}
     try:
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
         # T2 backend, forwarding only; attached before any harness object exists (steps 2-3 read time/budget/robot state through it). Host face stays here.
@@ -49,18 +48,16 @@ def main():
         guard=_host_backend.start_scoring();recorder=Recorder(run,session,_host_backend)
         channel=ActionChannel(run,session);channel.capture=recorder
         # v0.4 host-side motion options. Robot-only; the table plane comes from workstation.py (scene only in a truth run).
-        _cfg=session.config;_env=session.environment;_motion={'line_motion':None}
-        _original_limit=int(_env.step_lim);session.original_native_step_limit=_original_limit;_scale=float(_cfg.get('native_step_limit_scale',1.0))
+        _cfg=session.config;_motion={'line_motion':None}
+        _original_limit=int(session.backend.budget().ticks_allowed);session.original_native_step_limit=_original_limit;_scale=float(_cfg.get('native_step_limit_scale',1.0))
         # v0.4.22 (user 2026-11-13): the task time limit is a switch. 'robodojo' keeps the task's original tick budget (it was
         # set for policies that output one action per tick), a number of seconds replaces it, 'none' removes it.
         import limits as _limits;_budget=_limits.resolve(_cfg,_original_limit)
         if _budget['applied_ticks']!=_original_limit:
             # The session keeps its own copies of the limit (native ticks and physics steps); all three must move together.
             # v0.4.0 scaled only environment.step_lim and episodes still ended at the original tick count.
-            _env.step_lim=int(_budget['applied_ticks'])
-            session.native_action_limit=int(_env.step_lim);session.max_sim_steps=int(_env.step_lim)*10
-        _motion['native_step_limit']={'original':_original_limit,'scale':_scale,'applied':int(_env.step_lim),
-            'session_native_action_limit':int(session.native_action_limit),'session_max_sim_steps':int(session.max_sim_steps),
+            _host_backend.set_episode_ticks(int(_budget['applied_ticks']))
+        _motion['native_step_limit']={'original':_original_limit,'scale':_scale,**_host_backend.episode_limits(),
             'deviation_from_original_episode_length':_budget['deviation_from_original_episode_length'],'rule':_budget['rule']}
         _motion['limits_in_force']=_limits.table(session)
         if _cfg.get('line_motion'):
@@ -70,7 +67,7 @@ def main():
                 'symmetric_jaw':bool((_p.get('line_motion_options') or {}).get('symmetric_jaw',True))})
         save(run/'motion-options.json',_motion)
         import formal_io
-        formal_io.MISSION=session._task_instruction()
+        formal_io.MISSION=session.backend.task_instruction()
         formal_io.ROBOT=session.config.get('robot') or 'b601'
         save(run/'task-instruction.json',{'task':session.config['task'],'instruction':formal_io.MISSION,'source':'original RoboDojo obs_manager.instruction'})
         publisher=Publisher(run,session);publisher.publish()
@@ -126,7 +123,7 @@ def main():
                         'earlier_rounds':digest}
                     future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke',context,conversation)
                     progress('waiting_for_cli',turn)
-                    while not future.done():session.environment.render();time.sleep(.05)
+                    while not future.done():session.backend.idle_pump(None);time.sleep(.05)
                     response=future.result();calls.append(response['message'])
                     waits.append({'round':turn,'physics_delta':session.backend.physics_step()-before,'periodic_frames':recorder.count-captures})
                     if session.backend.physics_step()!=before:raise RuntimeError('idle model wait advanced physics')
@@ -225,9 +222,8 @@ def main():
     finally:
         if recorder:recorder.close()
         if private_marker.STATE['marker']:
-            if getattr(session,'drive_diagnostics',None):
-                try:session.drive_diagnostics.stream.flush()
-                except Exception:pass
+            try:_host_backend.flush_diagnostics()
+            except Exception:pass
             report['private_marker_test']=private_marker.scan(run);save(run/'private-marker-scan.json',report['private_marker_test'])
             if not report['private_marker_test']['passed']:report['passed']=False
         cfg_now=json.loads((run/'config.json').read_text())
@@ -265,7 +261,7 @@ def main():
                 os._exit(code)
             timer=threading.Timer(45,shutdown_deadline);timer.daemon=True;timer.start()
             try:
-                if getattr(session,'drive_diagnostics',None):session.drive_diagnostics.close()
+                import backend_isaac as _bi;(_host_backend or _bi.IsaacHostPrivate(session)).close_diagnostics()
                 session.close()
             except BaseException:traceback.print_exc()
             finally:timer.cancel()

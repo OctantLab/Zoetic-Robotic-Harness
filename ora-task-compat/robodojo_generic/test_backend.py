@@ -165,8 +165,8 @@ def test_idle_reports_physics_that_moved_while_waiting():
 def test_workcell_uses_the_declared_plane_without_simulator_direct_read():
     s = _session(); cell = B.IsaacRobodojoBackend(s).workcell()
     assert cell['table_plane'] == W.declared(s.config) and cell['table_plane']['kind'] != 'scene_truth'
-    s.table_plane = {'kind': 'depth_estimate', 'table_top_z_m': .76586, 'source': 'test'}
-    assert B.IsaacRobodojoBackend(s).workcell()['table_plane']['table_top_z_m'] == .76586
+    b = B.IsaacRobodojoBackend(s); b.motion.set_table_plane({'kind': 'depth_estimate', 'table_top_z_m': .76586, 'source': 'test'})
+    assert b.workcell()['table_plane']['table_top_z_m'] == .76586   # T2 step 9: the plane is a declared motion option
 
 
 def test_lifecycle_forwards_and_unwrapped_parts_say_so():
@@ -174,7 +174,8 @@ def test_lifecycle_forwards_and_unwrapped_parts_say_so():
     assert b.status() == {'phase': 'running', 'terminal': False} and b.is_terminal is False
     assert b.observe('/x')[0]['destination'] == '/x' and b.proprioception()['end_effectors']['left']['gripper'] == .37
     b.abort('test'); assert s._state['aborted'] == 'test'
-    with pytest.raises(NotImplementedError): b.kinematics()
+    kin = b.kinematics()                                             # T2 step 10: one handle, every listed method
+    assert kin is b.kinematics() and all(callable(getattr(kin, name)) for name in P.KINEMATICS_METHODS)
     assert B.IsaacHostPrivate(s)._physics_callbacks == []            # per-step subscription: test_backend_step6.py
 
 
@@ -194,10 +195,10 @@ def test_worker_attaches_the_backend_right_after_session_start():
     assert 0 < attach - start <= 2
     # T2 steps 2-3: exactly these modules read session.backend (test_backend_step2.py checks what they no longer read directly)
     import re
-    readers = sorted(p.name for p in HERE.glob('*.py') if not p.name.startswith('test_') and p.name != 'backend_isaac.py'
+    readers = sorted(p.name for p in HERE.glob('*.py') if not p.name.startswith('test_') and not p.name.startswith('backend_isaac')
                      and re.search(r'\.backend\.(%s)\b' % '|'.join(P.POLICY_METHODS), p.read_text()))
     assert readers == ['calibration_bench.py', 'composite_tools.py', 'formal_execution.py', 'formal_io.py', 'formal_tools.py', 'formal_worker.py',
-                       'line_motion.py', 'program_tools.py']
+                       'line_motion.py', 'pinch_tools.py', 'program_tools.py', 'truth_tools.py']   # steps 10 and 12 added the last-but-one and last
 
 
 def test_retain_arm_target_is_the_write_line_motion_made():

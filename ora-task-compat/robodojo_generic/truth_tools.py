@@ -98,7 +98,7 @@ def require_truth_access(session, host_bench=False):
 
 def scene_truth(session, args, *, host_bench=False):
     require_truth_access(session, host_bench)
-    env = session.environment; lm = env.scene_manager.layout_manager
+    env = session.backend.scene_access(host_bench); lm = env.scene_manager.layout_manager   # T2 step 12: through the backend's gate
     wanted = set(args.get('labels') or [])
     known = list(lm.get_labels_by_prefix(0, ''))
     unknown = sorted(wanted - set(known))
@@ -346,7 +346,7 @@ def scene_truth_todos(session, public_root, args, task_source_root=None):
     folder = Path(public_root) / 'task' / TODOS_DIR
     marker = folder / 'index.json'; refresh = bool(args.get('refresh_files')) or not marker.exists()
     base = scene_truth(session, {})
-    env = session.environment; lm = env.scene_manager.layout_manager
+    env = session.backend.scene_access(); lm = env.scene_manager.layout_manager   # T2 step 12
     stage = omni.usd.get_context().get_stage()
     static = json.loads(marker.read_text()) if marker.exists() and not refresh else None
     if static is None:

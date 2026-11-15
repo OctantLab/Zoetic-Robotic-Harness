@@ -70,7 +70,7 @@ def ee_for_tip(tip, quat):
 
 
 def reach_map(session, base_origin, args):
-    from ora.environment.backends.robodojo.ik import solve_ik
+    kin = session.backend.kinematics()   # T2 step 10
     xs = np.arange(min(args['x_range_m']), max(args['x_range_m']) + 1e-9, args['step_m'])
     ys = np.arange(min(args['y_range_m']), max(args['y_range_m']) + 1e-9, args['step_m'])
     if len(xs) * len(ys) > MAX_POINTS: raise ValueError(f'grid has {len(xs)*len(ys)} points; at most {MAX_POINTS}')
@@ -89,7 +89,7 @@ def reach_map(session, base_origin, args):
                 if endpoint is not None:
                     hit = endpoint([*ee_for_tip(tip, q), *q])
                     if hit is not None: ok.append({'family': label, 'orientation_xyzw': q, **hit})
-                elif solve_ik(session, args['arm'], [*ee_for_tip(tip, q), *q])['ik_status'] == 'Success':
+                elif kin.solve(args['arm'], [*ee_for_tip(tip, q), *q])['ik_status'] == 'Success':
                     ok.append({'family': label, 'orientation_xyzw': q})
             rows.append({'fingertip_m': tip, 'admitted': ok})
     return {'arm': args['arm'], 'source': 'robot IK only', 'fingertip_offset_m': FINGERTIP_M, 'points': rows,
@@ -107,15 +107,12 @@ def endpoint_checker(session, arm):
     v0.4: the path from the current joints is no longer screened here (that took 3-7 s per pose for far targets and is what
     move_pose's line planner answers anyway).
     """
-    from ora.environment.backends.robodojo import ik
-    from ora.environment.backends.robodojo.reachability import fk_link6
-    manager, robot = session.environment.robot_manager, session.robots[arm]
-    planner = manager.ik_solver[robot.robot_name]
-    current = ik.measured_arm_joints(session, arm); limits = ik.articulation_limits(session, arm)
-    model = ik.self_collision_model(session, arm, planner)
-    other = ik.OTHER_ARM.get(arm); screen = held = None
-    if other in session.robots:
-        screen = ik.inter_arm_screen(session); held = ik.measured_arm_joints(session, other)
+    kin = session.backend.kinematics()   # T2 step 10: the same queries, through the backend's handle
+    current = kin.measured_joints(arm); limits = kin.limits(arm)
+    model = kin.self_model(arm)
+    other = kin.other_arm(arm); screen = held = None
+    if other is not None:
+        screen = kin.inter_arm_screen(); held = kin.measured_joints(other)
 
     def clearance(q):
         gap, pair = model.clearance(np.asarray(q, float))
@@ -127,10 +124,9 @@ def endpoint_checker(session, arm):
         return {'status': 'clear', 'min_clearance_m': gap}
 
     def check(pose):
-        candidates = ik.sdk_candidates(planner, current, pose, robot.entity_origin_pose)
-        solved = ik.select_candidate_set(candidates=candidates, current=current, limits=limits, target=pose,
-                                         fk=lambda q: fk_link6(session, arm, q), jump_limit_rad=4 * np.pi,
-                                         path_clearance=clearance, canonical_jump_limit_rad=4 * np.pi)
+        candidates = kin.ik_candidates(arm, current, pose)
+        solved = kin.select(arm, candidates=candidates, current=current, limits=limits, target=pose, jump_limit_rad=4 * np.pi,
+                            path_clearance=clearance, canonical_jump_limit_rad=4 * np.pi)
         if solved['joint_target'] is None or solved['ik_selection']['outcome'] != 'admitted': return None
         q = np.asarray(solved['joint_target'], float); bounds = np.asarray(limits, float)
         margin = np.minimum(q - bounds[:, 0], bounds[:, 1] - q); i = int(np.argmin(margin))
@@ -140,7 +136,7 @@ def endpoint_checker(session, arm):
 
 
 def surface_pinch(session, base_origin, publisher, refresh, channel, args):
-    from ora.environment.backends.robodojo.ik import solve_ik
+    kin = session.backend.kinematics()   # T2 step 10
     arm = args['arm']; press = float(args.get('press_m', .006)); lift = float(args.get('lift_m', .06))
     top = np.asarray(args['surface_point_m'], float); tip = top - [0, 0, press]
     base = base_origin(arm) or [0., 0., 0.]
@@ -150,7 +146,7 @@ def surface_pinch(session, base_origin, publisher, refresh, channel, args):
         q = chosen = None
         for label, cand in families(base[:2], tip[:2]):
             low = ee_for_tip(tip, cand)
-            if all(solve_ik(session, arm, [*p, *cand])['ik_status'] == 'Success' for p in (low, low + [0, 0, .05], low + [0, 0, lift])):
+            if all(kin.solve(arm, [*p, *cand])['ik_status'] == 'Success' for p in (low, low + [0, 0, .05], low + [0, 0, lift])):
                 q, chosen = cand, label; break
         if q is None:
             return {'executed': False, 'reason': 'no orientation family IK-admitted at approach, contact and lift poses',

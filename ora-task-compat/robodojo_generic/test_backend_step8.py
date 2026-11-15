@@ -77,7 +77,7 @@ def test_install_resolves_the_table_plane_and_reports_as_before(monkeypatch, sto
     session = session_with_backend()
     monkeypatch.setitem(__import__('sys').modules, 'workstation', types.SimpleNamespace(resolve=lambda s: {'table_top_z_m': .765, 'source': 'unit'}))
     info = line_motion.install(session, {})
-    assert info['installed'] is True and info['table_plane'] == {'table_top_z_m': .765, 'source': 'unit'} and session.line_table_z == .765
+    assert info['installed'] is True and info['table_plane'] == {'table_top_z_m': .765, 'source': 'unit'} and session.backend.motion.table_top_z_m == .765
     assert session.backend.pose_strategy_installed() and session.backend._pose_strategy == 'line'
     with pytest.raises(RuntimeError): session.backend.route_pose_targets('other', lambda *a: True, lambda *a: None)
 
