@@ -1,5 +1,53 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.28 — 2026-11-15 (backend interface steps 9-15: the harness layers no longer reach into the simulator)
+
+User, 2026-11-15: "我需要你帮我把后端接口那个部分完成". 仿真与机器人 (backend); 观测与工具 (tool layer); 动作 (executor);
+调度 (coordinator). Design: `collab/notes/20261111-claude-T2-后端协议设计草案.md`, steps 9-15.
+
+- Step 9, declared motion options (`motion_options.py`, `session.backend.motion`): the table plane, the half-speed request
+  and the stored joint goal were loose attributes on the session (`line_table_z`, `table_plane`, `line_speed_scale`,
+  `line_goal_joints`). Same rules, one object. `line_motion.dip_refused` takes the table height as a parameter. The stored
+  start state, the pose-target bookkeeping and the gripper directive are backend methods (`home`, `record_pose_target`,
+  `gripper_directive`).
+- Step 10, kinematics handle (`backend_isaac_kinematics.py`, `session.backend.kinematics()`): forwards the ORA `ik` /
+  cuRobo / `fk_link6` calls that `line_motion.py`, `pinch_tools.py`, `composite_tools.py` and `align_plan` made
+  themselves. Robot only, no scene objects, no rule changed. The executor's two uses of the stock executor's helpers go
+  through `backend.pose_list` / `backend.remember_backtrack`.
+- Step 11, task events (`backend.task_events()`): the scripted opponent's counters for `end_turn`; whether `end_turn` is
+  offered is asked with `backend.has('scripted_task_events')`. On the policy face, not the host face as the design note
+  had it, because the tool needs it.
+- Step 12, scene gate (`backend.scene_access()`): `truth_tools.py` gets the simulator's scene only through it; refused
+  outside 空间坐标开放模式 (`--privileged-scene-info`) and host benches. Its own `SceneTruthNotAllowed` check stays in front.
+- Step 13, tool registry (`tool_registry.py`) and ORA runtime adapter (`ora_tool_runtime.py`): every offered tool is a
+  row (definition, source, group, required capability, handler); `formal_tools.py` dispatches by the row and no longer
+  imports ORA's tool modules. ORA's runtime still reads its tool surface through a module function with no parameter
+  for a filtered one, so that function is still replaced while the runtime is built; the replacement is now in the
+  adapter only. Host file `tool-registry.json` per run. The grouped switches (T6) are not part of this.
+- Coordinator (`formal_worker.py`): start-gate cache, episode length, task text, the wait pump and the drive diagnostics
+  go through the backend (`prepare_process`, host `set_episode_ticks` / `episode_limits`, `task_instruction`,
+  `idle_pump`, host `flush_diagnostics` / `close_diagnostics`).
+- Step 14, static check (`test_backend_steps9_15.py`, ast based): twelve modules (tool layer, execution channel,
+  executor, coordinator, observation publisher) use none of 26 simulator / session internals and import no simulator
+  module. Two ORA imports remain in `formal_execution.py` (the action executor and a schema constant).
+- Step 15, a backend without a simulator (`backend_fake.py`): a gantry robot, numpy and scipy only. The line executor
+  reaches a target, goes slower inside a slowed block, stops at an obstruction and holds there, stops at a keep-out box,
+  ends when the stop rule or the episode budget says so; composites read through it. With the capability set a real
+  robot would report, the scene gate, the scripted opponent and scoring are refused by name. It is not a physics model.
+- **Behaviour change (RGB-only runs only):** a tool whose capability the backend lacks is withdrawn. On the simulator
+  this affects `--no-depth` alone: `align_plan` reads depth and was still offered there in v0.3.2-v0.4.27 although the
+  text the model gets said it was not. No task run with a model has used `--no-depth`.
+- Unchanged for the model otherwise: tool definitions and the rendered manual are byte-identical to v0.4.27 in eight
+  configurations (B601 default, with SAM3 and Contact-GraspNet, 无具体任务提示模式, 空间坐标开放 + 全信息, thin-object tools,
+  classic tool set; ARX interactive, ARX classic); pinned by sha256 in the tests.
+- Tests: 26 new (`test_backend_steps9_15.py`); six existing tests follow the new interfaces.
+- Still reaching into the session (not policy-facing, listed so nobody assumes otherwise): the bench and check scripts
+  (`calibration_bench.py`, `cloth_bench.py`, `mechanism_checks.py`, `acceptance_checks.py`), `adapter.py` and the B601
+  adapter (simulator start-up patches by nature), the stock executor's action object inside `line_motion.execute`
+  (design note A22), the host recorder. `physics_step()` is still read for `executed_physics_steps` and the
+  paused-while-thinking check; a real-robot backend has to supply a cycle counter or those fields have to be renamed
+  (user decision, design note 3.6). A real-robot backend itself is not written.
+
 ## v0.4.27 — 2026-11-15 (experience records in eight parts; three more report fields behind a switch)
 
 User, 2026-11-15: "我希望经验记录：什么情况下，需要执行什么任务，细分的任务是什么，目标的状态，周围的限制，怎么运动，怎么执行，
