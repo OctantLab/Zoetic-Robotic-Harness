@@ -41,6 +41,16 @@ User, 2026-11-15: "我需要你帮我把后端接口那个部分完成". 仿真�
   configurations (B601 default, with SAM3 and Contact-GraspNet, 无具体任务提示模式, 空间坐标开放 + 全信息, thin-object tools,
   classic tool set; ARX interactive, ARX classic); pinned by sha256 in the tests.
 - Tests: 26 new (`test_backend_steps9_15.py`); six existing tests follow the new interfaces.
+- Check in the simulator, no model (queue `_ops/t2s15b-check`, 2026-11-15, nine task runs, all passed). Seven compared
+  field by field with the same job at v0.4.24 / v0.4.26 (`tools/baseline_compare.py`, results in
+  `_ops/t2s15b-check-compare/`): B601 acceptance arrange_largest_number 29 and plug_in_charger 41, benches line_motion,
+  first_moves and stop_conditions, B601 acceptance with `--no-depth`, ARX X5 acceptance. 370 receipts, 1,038,433 numbers
+  compared, 0 different; the one non-numeric difference per run is the random observation id inside the table-plane record.
+  Tool definitions of the default acceptance run equal those of the v0.4.24 run. The `--no-depth` run offers 19 tools
+  (20 before), without `align_plan`, and stores no depth file. Also run and passed, without a same-version baseline:
+  codex_replay (1819 recorded targets evaluated) and ARX play_tic_tac_toe 23 acceptance (`end_turn` offered).
+  A first attempt at 13:04 was merged while another session's two model runs were using main and was taken back within
+  a minute (COORDINATION.md); those runs ended with their source fingerprint unchanged.
 - Still reaching into the session (not policy-facing, listed so nobody assumes otherwise): the bench and check scripts
   (`calibration_bench.py`, `cloth_bench.py`, `mechanism_checks.py`, `acceptance_checks.py`), `adapter.py` and the B601
   adapter (simulator start-up patches by nature), the stock executor's action object inside `line_motion.execute`
