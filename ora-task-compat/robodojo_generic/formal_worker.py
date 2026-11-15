@@ -246,6 +246,15 @@ def main():
                     _ledger=run_ledger.build(run);save(run/'ledger-status.json',{'built':True,'checks':_ledger['checks'],'totals':_ledger['totals']})
                 except Exception:save(run/'ledger-status.json',{'built':False,'error':traceback.format_exc()[-1500:]})
             except Exception:pass
+            # Experience records of this task run (v0.4.27; one per round in eight parts, host file under experience-records/, not in
+            # the model's sandbox). Reads this run's own non-private records only. A failure here never changes the run's result.
+            if cfg_now.get('experience_records',True):
+                try:
+                    try:
+                        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'));import experience_records
+                        save(run/'experience-records-status.json',dict(experience_records.write(run,run/'experience-records'),built=True))
+                    except Exception:save(run/'experience-records-status.json',{'built':False,'error':traceback.format_exc()[-1500:]})
+                except Exception:pass
         if session:
             # Kit can hang in extension teardown after evidence is flushed.
             # Bound teardown only; never interrupt an in-flight model call.

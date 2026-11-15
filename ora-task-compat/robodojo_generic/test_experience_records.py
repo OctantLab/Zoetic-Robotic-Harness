@@ -57,6 +57,7 @@ def test_one_record_per_round_with_the_eight_parts(tmp_path):
     first, second = records
     for part in ('situation', 'task', 'subtask', 'target_state', 'constraints', 'motion', 'execution', 'effect'): assert part in first
     assert first['situation']['observation_id'] == 'obs-a' and first['situation']['control_steps_left'] == ALLOWED
+    assert first['situation']['robot']['left']['finger_sum_m'] == 0.1
     assert first['task']['sentence'] == 'Put the cube in the box.'
     assert first['subtask']['model_next_action'] == 'grasp and lift' and first['subtask']['kinds_from_tools'] == ['夹取', '观察']
     assert [m['action'] for m in first['motion']['actions']] == ['set_gripper', 'move_pose']        # linked through the control-step count
@@ -80,6 +81,7 @@ def test_what_was_not_recorded_is_a_gap_not_a_guess(tmp_path):
     for record in records:
         assert record['target_state']['object'] is None and record['target_state']['now'] is None and record['effect']['self_verdict'] is None
         assert {'target_state.object', 'target_state.now', 'effect.self_verdict'} <= set(record['gaps'])
+        assert '--self-check-report' in record['gaps']['target_state.now']
     assert 'effect.model_next_round' in records[1]['gaps'] and records[1]['effect']['model_next_round'] is None
     text = R.markdown(records, {'rounds': 2, 'receipts': 3, 'receipts_not_linked': 0})
     assert '空缺' in text and '不知道' in text and '一、什么情况下' in text and '八、这一次执行以后的效果' in text
@@ -96,3 +98,77 @@ def test_host_private_and_scoring_files_are_never_opened(tmp_path, monkeypatch):
     assert inside and not any('private' in name or 'trial-report' in name for name in inside)
     with pytest.raises(PermissionError): R.read(run, 'trial-report.json')
     with pytest.raises(PermissionError): R.read(run, 'private-offline-evaluation.json')
+
+
+def test_coordinates_are_left_out_unless_asked_for(tmp_path):
+    run = make_run(tmp_path)
+    history = run / 'public/history/round-0000.json'; data = json.loads(history.read_text())
+    data['report']['observation'] = 'cube top near [0.1234, -0.2, 0.8] m; frame at z=0.7846 m; about 59 mm above the table'
+    data['tool_results'].insert(0, {'name': 'move_pose', 'arguments': {'targets': {'left': {'position_m': [0.1, 0.2, 0.9]}}, 'speed': 0.5},
+                                    'result': {'tool_result': {'status': 'submitted'}, 'action_result': {'result': {'execution_status': 'reached'}}}})
+    history.write_text(json.dumps(data))
+    plain, _ = R.build(run); kept, _ = R.build(run, keep_coordinates=True)
+    text = json.dumps({k: plain[0][k] for k in ('situation', 'subtask', 'target_state', 'constraints', 'motion', 'execution', 'effect')}, ensure_ascii=False)
+    assert '0.1234' not in text and '0.7846' not in text and '[0.1, 0.2' not in text and plain[0]['contains_scene_coordinates'] is False
+    assert '59 mm above the table' in plain[0]['situation']['model_saw']                              # relative statements stay
+    assert plain[0]['execution']['calls'][0]['arguments'] == {'targets': {'left': {'position_m': R.OMITTED}}, 'speed': 0.5}
+    move = plain[0]['motion']['actions'][1]['per_arm']['left']
+    assert move['start_pose_xyz_xyzw'] == R.OMITTED and move['moved_m'] == 0.06 and move['up_m'] == 0.06 and move['sideways_m'] == 0.0
+    assert plain[0]['situation']['robot']['left']['finger_sum_m'] == 0.1                               # the robot's own reading stays
+    assert kept[0]['contains_scene_coordinates'] is True and kept[0]['execution']['calls'][0]['arguments']['targets']['left']['position_m'] == [0.1, 0.2, 0.9]
+    assert '位置略' in R.markdown(plain, {'rounds': 2, 'receipts': 3, 'receipts_not_linked': 0})
+
+
+def test_the_three_extra_report_fields_fill_the_gaps(tmp_path):
+    run = make_run(tmp_path)
+    for index, extra in ((0, {'target': 'red cube', 'target_state': 'on the table, upright', 'previous_step_check': 'none'}),
+                         (1, {'target': 'red cube', 'target_state': 'held', 'previous_step_check': 'met; obs-c shows the cube off the table'})):
+        path = run / f'public/history/round-{index:04d}.json'; data = json.loads(path.read_text()); data['report'].update(extra); path.write_text(json.dumps(data))
+    first, second = R.build(run)[0]
+    assert first['target_state']['object'] == 'red cube' and first['target_state']['now'] == 'on the table, upright'
+    assert first['effect']['self_verdict'] == 'met; obs-c shows the cube off the table'                # said in the round after
+    assert not {'target_state.object', 'target_state.now', 'effect.self_verdict'} & set(first['gaps'])
+    assert second['effect']['self_verdict'] is None and second['gaps']['effect.self_verdict'].startswith('不知道')
+    text = R.markdown([first, second], {'rounds': 2, 'receipts': 3, 'receipts_not_linked': 0})
+    assert '目标物：red cube' in text and 'met; obs-c shows the cube off the table' in text
+
+
+def test_write_puts_both_files_in_the_folder_and_can_be_repeated(tmp_path):
+    run = make_run(tmp_path); out = run / 'experience-records'
+    first = R.write(run, out); second = R.write(run, out)
+    assert first == second == {'rounds': 2, 'receipts': 3, 'receipts_not_linked': 0, 'coordinates_kept': False, 'schema': R.SCHEMA}
+    assert len((out / 'records.jsonl').read_text().splitlines()) == 2 and (out / 'records.zh.md').read_text().startswith('# 经验记录')
+    assert sorted(p.name for p in out.iterdir()) == ['records.jsonl', 'records.zh.md']                 # no temporary file left behind
+
+
+def test_reply_format_and_system_text_change_only_with_the_switch(tmp_path):
+    import formal_cli
+    import types
+    assert formal_cli.envelope({}) is formal_cli.ENVELOPE and formal_cli.envelope(None) is formal_cli.ENVELOPE
+    on = formal_cli.envelope({'self_check_report': True}); report = on['properties']['report']
+    assert report['required'][-3:] == ['target', 'target_state', 'previous_step_check'] and len(formal_cli.ENVELOPE['properties']['report']['required']) == 7
+    assert set(report['properties']) == set(report['required']) and report['additionalProperties'] is False
+    public = tmp_path / 'public'; (public / 'task').mkdir(parents=True); (public / 'task/mission.json').write_text(json.dumps({'task': 'put the coin in'}))
+    packet = {'observation_id': 'obs-1', 'cameras': {'head': {'files': {'rgb': {'path': '/observations/obs-1/head/rgb.jpg'}}}}}
+    publisher = types.SimpleNamespace(current=packet, public=public)
+    profile = types.SimpleNamespace(manual=lambda name, toolset: 'MANUAL ' + name, get=lambda key, default=None: default)
+    def system(config):
+        tools = types.SimpleNamespace(profile=profile, toolset='classic', models_enabled=False, definitions=lambda: [{'name': 'observe'}],
+                                      session=types.SimpleNamespace(config=dict({'task': 'deposit_coin'}, **config)))
+        return formal_cli.policy_input(tmp_path, publisher, tools, 1, [], False, {'run_status': {'round': 1}, 'earlier_rounds': []}, None)[0]
+    off, with_switch = system({}), system({'self_check_report': True})
+    note = formal_cli.self_check_note()
+    assert note not in off and 'previous_step_check' not in off
+    assert with_switch == off.replace('\nReturn the JSON report', '\n' + note + '\nReturn the JSON report')
+    assert note == ('The report has three more fields. target: The object or place this step acts on, in a few words. '
+                    "target_state: Its state now, as far as this round's observation shows (where it is relative to the robot or to other objects, held or not, "
+                    'upright or not). Write unknown for what you cannot tell. previous_step_check: Whether the verification criterion you wrote last round was met: '
+                    'met, partly, not_met or cannot_tell, followed by the observation or action IDs you base it on. Write none in the first round.')
+
+
+def test_launcher_and_worker_carry_the_two_switches():
+    here = Path(__file__).resolve().parent
+    launcher = (here / 'launch_formal.py').read_text(); worker = (here / 'formal_worker.py').read_text()
+    assert "config['self_check_report']=bool(args.self_check_report);config['experience_records']=not args.no_experience_records" in launcher
+    assert "'--self-check-report',action='store_true'" in launcher and "'--no-experience-records',action='store_true'" in launcher
+    assert "if cfg_now.get('experience_records',True):" in worker and "experience_records.write(run,run/'experience-records')" in worker

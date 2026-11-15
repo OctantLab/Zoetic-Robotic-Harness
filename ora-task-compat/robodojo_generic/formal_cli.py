@@ -172,6 +172,25 @@ ENVELOPE={'type':'object','properties':{'report':{'type':'object','properties':
     'properties':{'name':{'type':'string'},'arguments':{'type':'string'}},'required':['name','arguments'],'additionalProperties':False}}},
     'required':['report','tool_calls'],'additionalProperties':False}
 
+# --self-check-report (user 2026-11-15, wording approved by the user that day): three more report fields, so that every
+# round names what it acts on, the state of that thing, and whether the model's own criterion of the round before was met.
+# The criterion is the one the model wrote itself under verification; nothing here is a scoring or completion condition.
+SELF_CHECK_FIELDS=(('target','The object or place this step acts on, in a few words.'),
+    ('target_state',"Its state now, as far as this round's observation shows (where it is relative to the robot or to other objects, held or not, upright or not). Write unknown for what you cannot tell."),
+    ('previous_step_check','Whether the verification criterion you wrote last round was met: met, partly, not_met or cannot_tell, followed by the observation or action IDs you base it on. Write none in the first round.'))
+
+
+def envelope(config=None):
+    """Reply format of a round. Switch off = the format of every earlier version, unchanged."""
+    if not (config or {}).get('self_check_report'):return ENVELOPE
+    import copy;schema=copy.deepcopy(ENVELOPE);report=schema['properties']['report']
+    for name,text in SELF_CHECK_FIELDS:report['properties'][name]={'type':'string','description':text};report['required'].append(name)
+    return schema
+
+
+def self_check_note():
+    return 'The report has three more fields. '+' '.join(f'{name}: {text}' for name,text in SELF_CHECK_FIELDS)
+
 
 def tool_entry(entry):
     """(name, arguments, problem) of one item of the reply's tool_calls. problem is None for a well-formed item
@@ -242,6 +261,7 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
             'whose answer you already have')+f'. Inside one round you have at most {limit} model requests (every shell command you run costs one); when they are used up the round '
             'is lost'+guide(', so keep the analysis of one round short and return the JSON reply')+'. The robot tools are NOT functions of your CLI: you request them only through '
             'tool_calls in your JSON reply, and the host runs them after the round.')
+    if tools.session.config.get('self_check_report'):system+='\n'+self_check_note()
     system+='\nReturn the JSON report and your NEXT external tool calls. Arguments is JSON encoded text. Host executes external calls; do not invent results. Use CLI freely for approved data analysis and save your own code in /work.'
     return system,body,paths
 
@@ -251,6 +271,6 @@ def policy_call(run,publisher,tools,round_index,feedback,smoke=False,context=Non
     def rebuild():
         system2,body2,paths2=policy_input(run,publisher,tools,round_index,feedback,smoke,context,conversation)
         return system2,json.dumps(body2,ensure_ascii=False),paths2
-    result=call(run,public,json.dumps(body,ensure_ascii=False),system=system,images=paths,schema=ENVELOPE,conversation=conversation,round_index=round_index,rebuild=rebuild)
+    result=call(run,public,json.dumps(body,ensure_ascii=False),system=system,images=paths,schema=envelope(tools.session.config),conversation=conversation,round_index=round_index,rebuild=rebuild)
     save(run/'calls'/f'{round_index:03d}.json',result)
     return result

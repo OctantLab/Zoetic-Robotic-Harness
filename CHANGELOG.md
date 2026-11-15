@@ -1,10 +1,11 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
-## Unreleased — branch `experience-records` (experience records in the eight parts the user set)
+## v0.4.27 — 2026-11-15 (experience records in eight parts; three more report fields behind a switch)
 
 User, 2026-11-15: "我希望经验记录：什么情况下，需要执行什么任务，细分的任务是什么，目标的状态，周围的限制，怎么运动，怎么执行，
-以及这一次执行以后的效果。同意按照这个格式来详细记录，不知道，或者空缺就写不知道或者空缺".
-记录与检查 only (experience library). Not merged.
+以及这一次执行以后的效果。同意按照这个格式来详细记录，不知道，或者空缺就写不知道或者空缺"; then, on the plan: the three report
+fields "可以", coordinates "坐标可以不用", "并入主干，并且有开关控制，可以打开或者关闭".
+记录与检查 (experience library); 调度 / 模型 for the report switch.
 
 - New `tools/experience_records.py`: joins what a finished task run already recorded into one record per analysis round,
   in eight parts (situation, task, subtask, target state, constraints, motion, execution, effect), as JSON lines and as a
@@ -13,12 +14,23 @@ User, 2026-11-15: "我希望经验记录：什么情况下，需要执行什么�
 - Reads an allow-list only (`config.json`, `task-instruction.json`, `public/history`, `public/observations/*/packet.json`,
   `receipts`, `program-runs/*/record.json`, token and request counts from `ledger`). No `private-*` file and not
   `trial-report.json` (it carries the offline evaluation).
+- Coordinates are left out by default (user: the experience is to guide how another model thinks and solves a step):
+  poses, positions and pixel lists become a mark, coordinate tuples in the model's own sentences too. Relative and scalar
+  values stay (distance moved, how much of it upward, finger opening, steps, outcomes). `--keep-coordinates` keeps all.
 - Primitive actions are tied to the tool call that caused them through the control-step count of the observation each
-  tool result names; on three v0.4.24 task runs all 93 action receipts were tied (29, 27, 37), and the 13 action ids
-  that tool results name agree.
-- New `robodojo_generic/test_experience_records.py` (4 tests).
-- Not changed: anything a model is given, the report format, the launcher. Today's report format has no field for the
-  target object, its current state or the model's own verdict on the previous step, so those three are gaps in every record.
+  tool result names; on the 18 acceptance task runs of 2026-11-13 all 768 action receipts were tied.
+- Switch `--no-experience-records` (`launch_formal.py`, config `experience_records`, default on): after a model run the
+  worker writes `<run>/experience-records/records.jsonl` and `records.zh.md` and a status file
+  (`formal_worker.py`, next to the ledger step). The folder is a host file, not in the model's sandbox; a failure there
+  never changes the run's result.
+- Switch `--self-check-report` (`launch_formal.py`, config `self_check_report`, default off; `formal_cli.envelope`,
+  `formal_cli.self_check_note`): the report gets three more fields, `target`, `target_state`, `previous_step_check`
+  (whether the criterion the model itself wrote last round was met, with the IDs it bases that on). Wording approved by
+  the user on 2026-11-15. It is no scoring or completion condition. With the switch off the reply format and the system
+  text are byte-for-byte those of v0.4.26 (a test pins this). The records carry the three fields when present.
+- Tests: `robodojo_generic/test_experience_records.py` (9).
+- Not run with a model: no task run has used `--self-check-report` yet; whether it changes what the model does is not
+  known and needs paired task runs. The experience start gate (`--todos-run-memory-hindsight`) is unchanged.
 
 ## v0.4.26 — 2026-11-14 (depth off: the host no longer stores depth either)
 

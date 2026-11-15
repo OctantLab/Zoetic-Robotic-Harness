@@ -54,6 +54,8 @@ def main():
     p.add_argument('--scene-truth-todos',action='store_true',help='oracle runs: also offer scene_truth_todos (scene USD, every mesh, physics properties, layout, asset metadata and the task definition source in the policy workspace)')
     p.add_argument('--no-program-tool',action='store_true',help='v0.4: do not offer run_program')
     p.add_argument('--task-time-limit',default=None,help="simulated robot-motion time the task may use: 'robodojo' = the task's original limit (its own number of 0.04 s ticks), '<N>x' = N times that limit, a number of seconds, or 'none'. Default: 4x in the modes that call a policy model (formal, smoke), robodojo in the host modes. The model is told which applies; the private readout records whether the task was done within the original limit")
+    p.add_argument('--self-check-report',action='store_true',help='report format: three more fields per round (target, target_state, previous_step_check: whether the criterion the model itself wrote last round was met). Off = the seven-field report of every earlier version')
+    p.add_argument('--no-experience-records',action='store_true',help='do not write the experience records of this task run (one record per round in eight parts, host file under experience-records/; written after the run from its own records, never shown to the model)')
     p.add_argument('--clean',action='store_true',help='clean mode: leave out all advice text the harness authors wrote for the model (prompt_mode.py); the tool set is chosen separately')
     p.add_argument('--native-step-limit-scale',type=float,default=1.0,help='multiply the task\'s original native tick limit (step_lim); 1 = original episode length. Recorded as a deviation when not 1')
     p.add_argument('--coarse-finger-spheres',action='store_true',help='use the original 30 mm AABB finger spheres instead of the refined mesh fit')
@@ -166,6 +168,8 @@ def main():
     if not 60<=args.policy_time_limit_s<=3600:raise ValueError('--policy-time-limit-s must be between 60 and 3600')
     config['policy_time_limit_s']=int(args.policy_time_limit_s)
     config['clean_prompts']=bool(args.clean)
+    # v0.4.27 (user 2026-11-15): the report's three extra fields and the after-run experience records are switches.
+    config['self_check_report']=bool(args.self_check_report);config['experience_records']=not args.no_experience_records
     # v0.4.23 (Codex review R3): --thin-object-tools adds real tools (reach_map, surface_pinch), so it must be combinable with
     # --clean for "same tools, text differs" pairs; its manual and descriptions carry guide marks now.
     if args.clean and (args.protocol_notes or args.grasp_journal):
