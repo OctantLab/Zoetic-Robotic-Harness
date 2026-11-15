@@ -1,5 +1,25 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## Unreleased — branch `experience-records` (experience records in the eight parts the user set)
+
+User, 2026-11-15: "我希望经验记录：什么情况下，需要执行什么任务，细分的任务是什么，目标的状态，周围的限制，怎么运动，怎么执行，
+以及这一次执行以后的效果。同意按照这个格式来详细记录，不知道，或者空缺就写不知道或者空缺".
+记录与检查 only (experience library). Not merged.
+
+- New `tools/experience_records.py`: joins what a finished task run already recorded into one record per analysis round,
+  in eight parts (situation, task, subtask, target state, constraints, motion, execution, effect), as JSON lines and as a
+  Chinese text file. What was not recorded is written as a gap with the reason, never filled in; what does not fit goes
+  under `unplaced`. Every part says whether the model saw it or the robot recorded it without the model looking.
+- Reads an allow-list only (`config.json`, `task-instruction.json`, `public/history`, `public/observations/*/packet.json`,
+  `receipts`, `program-runs/*/record.json`, token and request counts from `ledger`). No `private-*` file and not
+  `trial-report.json` (it carries the offline evaluation).
+- Primitive actions are tied to the tool call that caused them through the control-step count of the observation each
+  tool result names; on three v0.4.24 task runs all 93 action receipts were tied (29, 27, 37), and the 13 action ids
+  that tool results name agree.
+- New `robodojo_generic/test_experience_records.py` (4 tests).
+- Not changed: anything a model is given, the report format, the launcher. Today's report format has no field for the
+  target object, its current state or the model's own verdict on the previous step, so those three are gaps in every record.
+
 ## v0.4.26 — 2026-11-14 (depth off: the host no longer stores depth either)
 
 User, 2026-11-14: "启动选项里面再帮我加上一个选项，用来选择是否打开或者关闭深度相机里面的深度信息，关闭的话不采集深度信息".
