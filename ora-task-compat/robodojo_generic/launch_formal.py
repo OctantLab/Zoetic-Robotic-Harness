@@ -36,7 +36,7 @@ def main():
     p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=False,help='give the original tasks\' procedural conventions (return home, turn/press protocol); off by default since v0.4.21, kept only to reproduce v0.3.0-v0.4.20 runs')
     p.add_argument('--no-protocol-notes',dest='protocol_notes',action='store_false',help='v0.2 behaviour: do not tell the policy the completion/turn conventions')
     p.add_argument('--calibration-plans',default='empty_close',help='calibration mode: comma list of empty_close,width_scan,hold_carry,contact_descent,tracking,repeat_cycle,camera_check,line_motion,first_moves,table_contact,table_sweep,stop_conditions')
-    p.add_argument('--no-depth',action='store_true',help='RGB-only run: no depth image is published and the depth-reading tools are withdrawn; needs --model-backends disabled')
+    p.add_argument('--no-depth',action='store_true',help='depth off: no depth image is published, the depth-reading tools are withdrawn, and the host neither checks nor stores depth anywhere in the run; needs --model-backends disabled')
     p.add_argument('--physics-device',choices=('cuda:0','cpu'),default=None,help='host diagnostic: force the PhysX device (default: cuda:0, cpu for articulated layouts)')
     p.add_argument('--calibration-arms',default='left,right',help='calibration mode: comma list of arms')
     p.add_argument('--acceptance-object',help='acceptance mode: label of the object to pick and place (default: first rigid object)')

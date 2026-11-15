@@ -1,5 +1,23 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.26 — 2026-11-14 (depth off: the host no longer stores depth either)
+
+User, 2026-11-14: "启动选项里面再帮我加上一个选项，用来选择是否打开或者关闭深度相机里面的深度信息，关闭的话不采集深度信息".
+The option already existed as `--no-depth` (v0.3.2), but only withheld depth from the model; the host kept saving it.
+观测与工具 / 仿真与机器人.
+
+- `--no-depth` (config `depth_camera: false`): the host-side sensor read no longer inspects the depth buffer
+  (`ora-b601-pickup/sensor_diagnostics.py`, no `depth-validation.jsonl`, no private depth evidence), and the simulator-side
+  observation writer no longer writes `depth-m.npy` or lists a depth file (`ORA/.../robodojo/observation.py`, edited in
+  place outside this repository; original kept in the session scratchpad and visible in ORA's own `git diff`).
+  With the option absent, behaviour is unchanged.
+- Not changed: the simulator still renders depth together with colour (RoboDojo's camera pipeline); it is discarded
+  in memory. What the model is told (`NO_DEPTH_MANUAL.txt`), the withdrawn tools (`mark_point`, `geometry_query`,
+  `align_plan`) and the requirement `--model-backends disabled` (SAM3 and Contact-GraspNet off) are as in v0.3.2.
+- This is an explicit, user-requested exception to the rule that full metric depth is provided and kept; such runs
+  have no depth for later replay, scoring diagnostics or training data, and are labelled separately.
+- Test: `test_v0426.py`.
+
 ## v0.4.25 — 2026-11-14 (experience library: four levels, written lessons, a summary after every batch)
 
 User, 2026-11-14: "请构建这个经验库，先想想怎么规划这个经验库，怎么在每批运行以后去总结经验，是总体规划的经验还是细节动作的经验".

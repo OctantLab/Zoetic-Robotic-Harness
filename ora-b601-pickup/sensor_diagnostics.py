@@ -14,6 +14,8 @@ def depth_stats(depth):
 
 
 def validate_depth_streams(session):
+    # --no-depth (config depth_camera False): the depth buffer is not inspected and nothing derived from it is written.
+    if session.config.get('depth_camera') is False:return session.environment.get_obs()
     from ora.environment.backends.robodojo.session import CAMERAS
     from ora.environment.backends.robodojo.bridge import RobodojoError
     before=session._clock()

@@ -80,7 +80,7 @@ class TaskTools:
         self.run,self.publisher,self.session,self.channel=run,publisher,session,channel
         self.models_enabled=session.config.get('model_backends')=='isolated'
         allowed=ALLOWED | MODEL_TOOLS if self.models_enabled else ALLOWED
-        # RGB-only run: every tool that reads the depth image is withdrawn (the host still records depth privately).
+        # RGB-only run: every tool that reads the depth image is withdrawn (since v0.4.26 the host does not store depth either).
         if session.config.get('depth_camera') is False:allowed=allowed-DEPTH_TOOLS
         self.control=run/'control';self.control.mkdir()
         self.store=PolicyStateStore(run,uuid.uuid4().hex,hashlib.sha256(('robodojo-generic-public-v1:'+session.config['task']).encode()).hexdigest())
