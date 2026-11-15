@@ -1,5 +1,25 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## Unreleased — branch `experience-handwritten-registry` (hand-written advice registered in the experience library)
+
+User, 2026-11-14: "同意，建议归经验库管，交给经验库会话设计" and (relayed by the main session) "好的，帮我改动，并告知负责经验库的session".
+记录与检查 only (experience library). Not merged: waits for the user to confirm the delivery plan.
+
+- New `tools/handwritten_advice.json`: the register of the advice the harness authors wrote for the model. 38 marked
+  passages (`[[guide]]` in the manuals, `guide(...)` in Python) grouped into 27 items, one more marked passage that is a
+  heading fragment, and the 8 advice phrases that come from ORA's tool definitions (`formal_tools.CLEAN_PHRASES`,
+  registered pending the user's decision). Each item: Chinese one-liner, level, category, where and under which switch
+  it reaches the model, first commit, status. Every item starts as `unverified`; only the user approves or retires.
+- New `tools/handwritten_advice.py`: `check` (register against the code, whitespace-insensitive) and `cards` (Chinese
+  cards with the original wording).
+- New `robodojo_generic/test_handwritten_advice.py` (8 tests): a new, changed or removed advice passage fails until the
+  register is updated.
+- Not changed: the manuals, `prompt_mode.py`, tool descriptions, tool results, the launcher. What a model is given is
+  byte-for-byte what v0.4.26 gives; `--clean` still switches all of it off; `--todos-run-memory-hindsight` is still
+  refused at start.
+- Open, for the user: group switches for paired comparison; item hw-13 (return-home tick comparison); whether
+  "the object must remain stable" (hw-04) counts as a scoring condition; whether the ORA phrases stay registered.
+
 ## v0.4.26 — 2026-11-14 (depth off: the host no longer stores depth either)
 
 User, 2026-11-14: "启动选项里面再帮我加上一个选项，用来选择是否打开或者关闭深度相机里面的深度信息，关闭的话不采集深度信息".

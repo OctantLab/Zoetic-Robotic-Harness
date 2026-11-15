@@ -1,0 +1,956 @@
+{
+ "schema": "zoetic.experience.handwritten.v1",
+ "harness_version": "0.4.26",
+ "note": "Register only. The text stays in the manuals and tools; nothing here is read by the launcher. Items start as unverified; only the user moves an item to approved or retired. Changing a passage is a change to model-facing text.",
+ "items": [
+  {
+   "id": "hw-01",
+   "zh": "自己定方案",
+   "level": "plan",
+   "category": "plan",
+   "category_zh": "通用规划",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-02",
+   "zh": "阈值、力的上限和缺失的通道，看实测反馈",
+   "level": "action",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-03",
+   "zh": "手指闭合、逆解通过、保持估计、动作完成都不等于抓住了；从新画面确认离台、跟着夹爪、稳定",
+   "level": "skill",
+   "category": "grasp",
+   "category_zh": "抓取",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-04",
+   "zh": "松开并退开之后确认放好了；物体必须保持稳定",
+   "level": "skill",
+   "category": "grasp",
+   "category_zh": "抓取",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [
+    "“物体必须保持稳定”是否算评分条件，等用户定"
+   ],
+   "decision": null
+  },
+  {
+   "id": "hw-05",
+   "zh": "看发布的预览；候选的排序不是成功概率",
+   "level": "action",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-06",
+   "zh": "空间坐标想查多少查多少；但接触、夹住、放好仍要靠动作做到并确认",
+   "level": "skill",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [
+    "只属于空间坐标开放模式"
+   ],
+   "decision": null
+  },
+  {
+   "id": "hw-07",
+   "zh": "低、远、别扭的目标先查够得着的范围，不要反复试探",
+   "level": "skill",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-08",
+   "zh": "薄而平的东西：指尖要贴到支撑面才夹得起来；边、角、褶皱处有料可夹",
+   "level": "skill",
+   "category": "grasp",
+   "category_zh": "抓取",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [
+    "前半是台架上量出的事实，后半是建议"
+   ],
+   "decision": null
+  },
+  {
+   "id": "hw-09",
+   "zh": "薄物体先慢慢抬一小段，确认跟上了再搬；夹空了加大下压或换边上的点",
+   "level": "skill",
+   "category": "grasp",
+   "category_zh": "抓取",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-10",
+   "zh": "一只手压住或撑开，另一只手动别的部分；放低之后再松开",
+   "level": "skill",
+   "category": "grasp",
+   "category_zh": "抓取",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-11",
+   "zh": "可变形的东西碰过之后还会动；等一等、拍了照再判断",
+   "level": "skill",
+   "category": "scene",
+   "category_zh": "场景识别",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-12",
+   "zh": "误差要不要紧由你定：现在改、并进下一步、或接受",
+   "level": "plan",
+   "category": "plan",
+   "category_zh": "通用规划",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-13",
+   "zh": "回原位要花步数，和剩余步数比一比",
+   "level": "plan",
+   "category": "flow",
+   "category_zh": "任务流程",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [
+    "和“结束前手臂回原位”的评分约定有关；用户 2026-11-14 说回原位不是通用经验",
+    "建议不放行并从发给模型的文字里拿掉，等用户定"
+   ],
+   "decision": null
+  },
+  {
+   "id": "hw-14",
+   "zh": "夹着东西时用 carry_to，不用普通移动",
+   "level": "action",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-15",
+   "zh": "东西可能掉了：先找到它再做别的",
+   "level": "skill",
+   "category": "grasp",
+   "category_zh": "抓取",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [
+    "原文提到 scene_truth，仅传感器模式下没有这个工具（主会话已列入待修）"
+   ],
+   "decision": null
+  },
+  {
+   "id": "hw-16",
+   "zh": "没放成时：抬起，修正目标点或倾角；确实要在这里松开就放宽离地高度",
+   "level": "action",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-17",
+   "zh": "全信息可行性测试：早点调用一次；用网格选抓取点和间隙，用任务定义弄清终态要满足什么",
+   "level": "plan",
+   "category": "plan",
+   "category_zh": "通用规划",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [
+    "只属于全信息可行性测试；该模式本来就给任务源码和成功条件"
+   ],
+   "decision": null
+  },
+  {
+   "id": "hw-18",
+   "zh": "直线移动只检查机器人自己，要自己选不会碰的线段",
+   "level": "skill",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-19",
+   "zh": "只走了一部分时：读实际到达的位姿接着走，比如换手腕朝向或经过中间位姿",
+   "level": "skill",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-20",
+   "zh": "一轮的分析短一点，交回 JSON",
+   "level": "plan",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-21",
+   "zh": "已经有答案的查询和导出不要重复",
+   "level": "plan",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-22",
+   "zh": "本轮剩下的调用被跳过后：从实测状态重新规划",
+   "level": "plan",
+   "category": "plan",
+   "category_zh": "通用规划",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-23",
+   "zh": "工具出错而物理已经前进：先拍照再继续",
+   "level": "skill",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-24",
+   "zh": "程序里读实测状态，不要假设指令已经达成",
+   "level": "action",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-25",
+   "zh": "程序短一点，把要用的数放进 result；不看失败的长脚本浪费步数",
+   "level": "action",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-26",
+   "zh": "程序的典型写法：调用，看状态，不行就停下并报告",
+   "level": "action",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  },
+  {
+   "id": "hw-27",
+   "zh": "用程序做闭环：逐步逼近直到实测值满足条件；调整后重试夹取；连续搬放并每步检查",
+   "level": "skill",
+   "category": "tool",
+   "category_zh": "工具使用",
+   "status": "unverified",
+   "source": "hand-written",
+   "reason_written": "not recorded",
+   "flags_zh": [],
+   "decision": null
+  }
+ ],
+ "spans": [
+  {
+   "file": "MODEL_POLICY_MANUAL.txt",
+   "where": "",
+   "text": "Plan your own approach.",
+   "clean": "",
+   "delivery": "system",
+   "when": "model_backends!=disabled",
+   "when_zh": "SAM3 和 Contact-GraspNet 打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-01"
+   ]
+  },
+  {
+   "file": "MODEL_POLICY_MANUAL.txt",
+   "where": "",
+   "text": "Use actual controller_feedback for thresholds, actuator caps and missing channels.",
+   "clean": "controller_feedback lists thresholds, actuator caps and missing channels.",
+   "delivery": "system",
+   "when": "model_backends!=disabled",
+   "when_zh": "SAM3 和 Contact-GraspNet 打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-02"
+   ]
+  },
+  {
+   "file": "MODEL_POLICY_MANUAL.txt",
+   "where": "",
+   "text": "Finger closure, IK admission, holding estimates and motion completion do not establish a grasp. Verify lift-off, following the gripper and stability from current observations. Verify placement after release and retreat; the object must remain stable.",
+   "clean": "",
+   "delivery": "system",
+   "when": "model_backends!=disabled",
+   "when_zh": "SAM3 和 Contact-GraspNet 打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-03",
+    "hw-04"
+   ]
+  },
+  {
+   "file": "MODEL_POLICY_MANUAL.txt",
+   "where": "",
+   "text": "Inspect the published previews; candidate order is not a success probability.",
+   "clean": "Candidate order is not a success probability.",
+   "delivery": "system",
+   "when": "model_backends!=disabled",
+   "when_zh": "SAM3 和 Contact-GraspNet 打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-05"
+   ]
+  },
+  {
+   "file": "POLICY_MANUAL.txt",
+   "where": "",
+   "text": "Plan your own approach.",
+   "clean": "",
+   "delivery": "system",
+   "when": "model_backends=disabled",
+   "when_zh": "SAM3 和 Contact-GraspNet 关闭时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-01"
+   ]
+  },
+  {
+   "file": "POLICY_MANUAL.txt",
+   "where": "",
+   "text": "Use actual controller_feedback for thresholds, actuator caps and missing channels.",
+   "clean": "controller_feedback lists thresholds, actuator caps and missing channels.",
+   "delivery": "system",
+   "when": "model_backends=disabled",
+   "when_zh": "SAM3 和 Contact-GraspNet 关闭时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-02"
+   ]
+  },
+  {
+   "file": "POLICY_MANUAL.txt",
+   "where": "",
+   "text": "Finger closure, IK admission, holding estimates and motion completion do not establish a grasp. Verify lift-off, following the gripper and stability from current observations. Verify placement after release and retreat; the object must remain stable.",
+   "clean": "",
+   "delivery": "system",
+   "when": "model_backends=disabled",
+   "when_zh": "SAM3 和 Contact-GraspNet 关闭时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-03",
+    "hw-04"
+   ]
+  },
+  {
+   "file": "PRIVILEGED_MANUAL.txt",
+   "where": "",
+   "text": "You may use it as much as you like instead of estimating geometry from RGB-D. Physical contact, grasp retention and placement still have to be achieved and verified by actions.",
+   "clean": "",
+   "delivery": "system",
+   "when": "privileged_scene_info",
+   "when_zh": "空间坐标开放模式",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-06"
+   ]
+  },
+  {
+   "file": "REACH_MANUAL.txt",
+   "where": "",
+   "text": "Use it before planning low, far or awkward targets instead of repeated trial move_pose requests.",
+   "clean": "",
+   "delivery": "system",
+   "when": "reach_map_tool",
+   "when_zh": "够得着范围工具打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-07"
+   ]
+  },
+  {
+   "file": "THIN_OBJECT_MANUAL.txt",
+   "where": "",
+   "text": "Use it before planning low or far targets instead of trial-and-error move_pose requests.",
+   "clean": "",
+   "delivery": "system",
+   "when": "thin_object_tools",
+   "when_zh": "薄物体工具打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-07"
+   ]
+  },
+  {
+   "file": "THIN_OBJECT_MANUAL.txt",
+   "where": "",
+   "text": "Thin flat items (cloth, sheets, paper) cannot be pinched with the fingertips resting on top of them: the jaws must close with the fingertips at or slightly below the item's mid-plane, i.e. touching the support. surface_pinch performs open, approach, press, close and lift with fingertip-support contact permitted. Edges, corners, cuffs, hems and existing wrinkles give the jaws material to close on; a raised or loose region is easier than a taut flat one.",
+   "clean": "surface_pinch performs open, approach, press, close and lift with fingertip-support contact permitted.",
+   "delivery": "system",
+   "when": "thin_object_tools",
+   "when_zh": "薄物体工具打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-08"
+   ]
+  },
+  {
+   "file": "THIN_OBJECT_MANUAL.txt",
+   "where": "",
+   "text": "- Lift slowly and a short distance first; check in fresh RGB-D that the item rose and follows the gripper before carrying it. Retry with deeper press_m or a different edge point when the jaws close empty.",
+   "clean": "",
+   "delivery": "system",
+   "when": "thin_object_tools",
+   "when_zh": "薄物体工具打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-09"
+   ]
+  },
+  {
+   "file": "THIN_OBJECT_MANUAL.txt",
+   "where": "",
+   "text": "One arm can hold an item down or keep it spread while the other moves another part; release only after lowering.",
+   "clean": "",
+   "delivery": "system",
+   "when": "thin_object_tools",
+   "when_zh": "薄物体工具打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-10"
+   ]
+  },
+  {
+   "file": "THIN_OBJECT_MANUAL.txt",
+   "where": "",
+   "text": "- Deformable items keep moving after contact; observe after waits before judging.",
+   "clean": "",
+   "delivery": "system",
+   "when": "thin_object_tools",
+   "when_zh": "薄物体工具打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-11"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "notes",
+   "text": "; use it instead of move_to/move_pose when holding something",
+   "clean": "",
+   "delivery": "system",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "f2d6256 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-14"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "notes",
+   "text": "; use it instead of one long move_to/move_pose when holding something",
+   "clean": "",
+   "delivery": "system",
+   "when": "line_motion off",
+   "when_zh": "关掉直线移动时",
+   "first_seen": "f2d6256 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-14"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "notes",
+   "text": ": compare with remaining_native_control_ticks in the latest observation",
+   "clean": "",
+   "delivery": "system",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "11fb65a 2026-11-13",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-13"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "definitions",
+   "text": "; verify following from fresh RGB-D",
+   "clean": "",
+   "delivery": "tool_definition",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "f2d6256 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-03"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "definitions",
+   "text": "Whether an error matters is your decision: correct it now, fold it into the next move, or accept it.",
+   "clean": "",
+   "delivery": "tool_definition",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "11fb65a 2026-11-13",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-12"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "definitions",
+   "text": ": judge it from fresh RGB-D",
+   "clean": "",
+   "delivery": "tool_definition",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "11fb65a 2026-11-13",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-04"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "carry_to",
+   "text": "; verify from fresh RGB-D that the object is still held",
+   "clean": "",
+   "delivery": "tool_result",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "f2d6256 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-03"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "grasp_and_verify",
+   "text": "— verify the object left its support and follows the gripper in fresh RGB-D",
+   "clean": "",
+   "delivery": "tool_result",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "f2d6256 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-03"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "lost_abort",
+   "text": "Locate the object (observe / scene_truth) before doing anything else.",
+   "clean": "",
+   "delivery": "tool_result",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "ee5346d 2026-11-11",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-15"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "place_and_release",
+   "text": ": lift, correct target_xy / tilt, or pass a larger max_contact_above_floor_m if releasing here is intended",
+   "clean": "",
+   "delivery": "tool_result",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "11fb65a 2026-11-13",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-16"
+   ]
+  },
+  {
+   "file": "composite_tools.py",
+   "where": "place_and_release",
+   "text": ": verify the object stays placed in fresh RGB-D",
+   "clean": "",
+   "delivery": "tool_result",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "f2d6256 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-04"
+   ]
+  },
+  {
+   "file": "formal_cli.py",
+   "where": "todos_note",
+   "text": ": call it once early",
+   "clean": "",
+   "delivery": "system",
+   "when": "scene_truth_todos",
+   "when_zh": "全信息可行性测试",
+   "first_seen": "a8709c0 2026-11-10",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-17"
+   ]
+  },
+  {
+   "file": "formal_cli.py",
+   "where": "todos_note",
+   "text": "Use the meshes to choose grasp points, working faces of tools, hole and slot positions and clearances, and the task definition to know exactly what the end state must satisfy.",
+   "clean": "",
+   "delivery": "system",
+   "when": "scene_truth_todos",
+   "when_zh": "全信息可行性测试",
+   "first_seen": "a8709c0 2026-11-10",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-17"
+   ]
+  },
+  {
+   "file": "formal_cli.py",
+   "where": "line_motion_note",
+   "text": ": read the pose reached and continue from it, for example with a different wrist orientation or through an intermediate pose",
+   "clean": "",
+   "delivery": "system",
+   "when": "line_motion",
+   "when_zh": "直线移动打开时（默认）",
+   "first_seen": "a8709c0 2026-11-10",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-19"
+   ]
+  },
+  {
+   "file": "formal_cli.py",
+   "where": "line_motion_note",
+   "text": ", so choose segments that are clear",
+   "clean": "",
+   "delivery": "system",
+   "when": "line_motion",
+   "when_zh": "直线移动打开时（默认）",
+   "first_seen": "a8709c0 2026-11-10",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-18"
+   ]
+  },
+  {
+   "file": "formal_cli.py",
+   "where": "policy_input",
+   "text": ": do not repeat a query or an export whose answer you already have",
+   "clean": "",
+   "delivery": "system",
+   "when": "default",
+   "when_zh": "默认",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-21"
+   ]
+  },
+  {
+   "file": "formal_cli.py",
+   "where": "policy_input",
+   "text": ", so keep the analysis of one round short and return the JSON reply",
+   "clean": "",
+   "delivery": "system",
+   "when": "default",
+   "when_zh": "默认",
+   "first_seen": "3cceb14 2026-11-11",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-20"
+   ]
+  },
+  {
+   "file": "formal_worker.py",
+   "where": "main",
+   "text": "; re-plan from the measured state",
+   "clean": "",
+   "delivery": "tool_result",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "f2d6256 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-22"
+   ]
+  },
+  {
+   "file": "formal_worker.py",
+   "where": "main",
+   "text": "; observe before continuing",
+   "clean": "",
+   "delivery": "tool_result",
+   "when": "toolset=composite",
+   "when_zh": "现有工具（默认）",
+   "first_seen": "f2d6256 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-23"
+   ]
+  },
+  {
+   "file": "pinch_tools.py",
+   "where": "surface_pinch",
+   "text": "Measured feedback only. Verify lift-off and following from fresh RGB-D; closure is not a grasp.",
+   "clean": "Measured feedback only; closure is not a grasp.",
+   "delivery": "tool_result",
+   "when": "thin_object_tools",
+   "when_zh": "薄物体工具打开时",
+   "first_seen": "064c093 2026-11-09",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-09"
+   ]
+  },
+  {
+   "file": "program_tools.py",
+   "where": "definitions",
+   "text": "Use it for closed loops: step toward a pose until a measured value (finger positions, pose error) satisfies your condition; retry a grasp with adjusted poses; pick, carry and place several objects in sequence, checking each result before the next step. Tool results inside the program are exactly as reliable as when you call the tools yourself: check execution_status / reached / grip_state before continuing, and stop the program (leave the loop) when a step fails.",
+   "clean": "",
+   "delivery": "tool_definition",
+   "when": "program_tool",
+   "when_zh": "程序工具打开时（默认）",
+   "first_seen": "a8709c0 2026-11-10",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-26",
+    "hw-27"
+   ]
+  },
+  {
+   "file": "program_tools.py",
+   "where": "definitions",
+   "text": ", so keep `result` up to date as you go",
+   "clean": "",
+   "delivery": "tool_definition",
+   "when": "program_tool",
+   "when_zh": "程序工具打开时（默认）",
+   "first_seen": "78264f6 2026-11-13",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-25"
+   ]
+  },
+  {
+   "file": "program_tools.py",
+   "where": "notes",
+   "text": "Typical pattern: r = call(\"move_pose\", {...}); st = status(r); if not st[\"ok\"]: stop and report st.",
+   "clean": "Syntax: r = call(\"move_pose\", {...}); st = status(r).",
+   "delivery": "system",
+   "when": "program_tool",
+   "when_zh": "程序工具打开时（默认）",
+   "first_seen": "11fb65a 2026-11-13",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-26"
+   ]
+  },
+  {
+   "file": "program_tools.py",
+   "where": "notes",
+   "text": "Read the measured state from the result (action_result.result.after.<arm>.pose_xyz_xyzw, gripper_finger_qpos) rather than assuming the command was met. Keep programs short and put the numbers you need into `result`; long open-loop scripts that ignore failures waste the simulation tick budget.",
+   "clean": "The measured state after an action is under action_result.result.after.<arm> (pose_xyz_xyzw, gripper_finger_qpos).",
+   "delivery": "system",
+   "when": "program_tool",
+   "when_zh": "程序工具打开时（默认）",
+   "first_seen": "a8709c0 2026-11-10",
+   "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
+   "items": [
+    "hw-24",
+    "hw-25"
+   ]
+  }
+ ],
+ "not_advice": [
+  {
+   "file": "THIN_OBJECT_MANUAL.txt",
+   "text": "and manipulation notes",
+   "clean": "",
+   "note_zh": "标题里的半句，不算建议"
+  }
+ ],
+ "upstream": [
+  {
+   "source": "ORA tool definitions",
+   "pair": [
+    "; inspect actual execution feedback",
+    ""
+   ],
+   "registered_pending_user_zh": "是否一并登记等用户定"
+  },
+  {
+   "source": "ORA tool definitions",
+   "pair": [
+    "Inspect actual execution feedback.",
+    ""
+   ],
+   "registered_pending_user_zh": "是否一并登记等用户定"
+  },
+  {
+   "source": "ORA tool definitions",
+   "pair": [
+    "Inspect alternatives and current previews;",
+    "Masks are estimates."
+   ],
+   "registered_pending_user_zh": "是否一并登记等用户定"
+  },
+  {
+   "source": "ORA tool definitions",
+   "pair": [
+    "masks are estimates.",
+    ""
+   ],
+   "registered_pending_user_zh": "是否一并登记等用户定"
+  },
+  {
+   "source": "ORA tool definitions",
+   "pair": [
+    "Inspect complete poses and previews.",
+    ""
+   ],
+   "registered_pending_user_zh": "是否一并登记等用户定"
+  },
+  {
+   "source": "ORA tool definitions",
+   "pair": [
+    "Query measured terminal results and verify retention visually.",
+    ""
+   ],
+   "registered_pending_user_zh": "是否一并登记等用户定"
+  },
+  {
+   "source": "ORA tool definitions",
+   "pair": [
+    "; use only after its current orientation is already suitable",
+    ""
+   ],
+   "registered_pending_user_zh": "是否一并登记等用户定"
+  },
+  {
+   "source": "ORA tool definitions",
+   "pair": [
+    "; use rotate_pitch, rotate_wrist or move_pose before this call when orientation must change",
+    ""
+   ],
+   "registered_pending_user_zh": "是否一并登记等用户定"
+  }
+ ]
+}
