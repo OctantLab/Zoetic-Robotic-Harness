@@ -1,4 +1,7 @@
-"""Codex-format review video (1280x960, 56 px time bar, libx265, 1x simulation time) at CRF 18 (Codex CRF 24 relaxed)."""
+"""Codex-format review video (1280x960, 56 px time bar, 1x simulation time) at CRF 18 (Codex CRF 24 relaxed).
+
+Codec: H.264 (libx264) by default from v0.4.33 (user 2026-11-15: "视频合成为H264格式"; plays in every browser).
+REVIEW_VIDEO_CODEC=hevc gives the HEVC (libx265, hvc1) files of v0.4.32 and earlier."""
 import json,os,subprocess,sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -6,6 +9,13 @@ from PIL import Image,ImageDraw,ImageFont
 _BIN = Path(__file__).resolve().parents[3] / ".tools/cuda128/bin"
 FF = str(_BIN / "ffmpeg")
 FP = str(_BIN / "ffprobe")
+import os as _os
+CODECS={'h264':(['-c:v','libx264','-preset','fast'],[],'H.264 libx264'),
+        'hevc':(['-c:v','libx265','-preset','fast','-tag:v','hvc1'],['-x265-params','log-level=error'],'HEVC libx265')}
+def codec():
+    name=_os.environ.get('REVIEW_VIDEO_CODEC','h264').lower()
+    if name not in CODECS:raise ValueError('REVIEW_VIDEO_CODEC must be h264 or hevc')
+    return name
 FONT='/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
 W,H,BAR=1280,960,56
 def compose(job):
@@ -63,7 +73,8 @@ def run(run):
         mapping.append({'frame':i,'source_frame_index':r['frame_index'],'action_id':r['action_id'],'sim_time_s':r['sim_time_s'],'project_s':round(r['captured_unix_s']-t0,3)})
     with ProcessPoolExecutor(14) as ex:list(ex.map(compose,jobs,chunksize=64))
     timeline=sum(holds);inside=sum(h for i,h in enumerate(holds) if i+1<len(rows) and rows[i+1]['action_id']==rows[i]['action_id'])
-    report={'format':'Codex review standard: 1280x960, 56 px bottom time bar, HEVC libx265, motion_only at 1x simulation time',
+    kind=codec();encoder,extra,label=CODECS[kind]
+    report={'format':f'Codex review standard: 1280x960, 56 px bottom time bar, {label}, motion_only at 1x simulation time','codec':kind,
         'time_rule':'inside an action every frame is shown for the simulated time until the next frame; %.1f s between actions; waiting between actions is left out'%BETWEEN_ACTIONS_S,
         'frames':len(rows),'simulated_seconds_inside_actions':round(inside,3),'timeline_seconds':round(timeline,3),'videos':[]}
     for cam in ('head','left_wrist','right_wrist'):
@@ -72,14 +83,14 @@ def run(run):
             f.write('ffconcat version 1.0\n')
             for i,r in enumerate(rows):f.write(f"file '{fr}/{cam}-{i:06d}.jpg'\nduration {r['_d']:.6f}\n")
             f.write(f"file '{fr}/{cam}-{len(rows)-1:06d}.jpg'\n")
-        base=['-safe','0','-f','concat','-i',str(concat),'-vf','fps=25','-fps_mode','cfr','-c:v','libx265','-preset','fast','-tag:v','hvc1','-video_track_timescale','250000','-pix_fmt','yuv420p']
+        base=['-safe','0','-f','concat','-i',str(concat),'-vf','fps=25','-fps_mode','cfr',*encoder,'-video_track_timescale','250000','-pix_fmt','yuv420p']
         # Codex delivery used CRF 24; compression relaxed one step (CRF -6 ~ 2x bitrate) per user.
         final=out/f'{cam}-motion-only.mp4'
-        subprocess.run([FF,'-v','error','-y',*base,'-crf','18','-x265-params','log-level=error',str(final)],check=True)
+        subprocess.run([FF,'-v','error','-y',*base,'-crf','18',*extra,str(final)],check=True)
         dec=subprocess.run([FF,'-v','error','-i',str(final),'-f','null','-'],capture_output=True,text=True)
         seconds=float(probe(final)['duration'])
         # the encoded length must equal the timeline it was built from (a constant-rate video rounds to whole frames)
-        report['videos'].append({'camera':cam,'file':final.name,'crf':18,'fps':25,'codex_reference_crf':24,
+        report['videos'].append({'camera':cam,'file':final.name,'codec':kind,'crf':18,'fps':25,'codex_reference_crf':24,
             'bitrate_bps':int(bitrate(final)),'fully_decoded':dec.returncode==0 and not dec.stderr.strip(),
             'video_seconds':round(seconds,3),'timeline_seconds':round(timeline,3),
             'duration_matches_timeline':abs(seconds-timeline)<=max(.25,.005*timeline)})

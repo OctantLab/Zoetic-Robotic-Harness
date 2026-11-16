@@ -18,5 +18,5 @@ size = sum(f.stat().st_size for f in files)
 (r/'motion-frames-deletion.json').write_text(json.dumps({'authorized_by': 'user 2026-11-05', 'time': time.time(), 'deleted_files': len(files), 'bytes': size,
     'timeline_frames': n, 'merged_frames_est_at_25fps': max(0, n-(round(span*25)+1)),
     'videos_sha256': {v['camera']: hashlib.sha256((r/'review-video'/v['file']).read_bytes()).hexdigest() for v in vids},
-    'limitation': 'lossy HEVC CRF18, 25 fps CFR at 1x sim time; denser source frames merged; pixels not recoverable'}, indent=1))
+    'limitation': 'lossy %s CRF18, 25 fps CFR at 1x sim time; denser source frames merged; pixels not recoverable' % {'h264': 'H.264', 'hevc': 'HEVC'}.get(vids[0].get('codec'), 'HEVC')}, indent=1))
 shutil.rmtree(mf); print('deleted', r, size)

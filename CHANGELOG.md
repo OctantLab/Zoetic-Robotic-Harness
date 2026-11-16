@@ -1,5 +1,18 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.33 — 2026-11-15 (review videos are H.264)
+
+User, 2026-11-15, on the post-run steps of the six-scene comparison: "记得视频合成为H264格式". 记录与检查 (M14).
+
+- `tools/render_review_video.py`: the three review videos of a run are encoded with libx264 (CRF 18, preset fast, 25 fps,
+  1280x960 with the time bar, motion_only at 1x simulation time: all unchanged). `REVIEW_VIDEO_CODEC=hevc` gives the
+  libx265 / hvc1 files of v0.4.32 and earlier. `video-report.json` carries `codec`.
+- `tools/delete_motion_frames.py`: the deletion record names the codec actually used.
+- Rule this replaces, told to the user: AGENTS.md "视频统一H265/MP4" and the saved review-video format (libx265). Files
+  of earlier runs are not re-encoded.
+- Nothing a task run executes was changed; the harness code is that of v0.4.32.
+- Checked: offline test (`test_v0433.py`), and one real run re-rendered into a scratch copy (see COORDINATION.md).
+
 ## v0.4.32 — 2026-11-15 (fixes for the Codex review of v0.4.31)
 
 User, 2026-11-15: "请阅读codex检查以后的问题，检查是否属实，然后修复。" Review:
