@@ -29,3 +29,13 @@ def test_arms_home_is_listed_apart(tmp_path):
 def test_object_condition_not_held(tmp_path):
     s = ct.row(_run(tmp_path, [('is_A_in_B', 0.), ('all_robot_back_to_origin', None)], 0.))['original_scoring']
     assert s['object_conditions_not_held'] == ['is_A_in_B'] and not s['only_arms_home_missing']
+
+
+def test_either_or_condition_is_read(tmp_path):
+    run = _run(tmp_path, [('is_A_on_B', 1.)], 0.); path = run/'private-offline-evaluation.json'; data = json.loads(path.read_text())
+    data['original_conditions_still_unmet']['explained']['sequential_groups'][0]['conditions'] += [
+        {'any_of': [{'condition': 'in_circle {}', 'last_value': 0.}, {'condition': 'in_box {}', 'last_value': 0.}]},
+        {'condition': 'all_robot_back_to_origin {}', 'last_value': None}]
+    path.write_text(json.dumps(data)); s = ct.row(run)['original_scoring']
+    assert s['object_conditions_not_held'] == ['in_circle or in_box'] and not s['only_arms_home_missing']
+    assert s['never_evaluated'] == ['all_robot_back_to_origin']

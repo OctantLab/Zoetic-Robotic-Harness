@@ -40,13 +40,17 @@ def conditions(evaluation):
     """Conditions of the original scoring that were still listed at the end: (name, held on its last evaluation)."""
     explained = (evaluation.get('original_conditions_still_unmet') or {}).get('explained') or {}
     out = []
+
+    def name(c): return str(c.get('condition', '')).split(' ')[0]
     for key in ('sequential_groups', 'triggered', 'at_the_end'):
         for item in explained.get(key) or []:
             for c in item.get('conditions') or []:
-                value = c.get('last_value')
-                out.append({'condition': str(c.get('condition', '')).split(' ')[0], 'where': key,
-                            'held_at_last_evaluation': None if value is None else value > 0,
-                            'first_tick_positive': c.get('first_tick_positive')})
+                members = c.get('any_of') or [c]      # an either-or entry holds when any of its members holds
+                values = [m.get('last_value') for m in members]; known = [v for v in values if v is not None]
+                firsts = [m.get('first_tick_positive') for m in members if m.get('first_tick_positive') is not None]
+                out.append({'condition': ' or '.join(name(m) for m in members), 'where': key,
+                            'held_at_last_evaluation': None if not known else any(v > 0 for v in known),
+                            'evaluated': bool(known), 'first_tick_positive': min(firsts) if firsts else None})
     return out
 
 
@@ -77,6 +81,7 @@ def row(run):
     run = Path(run); config = _json(run/'config.json', {}); report = _json(run/'trial-report.json', {})
     evaluation = _json(run/'private-offline-evaluation.json', {}); ledger = (_json(run/'ledger'/'index.json', {}) or {}).get('totals') or {}
     listed = conditions(evaluation); unmet = [c['condition'] for c in listed if c['held_at_last_evaluation'] is not True]
+    never = [c['condition'] for c in listed if not c['evaluated']]
     names, status = tool_calls(run); rounds, checks = self_checks(run)
     measure = spatial_measure.measure(run)['summary'] if (run/'private-physics.jsonl.gz').is_file() else None
     reward = evaluation.get('original_reward'); reward = reward[0] if isinstance(reward, list) and reward else reward
@@ -86,7 +91,7 @@ def row(run):
             'switches': {'depth_camera': config.get('depth_camera', True), 'privileged_scene_info': bool(config.get('privileged_scene_info')),
                          'model_backends': config.get('model_backends'), 'single_run_memory_hindsight': bool(config.get('single_run_memory_hindsight'))},
             'original_scoring': {'reward': reward, 'final_task_condition': evaluation.get('original_final_task_condition'),
-                                 'conditions_listed_at_end': listed, 'not_held': unmet,
+                                 'conditions_listed_at_end': listed, 'not_held': unmet, 'never_evaluated': never,
                                  'object_conditions_not_held': [c for c in unmet if c != HOME],
                                  'only_arms_home_missing': bool(unmet) and all(c == HOME for c in unmet),
                                  'first_tick_all_met': evaluation.get('first_tick_all_condition_groups_met'),
