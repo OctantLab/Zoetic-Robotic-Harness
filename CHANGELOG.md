@@ -1,5 +1,11 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.38 — 2026-11-16 (fill_egg_holder: the accepted unsettled layout is no longer marked ended)
+
+- 仿真与机器人 (M10), `adapter.py`: the original stability check also sets the episode to failed and ended; with
+  `accept_unsettled_layout` both marks are cleared, otherwise every action was refused ("officially terminated episode",
+  check `fill_egg_holder/acceptance-5e559e1d`, layout 64). `test_v0423.py` text pin follows v0.4.37.
+
 ## v0.4.37 — 2026-11-16 (batch preparation: run all rounds, fluid on CPU physics, fill_egg_holder starts unsettled)
 
 User 2026-11-16. New tests: `robodojo_generic/test_v0437.py`.

@@ -206,7 +206,10 @@ def install_stability_diagnostic(output_root):
         # layout did not come to rest; the measured result is kept in the diagnostic and the run starts with the objects as they are.
         accepted=bool(ACCEPT_UNSETTLED_LAYOUT) and not (result[0] and 0 not in result[1])
         (output_root/'layout-stability-diagnostic.json').write_text(json.dumps(private_marker.tag({'result':str(result),'accepted_although_not_settled':accepted,'table_info':str(self.table_info[0]),'actors':rows},'layout_stability'),indent=1))
-        if accepted:return True,[]
+        if accepted:
+            # the original check also marks the episode as failed and ended (layout_manager.py: env.success False, env.end_flag True)
+            env.success[0]=True;env.end_flag[0]=False
+            return True,[]
         return result
     LayoutManager.check_layout_stability=wrapped;LayoutManager._b601_stability_diag=True
 

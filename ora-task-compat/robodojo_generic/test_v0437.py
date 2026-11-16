@@ -10,7 +10,7 @@ def test_wiring():
     assert "config['run_all_rounds']=True;config['task_time_limit']={'rule':'none','chosen_by':'--run-all-rounds'};config['policy_time_limit_s']=None" in launch
     assert "needs_gpu=bool(sections.get('Garment'))" in launch and "layout has fluid: RoboDojo creates fluid objects only under CPU physics" in launch
     assert "not rejected and not ALL_ROUNDS:reason='model_stopped'" in worker and "or 10**9" in worker
-    assert "if accepted:return True,[]" in adapter and "'accepted_although_not_settled':accepted" in adapter
+    assert "env.success[0]=True;env.end_flag[0]=False" in adapter and "'accepted_although_not_settled':accepted" in adapter
 
 
 def test_no_limit_rule_exists():
