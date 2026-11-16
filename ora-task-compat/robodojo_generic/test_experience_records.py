@@ -53,7 +53,8 @@ def make_run(tmp_path):
 
 def test_one_record_per_round_with_the_eight_parts(tmp_path):
     records, summary = R.build(make_run(tmp_path))
-    assert summary == {'rounds': 2, 'receipts': 3, 'receipts_not_linked': 0}
+    assert summary == {'rounds': 2, 'receipts': 3, 'receipts_not_linked': 0, 'receipts_joined_by_action_id': 0, 'receipts_joined_by_control_steps': 3,
+                       'receipts_ending_after_their_call': [], 'records_needing_coordinate_review': 0}      # v0.4.32 added the last four
     first, second = records
     for part in ('situation', 'task', 'subtask', 'target_state', 'constraints', 'motion', 'execution', 'effect'): assert part in first
     assert first['situation']['observation_id'] == 'obs-a' and first['situation']['control_steps_left'] == ALLOWED
@@ -138,7 +139,8 @@ def test_the_three_extra_report_fields_fill_the_gaps(tmp_path):
 def test_write_puts_both_files_in_the_folder_and_can_be_repeated(tmp_path):
     run = make_run(tmp_path); out = run / 'experience-records'
     first = R.write(run, out); second = R.write(run, out)
-    assert first == second == {'rounds': 2, 'receipts': 3, 'receipts_not_linked': 0, 'coordinates_kept': False, 'schema': R.SCHEMA}
+    assert first == second == {'rounds': 2, 'receipts': 3, 'receipts_not_linked': 0, 'receipts_joined_by_action_id': 0, 'receipts_joined_by_control_steps': 3,
+                               'receipts_ending_after_their_call': [], 'records_needing_coordinate_review': 0, 'coordinates_kept': False, 'schema': R.SCHEMA}
     assert len((out / 'records.jsonl').read_text().splitlines()) == 2 and (out / 'records.zh.md').read_text().startswith('# 经验记录')
     assert sorted(p.name for p in out.iterdir()) == ['records.jsonl', 'records.zh.md']                 # no temporary file left behind
 

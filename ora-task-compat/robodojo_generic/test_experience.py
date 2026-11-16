@@ -233,7 +233,7 @@ def test_digest_ingest_export_only_public_and_only_approved(root, tmp_path, monk
     text = (library / 'batches' / 'b1' / 'digests' / 'push_T--smoke-bbbb0002.md').read_text()
     assert '## round 0' in text and 'no_motion [ik_failed:move]' in text and 'OFFLINE-SCORE' not in text
     candidates = tmp_path / 'c.json'
-    candidates.write_text(json.dumps([lesson(), lesson(id='general_planning/b601/bad', do_en='Go to [0.1, 0.2, 0.9].')]))
+    X.write(candidates, json.dumps([lesson(), lesson(id='general_planning/b601/bad', do_en='Go to [0.1, 0.2, 0.9].')]))      # replace, never rewrite in place (FUSE)
     report = L.ingest(root, library, 'b1', [candidates])
     assert report['added'] == ['general_planning/b601/look-after-each-move'] and [r['id'] for r in report['refused']] == ['general_planning/b601/bad']
     lessons, _, sources = L.read_library(library)
@@ -243,7 +243,7 @@ def test_digest_ingest_export_only_public_and_only_approved(root, tmp_path, monk
     make_run(root, 'deposit_coin', 'formal-ffff0006', many(3, lambda: action('reached')), harness_release='0.4.24')
     make_run(root, 'deposit_coin', 'formal-ffff0007', many(3, lambda: action('reached')), harness_release='0.4.24')
     L.write_digests(root, library, 'b2', ['deposit_coin/formal-ffff0006', 'deposit_coin/formal-ffff0007'])
-    candidates.write_text(json.dumps([lesson(evidence=[{'run': 'deposit_coin/formal-ffff0006', 'round': 0}, {'run': 'deposit_coin/formal-ffff0007', 'round': 2}])]))
+    X.write(candidates, json.dumps([lesson(evidence=[{'run': 'deposit_coin/formal-ffff0006', 'round': 0}, {'run': 'deposit_coin/formal-ffff0007', 'round': 2}])]))
     second = L.ingest(root, library, 'b2', [candidates])
     assert second['status_changes'] == [{'id': 'general_planning/b601/look-after-each-move', 'from': 'candidate', 'to': 'recurring'}]
     X.build(root, tmp_path / 'out', name='t')

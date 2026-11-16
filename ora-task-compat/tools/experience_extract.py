@@ -73,9 +73,20 @@ ROBOT_ZH = {'b601': 'B601', 'arx_x5': 'ARX X5'}
 
 
 # --- reading task runs -----------------------------------------------------------------------------------------------
-def load(path, default=None):
-    try: return json.loads(Path(path).read_text())
-    except (OSError, ValueError): return default
+class UnreadableFile(ValueError):
+    """A file that exists but cannot be read or parsed. Never treated as empty: the caller stops and writes nothing."""
+
+
+def load(path, default=None, kind=None):
+    """A missing file is ``default`` (a new library, an optional file). A file that exists but cannot be read or parsed
+    raises ``UnreadableFile`` naming the path (v0.4.32; before, it was silently ``default`` and could be overwritten).
+    ``kind`` (list or dict) also refuses a file that parses to another type."""
+    path = Path(path)
+    if not path.exists(): return default
+    try: data = json.loads(path.read_text())
+    except (OSError, ValueError) as error: raise UnreadableFile(f'cannot read {path}: {error}') from error
+    if kind is not None and not isinstance(data, kind): raise UnreadableFile(f'{path}: expected a JSON {kind.__name__}, found {type(data).__name__}')
+    return data
 
 
 def information_mode(config):
@@ -609,12 +620,17 @@ def main(argv=None):
     pick.add_argument('--mode', required=True, choices=('sensor_only',) + DIRECT_READ); pick.add_argument('--task'); pick.add_argument('--layout', type=int)
     pick.add_argument('--tools')
     args = parser.parse_args(argv)
+    try: return run_command(args)
+    except UnreadableFile as error: raise SystemExit(f'stopped, nothing written: {error}')
+
+
+def run_command(args):
     if args.command == 'build':
         out = Path(args.out) if args.outside_container else container_path(args.out)
         manifest, cards, _ = build(args.root, out, args.name, args.since, ('model', 'script') if args.include_scripted else ('model',))
         print(json.dumps({'dataset': str(out / manifest['name']), **manifest['counts']}, indent=1, ensure_ascii=False))
     else:
-        folder = Path(args.dataset); cards = load(folder / 'cards.json', []); sources = {s['ref']: s for s in load(folder / 'sources.json', [])}
+        folder = Path(args.dataset); cards = load(folder / 'cards.json', [], list); sources = {s['ref']: s for s in load(folder / 'sources.json', [], list)}
         kept, held = select(cards, args.robot, args.mode, args.task, args.layout, args.tools.split(',') if args.tools else None, sources)
         print(json.dumps({'given': [c['id'] for c in kept], 'held_back': held}, indent=1, ensure_ascii=False))
 

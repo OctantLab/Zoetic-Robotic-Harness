@@ -50,8 +50,30 @@ REPORT_FIELDS = ('previous_result', 'observation', 'judgement', 'uncertainty', '
 # Wording that would tell a model how it is scored. A lesson containing it is not refused (the user decided on 2026-11-13
 # that such knowledge may reach a model through long-term memory only) but it is flagged and needs the user's approval.
 SCORING_WORDS = re.compile(r'\b(scor\w*|reward\w*|benchmark\w*|evaluat\w*|success (condition|criteri\w+)|graded|grader)\b|评分|得分|成功条件|评测|判定为成功', re.I)
-# Scene coordinates: a bracketed or parenthesised group of two or more numbers, or an axis written with a value.
-COORDINATES = re.compile(r'[\[(]\s*-?\d+(\.\d+)?\s*(,\s*-?\d+(\.\d+)?\s*)+[\])]|\b[xyz]\s*[=≈:]\s*-?\d')
+# Scene coordinates in free text (v0.4.32, after the v0.4.31 review found "table z approximately 0.7655 m" passing):
+#   a bracketed or parenthesised group of two or more numbers, scientific notation included: [0.1, 2e-1], (320, 240)
+#   three or more decimals in a row without brackets: 0.12, -0.23, 0.84
+#   an axis (x y z u v, or x/y, xyz, uv) followed by a value, with or without connecting words and a unit:
+#     z=0.78, z approximately 0.7655 m, y near -0.188 m, u 320, x/y of about 0.1 / 0.2, z 约 0.77 米
+# Robot readings such as finger opening, joint names or control-step counts have no axis letter and do not match.
+_NUM = r'[-+−]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
+_DEC = r'[-+−]?\d*\.\d+(?:[eE][-+]?\d+)?'
+_UNIT = r'(?:\s*(?:mm|cm|m|px|pixels?|met(?:er|re)s?)\b|\s*(?:毫米|厘米|米|像素))?'
+_AXIS = r'(?<![A-Za-z0-9_.\-])(?:xyz|xy|uv|[xyzuv])(?:\s*[,/]\s*[xyzuv])*(?:[-\s]*(?:coordinates?|axis|values?|positions?))?(?![A-Za-z0-9_])'
+_CONNECT = r'(?:[=≈≃~:]|\b(?:is|was|of|at|near|around|about|approx(?:imately|\.)?|roughly|close\s+to|between|from)\b|约|大约|为|是|在)'
+COORDINATE_PATTERNS = (
+    rf'[\[(]\s*{_NUM}\s*(?:,\s*{_NUM}\s*)+[\])]{_UNIT}',
+    rf'(?<![A-Za-z0-9_.]){_DEC}(?:\s*,\s*{_DEC}){{2,}}{_UNIT}',
+    rf'{_AXIS}(?:\s*{_CONNECT}\s*|\s+){{1,4}}{_NUM}{_UNIT}(?:\s*(?:and|to|–|/)\s*{_NUM}{_UNIT})*',
+)
+COORDINATES = re.compile('|'.join(f'(?:{p})' for p in COORDINATE_PATTERNS), re.I)
+# Text that may still hold a position after COORDINATES was removed: an axis letter or a position word close to a number in
+# the same clause. Not removed (it also matches relative statements such as "position 30 mm above"); a record holding it
+# is marked needs_review instead of being called clean. Relative distances in these runs are mostly written in mm.
+COORDINATE_HINT = re.compile(rf'(?:(?<![A-Za-z0-9_.\-])[xyzuv](?![A-Za-z0-9_])|coordinat\w*|position\w*|locat(?:ed|ion)\w*|world|frame|pixel\w*|centroid|cent(?:er|re)\w*|坐标|位置|像素)'
+                             rf'[^\d\n.;,，；。]{{0,20}}?{_NUM}'
+                             rf'|\b(?:at|height|elevation|rim|surface|top)\b[^\d\n.;,，；。]{{0,12}}?{_DEC}\s*m\b'
+                             rf'|(?<![A-Za-z0-9_.])[-+−]?\d+\.\d{{3,}}\s*m\b', re.I)      # a metre value to the millimetre: "the 0.8766 m rim"
 
 
 # --- 1. digest ---------------------------------------------------------------------------------------------------------
@@ -164,19 +186,26 @@ def status_of(lesson, sources, decision=None):
 
 def read_library(library):
     library = Path(library)
-    lessons = {item['id']: item for item in X.load(library / 'lessons.json', []) or []}
-    return lessons, X.load(library / 'decisions.json', {}) or {}, {s['ref']: s for s in X.load(library / 'sources.json', []) or []}
+    # A missing file is a new library; a file that exists but does not parse stops here (X.UnreadableFile) before anything is written.
+    lessons = {item['id']: item for item in X.load(library / 'lessons.json', [], list)}
+    return lessons, X.load(library / 'decisions.json', {}, dict), {s['ref']: s for s in X.load(library / 'sources.json', [], list)}
 
 
 def ingest(root, library, batch, candidate_files):
     """Check the candidates of one batch and merge them. A candidate with the id of an existing lesson adds its
     evidence to that lesson (the wording of the existing lesson is kept; the new wording is listed in the summary)."""
     library = Path(library); lessons, decisions, sources = read_library(library)
-    for row in X.load(library / 'batches' / batch / 'runs.json', []) or []: sources[row['ref']] = row
+    for row in X.load(library / 'batches' / batch / 'runs.json', [], list): sources[row['ref']] = row
+    # every candidate file is read before anything is written: a missing or unreadable one stops the ingest
+    candidates = []
+    for file in candidate_files:
+        if not Path(file).is_file(): raise X.UnreadableFile(f'candidate file not found: {file}')
+        candidates.append((file, X.load(file, None, list)))
     before = {key: status_of(item, sources, decisions.get(key)) for key, item in lessons.items()}
     added, grown, refused, flagged = [], [], [], {}
-    for file in candidate_files:
-        for item in X.load(file, []) or []:
+    for file, items in candidates:
+        for item in items:
+            if not isinstance(item, dict): refused.append({'id': None, 'file': Path(file).name, 'errors': [f'not a JSON object: {type(item).__name__}']}); continue
             errors, flags = check_lesson(item, sources, root)
             if errors: refused.append({'id': item.get('id'), 'file': Path(file).name, 'errors': errors}); continue
             if flags: flagged[item['id']] = flags
@@ -194,7 +223,7 @@ def ingest(root, library, batch, candidate_files):
     moved = [{'id': key, 'from': before[key], 'to': item['status']} for key, item in lessons.items() if key in before and before[key] != item['status']]
     X.write(library / 'sources.json', json.dumps(sorted(sources.values(), key=lambda s: s['ref']), indent=1, ensure_ascii=False))
     X.write(library / 'lessons.json', json.dumps(sorted(lessons.values(), key=lambda l: (LESSON_LEVELS.index(l['level']), l['id'])), indent=1, ensure_ascii=False))
-    report = {'batch': batch, 'generated_unix_s': time.time(), 'task_runs': len(X.load(library / 'batches' / batch / 'runs.json', []) or []),
+    report = {'batch': batch, 'generated_unix_s': time.time(), 'task_runs': len(X.load(library / 'batches' / batch / 'runs.json', [], list)),
               'added': added, 'evidence_added_to': sorted(set(grown)), 'refused': refused, 'flagged': flagged, 'status_changes': moved,
               'library': dict(collections.Counter(f'{l["level"]}:{l["status"]}' for l in lessons.values()))}
     X.write(library / 'batches' / batch / 'ingest.json', json.dumps(report, indent=1, ensure_ascii=False))
@@ -252,10 +281,10 @@ def lesson_en(item):
 
 def export(library, dataset, robot, mode, task, layout, tools, out, include_unapproved=False):
     lessons, _, sources = read_library(library)
-    counted = X.load(Path(dataset) / 'cards.json', []) or []; counted_sources = {s['ref']: s for s in X.load(Path(dataset) / 'sources.json', []) or []}
+    counted = X.load(Path(dataset) / 'cards.json', [], list); counted_sources = {s['ref']: s for s in X.load(Path(dataset) / 'sources.json', [], list)}
     written = [lesson_card(dict(item, status='approved') if include_unapproved and item['status'] in ('candidate', 'recurring') else item) for item in lessons.values()]
     kept, held = X.select(counted + written, robot, mode, task, layout, tools, {**counted_sources, **sources})
-    manifest = X.load(Path(dataset) / 'manifest.json', {}) or {}
+    manifest = X.load(Path(dataset) / 'manifest.json', {}, dict)
     index = ['# Experience from earlier task runs', '',
              'Records from earlier task runs of this harness: counts of tool results, and notes on what was done and what was seen afterwards.',
              'They are not rules and not proof about the current scene. Read a file when its title matches what you are about to do.', '']
@@ -291,6 +320,11 @@ def main(argv=None):
             cmd.add_argument('--task'); cmd.add_argument('--layout', type=int); cmd.add_argument('--tools'); cmd.add_argument('--out', required=True)
             cmd.add_argument('--include-unapproved', action='store_true', help='preview for the user only: also write lessons that are not approved')
     args = parser.parse_args(argv)
+    try: return run_command(args)
+    except X.UnreadableFile as error: raise SystemExit(f'stopped, nothing written: {error}')
+
+
+def run_command(args):
     library = Path(args.library) if args.outside_container else X.container_path(args.library)
     if args.command == 'digest':
         print(json.dumps([{'ref': r['ref'], 'digest_chars': r['digest_chars']} for r in write_digests(args.root, library, args.batch, args.runs)], indent=1))

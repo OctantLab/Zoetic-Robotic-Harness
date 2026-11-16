@@ -52,6 +52,8 @@ STATUS_ZH = {'candidate': '候选，原文还没有经用户放行，没有交�
              'wording_approved': '原文已由用户放行；还没有交给任何模型（送达未做，启动闸门未开）',
              'retired': '已由用户撤下'}
 ADVICE = re.compile(r'\b(should|must|always|never|best|recommended|make sure|be sure|works well|reliabl\w+|guarantee\w*)\b', re.I)
+# The same in Chinese (v0.4.32; before, the Chinese text of a card was not checked for advice wording).
+ADVICE_ZH = re.compile(r'应该|应当|必须|务必|最好|一定要|推荐|建议|总是|永远|从不|切记|可靠|保证|效果好|行之有效')
 CARD_LIMIT = 1500
 
 
@@ -122,13 +124,23 @@ def extract_all(records):
     return '\n\n'.join([head] + [block(records[rid]) for rid in sorted(records)]) + '\n'
 
 
-def check_text(where, item, problems, advice=True):
-    for lang in ('en', 'zh'):
-        text = item.get(lang) or ''
+def check_text(where, item, problems, advice=True, keys=(('en', 'en'), ('zh', 'zh'))):
+    """Coordinates, scoring wording and advice wording, in both languages. ``keys`` maps each language to its field."""
+    for lang, key in keys:
+        text = item.get(key) or ''
+        if not isinstance(text, str): problems.append(f'{where}: {key} is not text'); continue
         if not text: problems.append(f'{where}: no {lang} text')
         if COORDINATES.search(text): problems.append(f'{where}: coordinates in the {lang} text')
         if SCORING_WORDS.search(text): problems.append(f'{where}: scoring wording in the {lang} text')
-    if advice and ADVICE.search(item.get('en') or ''): problems.append(f'{where}: reads as advice or a claim that it works; say what the records show')
+        if advice and (ADVICE if lang == 'en' else ADVICE_ZH).search(text):
+            problems.append(f'{where}: reads as advice or a claim that it works in the {lang} text; say what the records show')
+
+
+def check_header(owner, problems, records):
+    """The record and task-run counts written in a header must be the ones counted from the records (v0.4.32)."""
+    runs = {rid.rsplit('/', 1)[0] for rid in records}
+    for key, counted in (('records', len(records)), ('task_runs', len(runs))):
+        if owner.get(key) != counted: problems.append(f'header {key} is {owner.get(key)!r}, counted {counted}')
 
 
 def check_new(new, records):
@@ -138,6 +150,7 @@ def check_new(new, records):
     if new.get('status', 'candidate') not in STATUS_ZH: problems.append(f'unknown status {new.get("status")!r}')
     if new.get('status') == 'wording_approved' and not (new.get('review') or {}).get('user_words'): problems.append("wording_approved without the user's words in review.user_words")
     runs = {rid.rsplit('/', 1)[0] for rid in records}
+    check_header(new, problems, records)
     for n, way in enumerate(new.get('ways', [])):
         where = f'way {n + 1}: {str(way.get("en", ""))[:50]}'
         if way.get('kind') not in KINDS and way.get('kind') != 'other': problems.append(f'{where}: unknown kind {way.get("kind")!r}')
@@ -228,17 +241,15 @@ def check(card, records):
     if card.get('status', 'candidate') not in STATUS_ZH: problems.append(f'unknown status {card.get("status")!r}')
     if card.get('status') == 'wording_approved' and not (card.get('review') or {}).get('user_words'): problems.append("wording_approved without the user's words in review.user_words")
     mine = of_kind(records, kind)
+    check_header(card, problems, mine)                       # "From N records of M task runs" counts the records of this kind
+    check_text('title', card, problems, keys=(('en', 'title_en'), ('zh', 'title_zh')))
+    if (card.get('review') or {}).get('note_zh'): check_text('review note', card['review'], problems, advice=False, keys=(('zh', 'note_zh'),))
     if not any(True for _ in statements(card)): problems.append('no statements')
     for name in card.get('sections', {}):
         if name not in SECTIONS: problems.append(f'unknown section {name!r}')
     for section, item in statements(card):
         where = f'{section}: {str(item.get("en", ""))[:50]}'
-        for lang in ('en', 'zh'):
-            text = item.get(lang) or ''
-            if not text: problems.append(f'{where}: no {lang} text')
-            if COORDINATES.search(text): problems.append(f'{where}: coordinates in the {lang} text')
-            if SCORING_WORDS.search(text): problems.append(f'{where}: scoring wording in the {lang} text')
-        if ADVICE.search(item.get('en') or ''): problems.append(f'{where}: reads as advice or a claim that it works; say what the records show')
+        check_text(where, item, problems)
         evidence = item.get('evidence') or []
         if not evidence: problems.append(f'{where}: no evidence')
         for rid in evidence:

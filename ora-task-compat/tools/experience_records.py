@@ -31,6 +31,16 @@ sentences too. What stays is relative and scalar: how far and how much upward an
 outcomes. ``--keep-coordinates`` keeps everything; the exact values are always still in the run's own files, which every
 record points to.
 
+Since v0.4.32 (after the v0.4.31 review): fields are cleaned by name (position, pose, point, pixel, x/y/z, ..._z_m), free text
+by COORDINATES in experience_library.py ("z approximately 0.7655 m", "y near -0.188 m", "(0.1, 0.2, 0.3)", 1.2e-1). What
+the script cannot judge (a number next to an axis letter or a position word, a metre value to the millimetre) is kept and
+the record says so: ``coordinate_scrub`` is clean | scrubbed | needs_review (| not_applied with --keep-coordinates),
+``coordinate_scrub_found`` lists the fields, and ``contains_scene_coordinates`` is False only for clean or scrubbed (None for
+needs_review, True when kept). Program text (run_program source, compute expressions and bindings) is left out whatever
+the outcome of the call, with a pointer to the raw text. Receipts are joined to calls by the action_id their results name;
+the control-step count is used only for receipts no result names, and as a cross-check. Round numbers are those in the
+history file names.
+
 With ``--self-check-report`` on in a task run, the model's report names the target, its state and whether its own
 criterion of the round before was met; the records then carry those instead of gaps.
 
@@ -49,6 +59,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from experience_extract import container_path, public_file, write as write_file
+from experience_library import COORDINATE_HINT, COORDINATES
 
 SCHEMA = 'zoetic.experience.record.v1'
 TICK_S = 0.04
@@ -63,17 +74,82 @@ BRIEF = ('execution_status', 'failure_code', 'failure_stage', 'reached', 'grip_s
          'termination', 'tool_calls_made', 'skipped', 'reason', 'note', 'advice', 'claim_boundary', 'error', 'no_op', 'status')
 MODE = (('scene_truth_todos', 'full_information'), ('privileged_scene_info', 'coordinates_open'))
 OMITTED = '（坐标略）'
-TUPLES = re.compile(r'[\[(]\s*-?\d+(?:\.\d+)?\s*(?:,\s*-?\d+(?:\.\d+)?\s*)+[\])](?:\s*m\b)?|\b[xyz]\s*[=≈:]\s*-?\d+(?:\.\d+)?(?:\s*m\b)?')
+# Argument and result fields whose value is a position, pose, point or pixel, by name (v0.4.32): a number, a list or a
+# dict under such a key becomes OMITTED. Names that are relative or belong to the robot itself are not touched.
+COORDINATE_KEY = re.compile(r'^(?:[xyzuv]|px|py)$|(?:^|_)(?:xyz|xy|uv|[xyz])(?:_|$)|position|pose|point|pixel|world|cent(?:er|re)|bbox|corner|location|origin|region', re.I)
+# The robot's own readings (lists kept as they are) and relative quantities (not taken for a coordinate by their name).
+ROBOT_KEY = re.compile(r'joint|qpos|finger(?!tip)|gripper', re.I)
+RELATIVE_KEY = re.compile(r'error|tolerance|tick|step|count|round|offset|standoff|clearance|retreat|lift|moved|(?:^|_)up(?:_|$)|sideways|remaining|window', re.I)
+# Tools whose arguments carry program text (run_program: source; compute: expressions over named numbers).
+CODE_TOOLS = {'run_program': ('source',), 'compute': ('expressions', 'bindings')}
+CODE_FIELDS = ('source', 'code', 'program', 'script', 'expressions')
+
+
+class Scrub:
+    """Leave out coordinates, and remember what was left out and what could not be judged (v0.4.32).
+
+    ``removed``  field paths where a coordinate field or a coordinate in a sentence was replaced by OMITTED
+    ``review``   field paths whose text still has a number next to an axis letter or a position word (COORDINATE_HINT);
+                 the number may be relative ("30 mm above"), so it is kept, and the record says needs_review
+    Single numbers outside coordinate fields stay: finger opening, steps, how far an arm moved."""
+
+    def __init__(self): self.removed, self.review = [], []
+
+    def text(self, value, where):
+        cleaned = COORDINATES.sub(OMITTED, value)
+        if cleaned != value: self.removed.append(where)
+        for hit in COORDINATE_HINT.finditer(cleaned.replace(OMITTED, '；')):       # the mark itself says 坐标
+            self.review.append({'field': where, 'text': re.sub(r'\d', '#', hit.group(0))[:60]})
+        return cleaned
+
+    def __call__(self, value, where='', key=None):
+        if isinstance(value, str): return self.text(value, where)
+        if isinstance(value, bool) or value is None: return value
+        robot_own = key is not None and bool(ROBOT_KEY.search(str(key)))
+        if (key is not None and not robot_own and not RELATIVE_KEY.search(str(key)) and COORDINATE_KEY.search(str(key))
+                and isinstance(value, (int, float, list, tuple, dict)) and has_number(value)):
+            self.removed.append(where); return OMITTED
+        if isinstance(value, (list, tuple)):
+            if not robot_own and len(value) >= 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+                self.removed.append(where); return OMITTED
+            return [self(v, f'{where}[{n}]', None if robot_own else key) for n, v in enumerate(value)]
+        if isinstance(value, dict): return {k: self(v, f'{where}.{k}' if where else str(k), k) for k, v in value.items()}
+        return value
+
+    def state(self):
+        return 'needs_review' if self.review else 'scrubbed' if self.removed else 'clean'
+
+
+def has_number(value):
+    if isinstance(value, bool): return False
+    if isinstance(value, (int, float)): return True
+    if isinstance(value, (list, tuple)): return any(has_number(v) for v in value)
+    if isinstance(value, dict): return any(has_number(v) for v in value.values())
+    return False
 
 
 def scrub(value):
-    """Leave out coordinates: lists of numbers (positions, poses, pixels) and coordinate tuples inside sentences. Single numbers stay."""
-    if isinstance(value, str): return TUPLES.sub(OMITTED, value)
-    if isinstance(value, list):
-        if len(value) >= 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value): return OMITTED
-        return [scrub(v) for v in value]
-    if isinstance(value, dict): return {k: scrub(v) for k, v in value.items()}
-    return value
+    """Leave out coordinates (kept for callers of v0.4.31): coordinate fields by name, lists of numbers, coordinates in sentences."""
+    return Scrub()(value)
+
+
+def strip_code(call, history_file):
+    """Program text never goes into a record, whatever the outcome of the call (v0.4.32: before, only an accepted
+    run_program with a program_id was replaced). The record points to where the raw text is."""
+    arguments = call.get('arguments')
+    if not isinstance(arguments, dict): return
+    fields = set(CODE_TOOLS.get(call['tool'], ())) | {k for k in CODE_FIELDS if isinstance(arguments.get(k), str)}
+    present = [k for k in arguments if k in fields]
+    if not present: return
+    where = call['full_result'] if call['level'] == 'in_program' else f'{history_file} {call["full_result"]}'
+    cleaned = dict(arguments)
+    for k in present:
+        if k == 'source' and call.get('program'): cleaned[k] = f'（程序源码见 {call["program"]["source"]}）'
+        elif k == 'bindings' and isinstance(arguments[k], list):
+            cleaned[k] = [{'name': b.get('name'), 'value': OMITTED} if isinstance(b, dict) else OMITTED for b in arguments[k]]
+        else: cleaned[k] = f'（程序文字见 {where}.arguments.{k}）'
+    call['arguments'] = cleaned
+    call['code_left_out'] = present
 
 
 def read(run, relative):
@@ -132,13 +208,34 @@ def movement(receipt):
     return out
 
 
+def action_ids(result):
+    """Action IDs named anywhere in a tool result, in order of appearance (action_result.action_id, stages[].action_id, ...)."""
+    found = []
+    def walk(value):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if k == 'action_id' and isinstance(v, str) and v not in found: found.append(v)
+                elif k == 'action_ids' and isinstance(v, list): found.extend(i for i in v if isinstance(i, str) and i not in found)
+                else: walk(v)
+        elif isinstance(value, list):
+            for v in value: walk(v)
+    walk(result)
+    return found
+
+
+def round_number(path):
+    """The round number in the history file name (round-0003.json -> 3); a gap in the numbers is kept, not renumbered."""
+    match = re.fullmatch(r'round-(\d+)\.json', Path(path).name)
+    return int(match.group(1)) if match else None
+
+
 def calls_of(run, tool_results):
     """Tool calls of a round in execution order; a program is followed by the calls it made."""
     out = []
     for index, call in enumerate(tool_results or []):
         result = call.get('result') if isinstance(call.get('result'), dict) else {}
         entry = {'tool': call.get('name'), 'level': 'top', 'arguments': call.get('arguments'), 'result_brief': brief(result),
-                 'observation_after': observation_of(result), 'full_result': f'tool_results[{index}]'}
+                 'observation_after': observation_of(result), 'full_result': f'tool_results[{index}]', '_action_ids': action_ids(result)}
         inner = []
         if call.get('name') == 'run_program' and result.get('program_id'):
             entry['program'] = {'id': result['program_id'], 'source': f'program-runs/{result["program_id"]}/source.py'}
@@ -146,7 +243,8 @@ def calls_of(run, tool_results):
             for k, c in enumerate(record.get('calls') or []):
                 r = c.get('result') if isinstance(c.get('result'), dict) else {}
                 inner.append({'tool': c.get('name'), 'level': 'in_program', 'arguments': c.get('arguments'), 'result_brief': brief(r),
-                              'observation_after': observation_of(r), 'full_result': f'program-runs/{result["program_id"]}/record.json calls[{k}]'})
+                              'observation_after': observation_of(r), 'full_result': f'program-runs/{result["program_id"]}/record.json calls[{k}]',
+                              '_action_ids': action_ids(r)})
             entry['observation_after'] = None        # its receipts belong to the calls it made
         out += inner + [entry] if inner else [entry]
     return out
@@ -180,21 +278,53 @@ def build(run, keep_coordinates=False):
     allowed = max((p['remaining_native_control_ticks'] for p in with_ticks), default=None)      # the first observation still has the full allowance
     packets.update({p['observation_id']: p for p in all_packets if p.get('observation_id')})
     initial = min(all_packets, key=lambda p: p.get('sequence', 0)).get('observation_id') if all_packets else None
+    # Receipts are joined to the call whose result names their action_id (v0.4.32). Only receipts no result names are
+    # joined by control-step count, in order, and never past a receipt that a later call names. The count is still used
+    # to cross-check an ID join: a receipt that ends after the call's own observation is listed in ``tick_mismatch``.
+    numbers = [round_number(p) for p in rounds]
+    per_round = [calls_of(run, item.get('tool_results')) for item in history]
+    by_id = {r.get('action_id'): n for n, r in enumerate(receipts) if r.get('action_id')}
+    owner, order = {}, 0
+    for calls in per_round:
+        for c in calls:
+            c['_order'] = order; order += 1
+            for aid in c['_action_ids']:
+                if aid in by_id and by_id[aid] not in owner: owner[by_id[aid]] = c['_order']
+    taken, tick_mismatch, linked = set(), [], {'action_id': 0, 'ticks': 0}
     records, cursor, last_observation = [], 0, initial
     for index, item in enumerate(history):
-        report = item.get('report') or {}; calls = calls_of(run, item.get('tool_results'))
-        ledger = read(run, f'ledger/round-{index:04d}.json') or {}
+        number = numbers[index] if numbers[index] is not None else index
+        report = item.get('report') or {}; calls = per_round[index]
+        ledger = read(run, f'ledger/round-{number:04d}.json') or {}
         fields = (ledger.get('host_input') or {}).get('prompt_fields') or {}
         before = fields.get('observation_id') or last_observation
         status = fields.get('run_status') or {}
         motion = []
         for c in calls:
             end = ticks_used(c['observation_after'], allowed) if allowed else None
-            mine = []
-            while end is not None and cursor < len(receipts) and (receipts[cursor].get('sim_steps_total') or 0) / 10 <= end + 1e-6:
-                mine.append(movement(receipts[cursor])); cursor += 1
-            c['receipts'] = [m['receipt'] for m in mine]; motion += mine
+            mine = sorted(n for n, who in owner.items() if who == c['_order'])
+            for n in mine:
+                tick = (receipts[n].get('sim_steps_total') or 0) / 10
+                if end is not None and tick > end + 1e-6: tick_mismatch.append({'receipt': receipts[n]['_file'], 'call': f'{rounds[index].name} {c["full_result"]}'})
+            by_ticks = []
+            if mine:      # receipts no result names that come before this call's last named one happened during or before it
+                by_ticks = [n for n in range(cursor, mine[-1]) if n not in owner and n not in taken]
+                cursor = max(cursor, mine[-1] + 1)
+            elif end is not None:
+                while cursor < len(receipts):
+                    if cursor in owner:
+                        if owner[cursor] > c['_order']: break        # named by a later call: everything after it is later too
+                        cursor += 1; continue
+                    if cursor in taken: cursor += 1; continue
+                    if (receipts[cursor].get('sim_steps_total') or 0) / 10 > end + 1e-6: break
+                    by_ticks.append(cursor); cursor += 1
+            chosen = sorted(set(mine) | set(by_ticks)); taken.update(chosen)
+            linked['action_id'] += len(mine); linked['ticks'] += len(by_ticks)
+            c['receipts'] = [receipts[n]['_file'] for n in chosen]
+            c['receipts_joined_by'] = {'action_id': len(mine), 'control_steps': len(by_ticks)}
+            motion += [movement(receipts[n]) for n in chosen]
             if c['observation_after']: last_observation = c['observation_after']
+            del c['_order'], c['_action_ids']
         after = last_observation if any(c['observation_after'] for c in calls) else None
         following = (history[index + 1].get('report') or {}) if index + 1 < len(history) else None
         gaps = {'constraints.limits_in_force': '空缺：生效的速度、单次移动长度等限制写在系统说明里，没有逐轮存成字段'}
@@ -206,6 +336,9 @@ def build(run, keep_coordinates=False):
         if following is None: gaps['effect.self_verdict'] = '不知道：这是最后一轮，模型没有机会再判断这一步'
         if before is None: gaps['situation.observation'] = '不知道：这一轮开始时模型看的是哪一次拍照，记录里对不上'
         if not calls: gaps['execution'] = '这一轮模型没有发出工具调用'
+        expected = (numbers[index - 1] + 1) if index and numbers[index - 1] is not None else 0
+        if numbers[index] is not None and numbers[index] != expected:
+            gaps['history'] = f'不知道：第 {expected} 轮到第 {numbers[index] - 1} 轮没有历史文件（public/history 里的编号不连续）'
         if calls and not motion: gaps['motion'] = '这一轮没有机器人动作（只拍照、量图或计算），或动作对不上回执'
         if following is None: gaps['effect.model_next_round'] = '不知道：这是最后一轮，模型没有再说上一步的结果'
         kinds = []
@@ -213,8 +346,8 @@ def build(run, keep_coordinates=False):
             k = KIND.get(c['tool'], c['tool'])
             if c['tool'] != 'run_program' and k not in kinds: kinds.append(k)
         record = {
-            'schema': SCHEMA, 'record_id': f'{source["task"]}/{run.name}/round-{index:04d}', 'source': source,
-            'situation': {'from': 'seen_by_model', 'round': index, 'observation_id': before,
+            'schema': SCHEMA, 'record_id': f'{source["task"]}/{run.name}/round-{number:04d}', 'source': source,
+            'situation': {'from': 'seen_by_model', 'round': number, 'observation_id': before,
                           'simulation_s': (packet(before) or {}).get('simulation_seconds'),
                           'control_steps_left': (packet(before) or {}).get('remaining_native_control_ticks'),
                           'images': images(packet(before)), 'robot': arm_state(packet(before)),
@@ -243,17 +376,21 @@ def build(run, keep_coordinates=False):
                                   'cached_input_tokens': (ledger.get('tokens') or {}).get('cached_input_tokens'),
                                   'output_tokens': (ledger.get('tokens') or {}).get('output_tokens'), 'shell_commands': len(ledger.get('commands') or [])},
                          'control_steps_this_round': sum(m['control_steps'] or 0 for m in motion)},
-            'contains_scene_coordinates': True,
+            'contains_scene_coordinates': True, 'coordinate_scrub': 'not_applied',
         }
         if not keep_coordinates:
-            for c in calls:      # a program's text is full of positions; the record points to the file instead
-                if c.get('program') and isinstance(c.get('arguments'), dict) and 'source' in c['arguments']:
-                    c['arguments'] = dict(c['arguments'], source=f'（程序源码见 {c["program"]["source"]}）')
-            for part in ('situation', 'subtask', 'target_state', 'constraints', 'motion', 'execution', 'effect'): record[part] = scrub(record[part])
-            record['contains_scene_coordinates'] = False
+            for c in calls: strip_code(c, f'public/history/{rounds[index].name}')     # program text never goes in, whatever the outcome
+            cleaner = Scrub()
+            for part in ('situation', 'subtask', 'target_state', 'constraints', 'motion', 'execution', 'effect'): record[part] = cleaner(record[part], part)
+            # True only when nothing was left that could not be judged; needs_review -> None (not known), never False
+            record['coordinate_scrub'] = cleaner.state()
+            record['coordinate_scrub_found'] = {'removed': sorted(set(cleaner.removed)), 'needs_review': cleaner.review}
+            record['contains_scene_coordinates'] = None if cleaner.review else False
         records.append(record)
-    leftover = len(receipts) - cursor
-    return records, {'rounds': len(records), 'receipts': len(receipts), 'receipts_not_linked': leftover}
+    return records, {'rounds': len(records), 'receipts': len(receipts), 'receipts_not_linked': len(receipts) - len(taken),
+                     'receipts_joined_by_action_id': linked['action_id'], 'receipts_joined_by_control_steps': linked['ticks'],
+                     'receipts_ending_after_their_call': tick_mismatch,
+                     'records_needing_coordinate_review': sum(r['coordinate_scrub'] == 'needs_review' for r in records)}
 
 
 def say(value, missing='不知道'):
@@ -278,7 +415,9 @@ def markdown(records, summary):
              f'本次任务运行的记忆{"开" if s.get("single_run_memory") else "关"}，无具体任务提示模式{"开" if s.get("no_task_hints") else "关"}。',
              f'共 {summary["rounds"]} 轮、{summary["receipts"]} 个机器人动作，其中 {summary["receipts_not_linked"]} 个没能对上是哪一轮。', '',
              '每轮一条。“模型的原话”是它当轮报告里写的英文原文。写“不知道”“空缺”的地方是记录里没有，没有补。',
-             '坐标' + ('保留。' if records and records[0]['contains_scene_coordinates'] else '不记（位置、位姿、像素和模型原话里的坐标都略去）；准确数值仍在这次任务运行自己的文件里。'), '']
+             '坐标' + ('保留。' if records and records[0]['coordinate_scrub'] == 'not_applied' else '不记（位置、位姿、像素和模型原话里的坐标都略去）；准确数值仍在这次任务运行自己的文件里。'),
+             ] + ([f'有 {len(review)} 轮的原话里还有数字紧挨着坐标轴字母或“位置”一类的词，脚本判断不了是不是坐标，没有删，标为待审（needs_review）：第 '
+                   + '、'.join(str(r['situation']['round']) for r in review) + ' 轮。'] if (review := [r for r in records if r.get('coordinate_scrub') == 'needs_review']) else []) + ['']
     for r in records:
         sit, sub, tgt, con, eff = r['situation'], r['subtask'], r['target_state'], r['constraints'], r['effect']
         lines += [f'## 第 {sit["round"]} 轮', '', '**一、什么情况下**（模型当时看到的）',
