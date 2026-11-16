@@ -1,5 +1,30 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.34 — 2026-11-16 (single-run memory: the CLI was killed when its conversation file passed 16 MiB)
+
+Found in round one of the six-scene comparison (queue `space-ladder-r1`, harness-v0.4.33): `sweep_blocks/formal-04027fb9`
+(depth off, single-run memory) ended with `run_error` / `native_cli_failed` in round 37 of 40, twice in a row.
+
+- 模型 (M02), `ora-codex-cli/runtime/native_codex.py`: with `--single-run-memory-hindsight` the CLI keeps one
+  conversation file for the whole task run and appends to it every round. Each time the CLI shortens its own context
+  (seen at about 250,000 input tokens: round 19 and again round 37 of that run) it appends the kept history once more,
+  about 3.9 MB a time. The sandbox set a 16 MiB limit on every file the CLI writes (`RLIMIT_FSIZE`), so the second
+  shortening passed the limit and the kernel killed the CLI (SIGXFSZ; the host saw exit code 231 = -25 mod 256 and an
+  empty error output). Now `file_size_limit(job)`: 256 MiB when the run keeps its conversation, 16 MiB otherwise
+  (unchanged). When the CLI is killed by a signal the inner runner writes `native_cli_killed_by_signal <n>` to
+  `bootstrap.log` (host side; recorded in the audit as `native_bootstrap_error`). Nothing the model receives changed.
+- 记录与检查 (M11), new host-only tools, written for the comparison:
+  `tools/spatial_measure.py` (where the gripper end was each time it was told to close, which object centre was nearest,
+  whether an object then rose; per object the net displacement and the path length near a closed gripper and elsewhere;
+  writes `<run>/private-spatial-measure.json`) and `tools/comparison_table.py` (one row per task run: switches, original
+  scoring with "arms back at the origin" apart from the conditions about the objects, either-or conditions read as one,
+  conditions never evaluated, rounds, requests, tokens, control ticks, model seconds, tool counts, the first word of the
+  model's `previous_step_check`, the spatial-measure summary). Neither is mounted for a model or read by the experience
+  tools; neither is a score.
+- Checked: offline tests (`test_v0434.py`, `test_spatial_measure.py`, `test_comparison_table.py`); the exit code was
+  reproduced with a child process writing past `RLIMIT_FSIZE`; sizes of the kept conversation files of two 40-round runs
+  (12.4 and 12.7 MB, one 3.9 MB shortening entry each). Not checked before the merge: a model run that passes 16 MiB.
+
 ## v0.4.33 — 2026-11-15 (review videos are H.264)
 
 User, 2026-11-15, on the post-run steps of the six-scene comparison: "记得视频合成为H264格式". 记录与检查 (M14).
