@@ -282,4 +282,4 @@ def test_the_policy_time_limit_is_taken_from_the_run_config():
     assert "p.add_argument('--policy-time-limit-s',type=int,default=3600" in launcher and "if not 60<=args.policy_time_limit_s<=3600" in launcher
     assert "'max_new_call_wall_seconds':config['policy_time_limit_s']" in launcher
     assert "BUDGET_S=int(session.config.get('policy_time_limit_s') or 10**9)" in worker and 'BUDGET_S=3600' not in worker
-    assert "'wall_time_s':int(self.session.config.get('policy_time_limit_s',3600))" in tools
+    assert "'wall_time_s':int(self.session.config.get('policy_time_limit_s') or 3600)" in tools
