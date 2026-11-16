@@ -182,6 +182,11 @@ def _brief(name, value):
         if (res.get('error') or {}).get('code') and 'failure_code' not in row: row['failure_code'] = res['error']['code']
     for key in ('reached', 'grip_state', 'gripper_opened', 'retreated', 'released', 'refused', 'skipped', 'success', 'code', 'remaining_m', 'error_xyz_m', 'stop_reason'):
         if value.get(key) is not None: row[key] = value[key]
+    # v0.4.29: next to retreated=false the line showed only stop_reason, which for place_and_release is how the descent
+    # ended (arrange_largest_number/formal-1e135d5d round 11: "retreated": false, "stop_reason": "reached_clearance").
+    if value.get('retreated') is False:
+        for key in ('retreat_move_status', 'retreat_measured_m'):
+            if value.get(key) is not None: row[key] = value[key]
     return row
 
 

@@ -100,12 +100,15 @@ def main():
         else:
             started=time.monotonic();feedback=[];reason='model_call_budget';waits=[];executed=[];tool_checks=[];digest=[]
             BUDGET_S=int(session.config.get('policy_time_limit_s',3600))      # --policy-time-limit-s (v0.4.24)
-            # Policy time = wall time minus logged host/provider waits (budget.py).
-            elapsed=lambda:time.monotonic()-started-budget.credited()
+            # Policy time (round_rules.PolicyClock). v0.4.29 (user 2026-11-15): by default only the model's own time counts;
+            # --policy-time-counts wall keeps the rule of v0.4.24-v0.4.28 (tool execution counted too).
+            import round_rules
+            clock=round_rules.PolicyClock(session.config.get('policy_time_counts','model'),budget.credited);elapsed=clock.elapsed
             composite=getattr(tools,'composite',None)
             def progress(state,turn):
                 save(run/'trial-status.json',{'state':state,'round':turn,'elapsed_wall_s':time.monotonic()-started,
-                    'elapsed_policy_s':elapsed(),'model_calls':len(calls),'tools_executed':len(executed)})
+                    'elapsed_policy_s':elapsed(),'elapsed_model_s':clock.model_s,'policy_time_counts':clock.counts,
+                    'model_calls':len(calls),'tools_executed':len(executed)})
             import memory_modes
             conversation=memory_modes.Conversation(run) if memory_modes.switches(session.config)[memory_modes.SINGLE] else None
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
@@ -119,13 +122,16 @@ def main():
                     context={'run_status':{'round':turn,'rounds_allowed':40,'rounds_left_after_this':39-turn,
                         'policy_seconds_used':round(elapsed()),'policy_seconds_allowed':BUDGET_S,
                         'native_control_ticks_used':episode.ticks_used,'native_control_ticks_allowed':episode.ticks_allowed,
-                        'note':'no new round starts after the time or round limit; one tick is 0.04 s of simulation'},
+                        'note':clock.note()},
                         'earlier_rounds':digest}
+                    clock.asked()
                     future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke',context,conversation)
                     progress('waiting_for_cli',turn)
                     while not future.done():session.backend.idle_pump(None);time.sleep(.05)
                     response=future.result();calls.append(response['message'])
-                    waits.append({'round':turn,'physics_delta':session.backend.physics_step()-before,'periodic_frames':recorder.count-captures})
+                    waited,own=clock.answered()
+                    waits.append({'round':turn,'physics_delta':session.backend.physics_step()-before,'periodic_frames':recorder.count-captures,
+                        'reply_wait_s':round(waited,2),'model_s':round(own,2)})
                     if session.backend.physics_step()!=before:raise RuntimeError('idle model wait advanced physics')
                     output=response['output'];feedback=[];rejected=False
                     # v0.4.7: a provider without enforced output schema (DeepSeek) can return a reply that is not the required
@@ -147,6 +153,8 @@ def main():
                     # The rule forbids *starting* a call after the budget; a call that was already in flight
                     # still has its tool calls executed (v0.2 discarded them, losing final release/home/finish).
                     late=elapsed()>=BUDGET_S
+                    # v0.4.29: no further round can start after this one (time limit reached during the reply, or the last round).
+                    last_round=late or turn==39
                     if composite is not None:composite.interrupt_round=None
                     for tool_call in output['tool_calls']:
                         name,arguments,problem=tool_entry(tool_call)
@@ -157,8 +165,11 @@ def main():
                             tool_checks.append({'name':name,'returned':False,'error_code':'tool_call_malformed'})
                             continue
                         tick_before=session.backend.physics_step()
-                        if composite is not None and composite.interrupt_round and name!='finish_episode':
-                            value={'skipped':True,'reason':'not executed: '+composite.interrupt_round+prompt_mode.guide('; re-plan from the measured state'),'physics_advanced':False}
+                        # Calls written after one that did not finish as asked (round_rules.skip_reason; v0.4.29: observe is
+                        # still run, finish_episode is held back unless no further round can start).
+                        why=round_rules.skip_reason(name,composite.interrupt_round if composite is not None else None,last_round or session.is_terminal)
+                        if why:
+                            value={'skipped':True,'reason':why,'physics_advanced':False}
                             feedback.append({'name':name,'arguments':arguments,'result':value});tool_checks.append({'name':name,'returned':False,'skipped':True})
                             continue
                         try:
@@ -188,7 +199,8 @@ def main():
                     if (tools.control/'policy-finish.json').exists():reason='policy_declaration';break
                     if late:reason='budget_after_inflight_call';break
                     if not output['tool_calls'] and not rejected:reason='model_stopped';break
-            report.update(elapsed_wall_s=time.monotonic()-started,elapsed_policy_s=elapsed(),budget_credit_s=budget.credited())
+            report.update(elapsed_wall_s=time.monotonic()-started,elapsed_policy_s=elapsed(),budget_credit_s=budget.credited(),
+                elapsed_model_s=clock.model_s,policy_time_counts=clock.counts,policy_seconds_allowed=BUDGET_S)
             report.update(model_calls=len(calls),termination=reason,idle_waits=waits,tools_executed=executed,
                 passed=(args.mode=='formal' and bool(calls) and reason in ('policy_declaration','model_stopped','model_call_budget','new_call_time_budget','budget_after_inflight_call','native_action_budget_exhausted')) or
                 (args.mode=='smoke' and all(x in executed for x in ('observe','compute','finish_episode'))

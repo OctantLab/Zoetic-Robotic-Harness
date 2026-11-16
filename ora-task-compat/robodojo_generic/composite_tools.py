@@ -342,6 +342,11 @@ class Composite:
             tgt['translation_m'] = (np.array(tgt['translation_m'], float)*f).round(5).tolist()
         return dict(args, targets={arm: tgt})
 
+    def offered(self, name):
+        """Whether this run's tool list has the tool (texts name a tool only when the policy can call it)."""
+        registry = getattr(self.t, 'registry', None)
+        return registry is not None and name in registry.names()
+
     def gentle(self):
         """Half speed for the line executor while a held object is moved (T2 step 9: a declared option, restored on exit)."""
         from contextlib import nullcontext
@@ -398,7 +403,10 @@ class Composite:
         # v0.4.20: reached also needs every step to have executed. Before, a move cut short by the robot's own collision
         # screen 11-14 mm from the target came back as reached=true next to a failed_step (three cases in sensor-memory-A).
         ok = within and failed is None
-        if not ok: self.interrupt_round = 'carry_to stopped before its target'
+        # v0.4.29: the reason says which of the two happened. A move that finished normally 2.1 mm from the target with 2 mm
+        # accepted used to be reported as "stopped before its target" (deposit_coin/formal-63847329 round 5).
+        if not ok: self.interrupt_round = ('carry_to stopped before its target' if failed is not None else
+                                           f'carry_to finished its move {left*1000:.1f} mm from the target, outside the accepted {accept*1000:.1f} mm')
         end = [float(x) for x in self.ee(arm)['pose_xyz_xyzw'][:3]]
         # v0.4.22 (user 2026-11-13): report the error itself, per axis, and let the policy say how much of it is acceptable.
         merged = {'steps': sum(s['stage'] == 'carry' for s in stages), 'failed_step': failed, 'within_tolerance': within, 'tolerance_m': accept,
@@ -477,17 +485,23 @@ class Composite:
             return self.p.grip_state([float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])])
         state0, gap0 = finger_gap(); watch = state0 == 'holding'
 
+        # v0.4.29: only a finger reading that went from holding to empty stops the tool. Until v0.4.28 fingers that had closed
+        # further (by 3 mm or 20%) but still read holding also did, with "the object is probably no longer held" next to
+        # grip_state_now=holding (arrange_largest_number, 11-13: 45 to 25 mm and 45 to 36 mm; the images showed the digit
+        # still held). The gap at the start is now in the result, next to the gap before opening, for the policy to judge.
         def lost():
             if not watch: return None
             state, gap = finger_gap()
-            if state == 'empty' or gap0 - gap > max(.003, .2*gap0):
+            if state == 'empty':
                 return {'finger_gap_at_start_m': round(gap0, 4), 'finger_gap_now_m': round(gap, 4), 'grip_state_now': state}
             return None
 
         def lost_abort(where, drop):
+            # scene_truth is named only in runs that offer it (it was named in sensor-only runs until v0.4.28).
+            look = 'observe / scene_truth' if self.offered('scene_truth') else 'observe'
             return abort('held_object_lost:' + where, **drop,
-                         advice='the fingers closed further than when this tool started, so the object is probably no longer held. '
-                                'Nothing was opened.' + guide(' Locate the object (observe / scene_truth) before doing anything else.'))
+                         advice='the fingers read holding when this tool started and read empty now. '
+                                'Nothing was opened.' + guide(f' Locate the object ({look}) before doing anything else.'))
         self.carry(stages, 'above', arm, [float(ctrl[0]), float(ctrl[1]), float(pose[2])])
         drop = lost()
         if drop: return lost_abort('carry', drop)
@@ -550,7 +564,8 @@ class Composite:
         facts = {'stop_reason': stop, 'release_controlled_point_m': release.round(4).tolist(),
                  'release_fingertip_m': (release + tip*approach).round(4).tolist(),
                  'descent_floor_z_m': round(floor, 4), 'stopped_above_floor_m': round(above, 4),
-                 'grip_state_at_start': state0, 'grip_state_before_open': state1, 'finger_gap_before_open_m': round(gap1, 4),
+                 'grip_state_at_start': state0, 'finger_gap_at_start_m': round(gap0, 4),
+                 'grip_state_before_open': state1, 'finger_gap_before_open_m': round(gap1, 4),
                  'finger_gap_after_open_m': round(gap2, 4), 'finger_opened_by_m': round(gap2 - gap1, 4),
                  'open_command_status': str(st['failure_code'] or st['execution_status']),
                  'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])], 'retreat_requested_m': round(up, 4)}

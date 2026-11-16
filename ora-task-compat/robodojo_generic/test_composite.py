@@ -33,7 +33,7 @@ class World:
             else:
                 if self.contact_z is not None and tgt[2] < self.contact_z: tgt[2] = self.contact_z  # reports reached (within tolerance) but lags
                 self.pos[arm] = tgt.tolist()
-                if getattr(self, 'slip_below', None) is not None and tgt[2] < self.slip_below: self.fingers[arm] = [.004, .004]
+                if getattr(self, 'slip_below', None) is not None and tgt[2] < self.slip_below: self.fingers[arm] = list(getattr(self, 'slip_to', [.004, .004]))
         elif name == 'set_gripper':
             for arm, v in args['targets'].items():
                 if v == 'close':
@@ -107,10 +107,11 @@ def test_place_aborts_on_descent_planning_failure():
 
 
 def test_place_aborts_when_fingers_close_during_descent():
-    w, t, c = make(); w.fingers['left'] = [.015, .015]; w.slip_below = .95
+    # v0.4.29: only a reading that went from holding to empty stops the tool (see test_v0429.py for the other case).
+    w, t, c = make(); w.fingers['left'] = [.015, .015]; w.slip_below = .95; w.slip_to = [0., 0.]
     r = c.place_and_release({'arm': 'left', 'target_xy': [.1, .1], 'support_surface_z_m': .765})
     assert r['gripper_opened'] is False and r['reason'] == 'held_object_lost:descent', r
-    assert r['finger_gap_at_start_m'] == .03 and r['finger_gap_now_m'] == .008
+    assert r['finger_gap_at_start_m'] == .03 and r['finger_gap_now_m'] == 0. and r['grip_state_now'] == 'empty'
     assert 'set_gripper' not in names(w) and c.interrupt_round
 
 

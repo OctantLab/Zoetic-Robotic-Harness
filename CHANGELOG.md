@@ -1,5 +1,53 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.29 — 2026-11-15 (policy time counts the model's own time; reply-check and tool fixes from the 11-13 acceptance batch)
+
+User, 2026-11-15: "【思考时间上限现在把工具执行的时间也算进去…我建议只算模型用时。】：好的；另外把检查回复和工具这两个模块里面需要
+修改的修改好". 调度 (coordinator: time limit, reply check); 观测与工具 (composite tools, program status line). Findings:
+`collab/handouts/20261113-claude-v0.4.24-验收批次报告.md`, section 三.
+
+- 调度, policy time (`round_rules.py` new, `formal_worker.py`, `launch_formal.py`): `--policy-time-limit-s` now counts the
+  model's own time: the seconds the host waits for each reply, minus the host/provider waits logged during that wait.
+  Until v0.4.28 it was all wall time since the first round, so the host running tool calls used up the limit (acceptance
+  batch, four lanes: the model's own time was 31-66% of what was counted; one run 515 s of 1535 s). New switch
+  `--policy-time-counts model|wall` (default `model`; `wall` is the rule of v0.4.24-v0.4.28, and with it the text below is
+  unchanged). Waits logged while a tool runs (model-load queue, GPU memory) are outside the count already and are no
+  longer subtracted from it. The report and `trial-status.json` carry `elapsed_model_s` and `policy_time_counts`; each
+  entry of `idle_waits` carries `reply_wait_s` and `model_s`. A call in flight is still never cut short.
+- 调度, reply check (`round_rules.skip_reason`, `formal_worker.py`): after a call of a reply did not finish as asked, the
+  calls written after it are still not run, with two changes. `observe` is run (it moves nothing and is what the model
+  needs next; it used to be skipped). `finish_episode` is held back like the rest, because it was written before that
+  result was known; it used to be accepted in the same reply (`play_Xylophone/formal-16c62a15` round 12). When no further
+  round can start (time limit reached during the reply, round 40, or the tick budget is used up) it is accepted as before.
+- 观测与工具, `carry_to` (`composite_tools.py`): the reason given for the skipped calls says which of two things happened.
+  A move that finished normally 2.1 mm from the target with 2 mm accepted was reported as "stopped before its target"
+  (`deposit_coin/formal-63847329` round 5). The accepted error itself is unchanged: it is the model's own number.
+- 观测与工具, `place_and_release` (`composite_tools.py`): only a finger reading that went from holding to empty stops the
+  tool. Until v0.4.28 fingers that had closed further (by 3 mm or 20%) but still read holding also did, with "the object is
+  probably no longer held" next to `grip_state_now: holding` (arrange_largest_number twice: 45 to 25 mm, 45 to 36 mm; the
+  images showed the digit still held, and one model stopped using the tool). The result now has `finger_gap_at_start_m`
+  next to `finger_gap_before_open_m`. The refusal names `scene_truth` only in runs that offer it (空间坐标开放模式).
+- 观测与工具, program status line (`program_tools._brief`): next to `retreated: false` the line now has
+  `retreat_move_status` and `retreat_measured_m`; before, the only reason on the line was `stop_reason`, which for
+  `place_and_release` is how the descent ended. The round digest uses the same line.
+- **What the model reads, changed** (tool definitions and the manual are unchanged):
+  1. `run_status.note`, default rule only: "no new round starts after the time or round limit; policy_seconds_used counts
+     the time of your own replies, not the time the host takes to run tool calls; one tick is 0.04 s of simulation"
+     (the middle clause is new).
+  2. Skipped-call reason after `carry_to`: "not executed: carry_to finished its move 2.1 mm from the target, outside the
+     accepted 2.0 mm" (numbers measured) when the move finished; "carry_to stopped before its target" only when it stopped.
+  3. Held-back `finish_episode`: "not executed: <cause>; this finish_episode was written before that result was known and
+     was not accepted" (plus "; re-plan from the measured state" unless 无具体任务提示模式 `--clean`).
+  4. `place_and_release` refusal: "the fingers read holding when this tool started and read empty now. Nothing was opened."
+     (was "the fingers closed further than when this tool started, so the object is probably no longer held. Nothing was
+     opened."), then, unless `--clean`, " Locate the object (observe) before doing anything else." with "observe /
+     scene_truth" only when the run has that tool.
+  5. New result fields: `finger_gap_at_start_m` (place_and_release); `retreat_move_status`, `retreat_measured_m` on the
+     status line when `retreated` is false.
+- Tests: `test_v0429.py` (11), `test_composite.py` updated (the refusal case now uses an empty reading).
+- Not changed, found on the way: the manual line "no new call after 40 rounds or 3600s" is fixed text; a run with another
+  `--policy-time-limit-s` still reads 3600 s there while `run_status` gives the real number.
+
 ## v0.4.28 — 2026-11-15 (backend interface steps 9-15: the harness layers no longer reach into the simulator)
 
 User, 2026-11-15: "我需要你帮我把后端接口那个部分完成". 仿真与机器人 (backend); 观测与工具 (tool layer); 动作 (executor);
