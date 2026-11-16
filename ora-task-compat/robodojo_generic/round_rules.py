@@ -1,5 +1,6 @@
 """Rules of one round of a model run that need no simulator (v0.4.29): what the policy time counts, and what happens
-to the calls of a reply written after a call that did not finish as asked. Used by formal_worker.py."""
+to the calls of a reply written after a call that did not finish as asked. v0.4.31: what a prompt says about the
+run's budgets. Used by formal_worker.py and formal_cli.py."""
 import time
 
 import prompt_mode
@@ -34,6 +35,31 @@ class PolicyClock:
 
     def note(self):
         return 'no new round starts after the time or round limit; ' + (MODEL_NOTE if self.counts == 'model' else '') + 'one tick is 0.04 s of simulation'
+
+
+# v0.4.31 (user 2026-11-15: "do not tell the LLM about planning its time, telling it is no use; the harness keeps count
+# itself"). The thinking-time limit is applied by the host exactly as before and is not shown to the model: no seconds in
+# run_status, no time in the note, the manual sentence and the lead-in. --tell-policy-time restores the text of
+# v0.4.30 and earlier, word for word. Rounds and simulation ticks are still shown.
+ROUND_NOTE = 'no new round starts after the round limit; one tick is 0.04 s of simulation'
+MANUAL_TIME = ('no new call after 40 rounds or 3600s.', 'no new call after 40 rounds.')
+LEAD_TIME = ('run_status (round, time and simulation ticks used and allowed)', 'run_status (round and simulation ticks used and allowed)')
+
+
+def run_status(turn, episode, clock, allowed_s, tell_time):
+    """The run_status block of one prompt. With tell_time the keys, their order and the note are those of v0.4.29-v0.4.30."""
+    out = {'round': turn, 'rounds_allowed': 40, 'rounds_left_after_this': 39 - turn}
+    if tell_time: out.update(policy_seconds_used=round(clock.elapsed()), policy_seconds_allowed=allowed_s)
+    out.update(native_control_ticks_used=episode.ticks_used, native_control_ticks_allowed=episode.ticks_allowed,
+               note=clock.note() if tell_time else ROUND_NOTE)
+    return out
+
+
+def manual_text(text, tell_time):
+    """The system text with or without its two mentions of the thinking time. Unchanged text when tell_time."""
+    if tell_time: return text
+    for old, new in (MANUAL_TIME, LEAD_TIME): text = text.replace(old, new)
+    return text
 
 
 def skip_reason(name, interrupt, last_round):

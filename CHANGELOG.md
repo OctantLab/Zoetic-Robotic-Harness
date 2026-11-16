@@ -1,5 +1,39 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.31 — 2026-11-15 (the thinking-time limit is not shown to the model)
+
+User, 2026-11-15, on the per-round time note of v0.4.29: "不要跟llm说时间规划，说了也没用。harness自己统计就好了。" The
+other four v0.4.29 wordings (carry_to skip reason, finish_episode not accepted, place_and_release refusal, the three new
+fields) were answered "好" and stay as they are. 调度 (M01, M03).
+
+- 调度, what a prompt says about the budgets (`round_rules.run_status`, `round_rules.manual_text`, new;
+  `formal_worker.py`, `formal_cli.py`): the host applies `--policy-time-limit-s` and `--policy-time-counts` exactly as
+  before and records the same numbers in `trial-status.json` and the report. The model no longer sees them:
+  - `run_status` in every prompt: `policy_seconds_used` and `policy_seconds_allowed` are left out;
+  - its `note`: "no new round starts after the round limit; one tick is 0.04 s of simulation"
+    (was "no new round starts after the time or round limit; policy_seconds_used counts the time of your own replies,
+    not the time the host takes to run tool calls; one tick is 0.04 s of simulation");
+  - the manual sentence: "Model calls have no hard timeout; no new call after 40 rounds." (was "... after 40 rounds or
+    3600s."; the manual files are unchanged, the words are removed when the system text is put together). This also
+    ends the mismatch noted under v0.4.29 (the fixed "3600s" in runs with another limit);
+  - the lead-in: "Each prompt carries run_status (round and simulation ticks used and allowed)" (was "(round, time and
+    simulation ticks used and allowed)").
+  Still shown: the round count, the control ticks used and allowed, the limits sentence (task budget in ticks, action
+  and move limits), "physics is paused while you think", "Model calls have no hard timeout".
+- 调度, launcher (`launch_formal.py`): `--tell-policy-time` restores the four texts of v0.4.29-v0.4.30 word for word
+  (keys, order and note pinned by `test_v0431.py`). Config key `tell_policy_time`; the run report carries
+  `policy_time_told`. To pair a run with v0.4.30 or earlier add `--tell-policy-time` (and, as before,
+  `--no-self-check-report` for v0.4.29 or earlier, `--policy-time-counts wall` for v0.4.24-v0.4.28).
+- Rule this replaces, told to the user: `limits.py` / AGENTS.md (user 2026-11-13) "the limits in force are written to
+  the model". From this version that holds for the task budget and the motion limits, not for the thinking time.
+- Known effect, not measured: a model can no longer see that the thinking time is nearly used up, so a task run that
+  reaches the limit ends with `new_call_time_budget` without a last round in which the model knew it was the last.
+  Rounds left are still shown.
+- Checked: offline tests only (`test_v0431.py`, 4 tests; main copy counts in COORDINATION.md). No simulator check was
+  run: no-model checks do not run the round loop and do not build the model's prompt. Not run with a model.
+- Not changed: `formal_tools.py` writes `remaining_budget.wall_time_s` into the host-side ORA policy-state record
+  (`policy-state/steps/`, not among the model's files; no occurrence in the model traffic of formal-63847329).
+
 ## v0.4.30 — 2026-11-15 (report with three more fields is the default; experience cards, "ways no card mentions" and the hand-written advice register join main)
 
 User, 2026-11-15: "'报告加三项'默认打开"; "19 种'卡片上没有的做法'…并入"; "人工撰写建议…可以并入"; the card tool branch the

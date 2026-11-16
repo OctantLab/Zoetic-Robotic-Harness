@@ -119,10 +119,8 @@ def main():
                         break
                     before=session.backend.physics_step();captures=recorder.count
                     episode=session.backend.budget()
-                    context={'run_status':{'round':turn,'rounds_allowed':40,'rounds_left_after_this':39-turn,
-                        'policy_seconds_used':round(elapsed()),'policy_seconds_allowed':BUDGET_S,
-                        'native_control_ticks_used':episode.ticks_used,'native_control_ticks_allowed':episode.ticks_allowed,
-                        'note':clock.note()},
+                    # v0.4.31: the thinking time is not shown to the model unless --tell-policy-time (round_rules.run_status)
+                    context={'run_status':round_rules.run_status(turn,episode,clock,BUDGET_S,bool(session.config.get('tell_policy_time'))),
                         'earlier_rounds':digest}
                     clock.asked()
                     future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke',context,conversation)
@@ -200,7 +198,8 @@ def main():
                     if late:reason='budget_after_inflight_call';break
                     if not output['tool_calls'] and not rejected:reason='model_stopped';break
             report.update(elapsed_wall_s=time.monotonic()-started,elapsed_policy_s=elapsed(),budget_credit_s=budget.credited(),
-                elapsed_model_s=clock.model_s,policy_time_counts=clock.counts,policy_seconds_allowed=BUDGET_S)
+                elapsed_model_s=clock.model_s,policy_time_counts=clock.counts,policy_seconds_allowed=BUDGET_S,
+                policy_time_told=bool(session.config.get('tell_policy_time')))
             report.update(model_calls=len(calls),termination=reason,idle_waits=waits,tools_executed=executed,
                 passed=(args.mode=='formal' and bool(calls) and reason in ('policy_declaration','model_stopped','model_call_budget','new_call_time_budget','budget_after_inflight_call','native_action_budget_exhausted')) or
                 (args.mode=='smoke' and all(x in executed for x in ('observe','compute','finish_episode'))

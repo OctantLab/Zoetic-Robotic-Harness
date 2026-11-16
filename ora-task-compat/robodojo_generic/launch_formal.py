@@ -40,7 +40,8 @@ def main():
     p.add_argument('--physics-device',choices=('cuda:0','cpu'),default=None,help='host diagnostic: force the PhysX device (default: cuda:0, cpu for articulated layouts)')
     p.add_argument('--calibration-arms',default='left,right',help='calibration mode: comma list of arms')
     p.add_argument('--acceptance-object',help='acceptance mode: label of the object to pick and place (default: first rigid object)')
-    p.add_argument('--policy-time-limit-s',type=int,default=3600,help='policy time after which no new round starts (60 to 3600 s, default 3600). The model is told the value; a call in flight is allowed to finish')
+    p.add_argument('--policy-time-limit-s',type=int,default=3600,help='policy time after which no new round starts (60 to 3600 s, default 3600). A call in flight is allowed to finish. From v0.4.31 the model is not told the value or the time used (see --tell-policy-time)')
+    p.add_argument('--tell-policy-time',action='store_true',help='show the thinking time to the model as v0.4.30 and earlier did: policy_seconds_used and policy_seconds_allowed in every prompt, the note on what is counted, and the manual sentence "no new call after 40 rounds or 3600s". Off by default from v0.4.31 (user 2026-11-15: the harness keeps the count itself); use it to pair a run with one of those versions')
     p.add_argument('--policy-time-counts',choices=('model','wall'),default='model',help="what --policy-time-limit-s counts. model (default from v0.4.29): only the time the host waits for the model's replies. wall: all time since the first round, tool execution included (the rule of v0.4.24 to v0.4.28)")
     p.add_argument('--vram-wait-s',type=int,default=1800,help='how long to wait for the robot profile\'s GPU memory before refusing to start')
     p.add_argument('--robot',choices=tuple(robot_profile.available()),default='b601',help='robot profile id (robots/<id>.json)')
@@ -171,6 +172,7 @@ def main():
     config['policy_time_limit_s']=int(args.policy_time_limit_s)
     # v0.4.29 (user 2026-11-15): the limit counts the model's own time; 'wall' is the rule of v0.4.24-v0.4.28 (tool execution counted too).
     config['policy_time_counts']=args.policy_time_counts
+    config['tell_policy_time']=bool(args.tell_policy_time)   # v0.4.31
     config['clean_prompts']=bool(args.clean)
     # v0.4.27 (user 2026-11-15): the report's three extra fields and the after-run experience records are switches.
     # v0.4.30 (user 2026-11-15: "报告加三项"默认打开): on unless --no-self-check-report. A config without the key (a run of v0.4.26
@@ -210,7 +212,7 @@ def main():
         if args.bench_trials:config['bench_trials']=json.loads(args.bench_trials)
     save(run/'config.json',config)
     save(run/'request.json',{'mode':args.mode,'seed_mapping':{'eval_seed':0,'native_environment_seed':args.layout_id},
-        'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'toolset':toolset,'protocol_notes':bool(args.protocol_notes),'clean_prompts':bool(args.clean),'task_time_limit':config['task_time_limit'],'harness_release':HARNESS_RELEASE,'max_model_calls':40,'max_new_call_wall_seconds':config['policy_time_limit_s'],'policy_time_counts':config['policy_time_counts'],
+        'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'toolset':toolset,'protocol_notes':bool(args.protocol_notes),'clean_prompts':bool(args.clean),'tell_policy_time':bool(args.tell_policy_time),'task_time_limit':config['task_time_limit'],'harness_release':HARNESS_RELEASE,'max_model_calls':40,'max_new_call_wall_seconds':config['policy_time_limit_s'],'policy_time_counts':config['policy_time_counts'],
         'model_call_timeout':None,'fresh_run':True,'formal_benchmark':False})
     save(run/'storage-binding.json',{'mount':mount_info(run),'storage_uuid':STORAGE_UUID,'fallback':False})
     if args.qualification:save(run/'qualification-binding.json',json.loads(args.qualification.read_text()))

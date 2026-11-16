@@ -263,6 +263,7 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
             'is lost'+guide(', so keep the analysis of one round short and return the JSON reply')+'. The robot tools are NOT functions of your CLI: you request them only through '
             'tool_calls in your JSON reply, and the host runs them after the round.')
     if tools.session.config.get('self_check_report'):system+='\n'+self_check_note()
+    import round_rules;system=round_rules.manual_text(system,bool(tools.session.config.get('tell_policy_time')))   # v0.4.31
     system+='\nReturn the JSON report and your NEXT external tool calls. Arguments is JSON encoded text. Host executes external calls; do not invent results. Use CLI freely for approved data analysis and save your own code in /work.'
     return system,body,paths
 
