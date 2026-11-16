@@ -100,7 +100,9 @@ def main():
             report.update(checks=checks,passed=all(checks.get(x,{}).get('passed') is True for x in required))
         else:
             started=time.monotonic();feedback=[];reason='model_call_budget';waits=[];executed=[];tool_checks=[];digest=[]
-            BUDGET_S=int(session.config.get('policy_time_limit_s',3600))      # --policy-time-limit-s (v0.4.24)
+            BUDGET_S=int(session.config.get('policy_time_limit_s') or 10**9)   # None with --run-all-rounds (v0.4.37): no thinking-time limit
+            ALL_ROUNDS=bool(session.config.get('run_all_rounds'))
+            #      # --policy-time-limit-s (v0.4.24)
             # Policy time (round_rules.PolicyClock). v0.4.29 (user 2026-11-15): by default only the model's own time counts;
             # --policy-time-counts wall keeps the rule of v0.4.24-v0.4.28 (tool execution counted too).
             import round_rules
@@ -209,7 +211,7 @@ def main():
                     recorder.flush();progress('round_done',turn)
                     if (tools.control/'policy-finish.json').exists():reason='policy_declaration';break
                     if late:reason='budget_after_inflight_call';break
-                    if not output['tool_calls'] and not rejected:reason='model_stopped';break
+                    if not output['tool_calls'] and not rejected and not ALL_ROUNDS:reason='model_stopped';break
             report.update(late['timing']())
             report.update(model_calls=len(calls),termination=reason,idle_waits=waits,tools_executed=executed,
                 passed=(args.mode=='formal' and bool(calls) and reason in ('policy_declaration','model_stopped','model_call_budget','new_call_time_budget','budget_after_inflight_call','native_action_budget_exhausted')) or

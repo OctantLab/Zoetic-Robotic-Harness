@@ -78,6 +78,7 @@ def _usd_pose(lm, inst):
     from pxr import UsdGeom, Usd
     obj = lm.get_scene_object(0, inst)
     path = getattr(obj, 'usd_prim_path', None) or getattr(obj, 'prim_path', None) or getattr(obj, '_prim_path', None)
+    if obj is None or path is None: raise LookupError(f'object {inst} was not created in this scene')   # v0.4.37
     prim = omni.usd.get_context().get_stage().GetPrimAtPath(path)
     m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
     t = np.asarray(m.ExtractTranslation(), float); q = m.ExtractRotationQuat()

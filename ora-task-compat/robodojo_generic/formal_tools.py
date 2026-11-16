@@ -130,7 +130,7 @@ class TaskTools:
         raw,source=self.publisher.raw
         snap=self.store.publish(observation=raw,observation_root=source,cause='reset' if not self.store.steps else 'after_action',
             task_instruction=self.session.backend.task_instruction(),previous_public_action=None,
-            remaining_budget={'robot_decisions':40,'model_calls':40,'wall_time_s':int(self.session.config.get('policy_time_limit_s',3600))})
+            remaining_budget={'robot_decisions':40,'model_calls':40,'wall_time_s':int(self.session.config.get('policy_time_limit_s') or 3600)})
         save(self.control/'current-observation.json',{'open':True,'source_root':str(source),
             'observation_manifest':str(source/'observation.json'),'observation_id':raw['observation_id'],
             'observation_sha256':sha(source/'observation.json'),'generation':uuid.uuid4().hex,

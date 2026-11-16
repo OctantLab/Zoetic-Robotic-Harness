@@ -1,5 +1,24 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.37 — 2026-11-16 (batch preparation: run all rounds, fluid on CPU physics, fill_egg_holder starts unsettled)
+
+User 2026-11-16. New tests: `robodojo_generic/test_v0437.py`.
+
+- 调度 (M01/M03), `launch_formal.py`, `formal_worker.py`, new switch `--run-all-rounds` ("不能提前结束，至少跑满限制的轮次，除非
+  模型认为任务完成"): the task run ends on the round limit or on the model's `finish_episode` only. Task time limit `none`
+  (existing rule and wording), no thinking-time limit, and a reply without tool calls is followed by the next round instead
+  of ending the run. This departs from the 4x default of 2026-11-13 for runs that use the switch; the offline evaluation
+  still records whether the original limit was met. A simulator fault still ends a run.
+- 调度 / 仿真与机器人 (M01/M10), `launch_formal.py`: a layout with fluid runs on CPU physics. RoboDojo creates fluid
+  objects only there (`scene_manager.py`); the launcher used to keep such layouts on the GPU, the liquid was never
+  created and the first scoring read ended the episode (`pour_liquid_into_cup`, checks of 11-16). `truth_tools._usd_pose`
+  reports an object that was not created instead of passing no path.
+- 仿真与机器人 (M10), `adapter.py`, `launch_formal.NO_SETTLE_GATE_TASKS = ('fill_egg_holder',)`: for these tasks the
+  original "layout must come to rest" check no longer stops the start; its measured result stays in
+  `layout-stability-diagnostic.json` (`accepted_although_not_settled`) and the run config has `accept_unsettled_layout`.
+- `make_kong` is not run on the B601 (user: dropped): its third robot (the opponent's 7-joint arm) is replaced by a B601
+  in `ora-b601-pickup/robot_adapter.py`; not fixed. `play_tic_tac_toe` uses the same three-robot set-up.
+
 ## v0.4.36 — 2026-11-16 (required reading switch; conversation-file limit doubled)
 
 User 2026-11-16, for the 14-task, two-layout, three-group batch. New tests: `robodojo_generic/test_v0436.py` (10).

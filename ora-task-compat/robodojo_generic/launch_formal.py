@@ -12,6 +12,10 @@ import robot_profile
 HARNESS_RELEASE=(ROOT/'work/HARNESS_VERSION').read_text().strip() if (ROOT/'work/HARNESS_VERSION').is_file() else 'unversioned'
 
 
+#: Tasks whose layout is started even when the original stability check fails (user 2026-11-16: the eggs of fill_egg_holder keep
+#: moving, which is normal; the model decides whether to wait). Recorded as accept_unsettled_layout in the run config.
+NO_SETTLE_GATE_TASKS=('fill_egg_holder',)
+
 def harness_commit():
     """Commit of the harness source repository (work/), plus whether the working tree differs from it."""
     try:
@@ -69,6 +73,7 @@ def main():
     p.add_argument('--reach-map',action='store_true',help='add only the generic robot-kinematics reach_map tool')
     p.add_argument('--thin-object-tools',action='store_true',help='add generic reach_map and surface_pinch tools')
     p.add_argument('--model-backends',choices=('disabled','isolated'),default='isolated')
+    p.add_argument('--run-all-rounds',action='store_true',help='v0.4.37: the task run ends only on the round limit or on the model declaring finish_episode: task time limit none, no thinking-time limit, and a reply without tool calls is followed by the next round')
     p.add_argument('--require-read',choices=('depth','scene'),default=None,help='v0.4.36 required reading: a tool call that moves the robot is run only when a reading made after the robot last moved has reached the model. depth = a depth tool (mark_point, geometry_query, align_plan); scene = scene_truth (needs --privileged-scene-info). The rule is written into the system text')
     p.add_argument('--layout-id',type=int,default=21)
     p.add_argument('--seed-selection',type=Path)
@@ -180,6 +185,12 @@ def main():
     # v0.4.24 (user 2026-11-13, a batch with a 90 minute limit): the per-run policy time is a switch; it was fixed at 3600 s.
     if not 60<=args.policy_time_limit_s<=3600:raise ValueError('--policy-time-limit-s must be between 60 and 3600')
     config['policy_time_limit_s']=int(args.policy_time_limit_s)
+    # v0.4.37 (user 2026-11-16: "不能提前结束，至少跑满限制的轮次，除非模型认为任务完成"): a model run ends on the round limit or on the
+    # model's own finish_episode only. No task time limit, no thinking-time limit, and a reply without tool calls does not end it.
+    if args.run_all_rounds:
+        if given and limit!='none':raise ValueError('--run-all-rounds sets the task time limit to none; do not give another --task-time-limit')
+        config['run_all_rounds']=True;config['task_time_limit']={'rule':'none','chosen_by':'--run-all-rounds'};config['policy_time_limit_s']=None
+    if args.task in NO_SETTLE_GATE_TASKS:config['accept_unsettled_layout']=True
     # v0.4.29 (user 2026-11-15): the limit counts the model's own time; 'wall' is the rule of v0.4.24-v0.4.28 (tool execution counted too).
     config['policy_time_counts']=args.policy_time_counts
     config['tell_policy_time']=bool(args.tell_policy_time)   # v0.4.31
@@ -197,7 +208,7 @@ def main():
     # numpy and fails under GPU physics; articulated layouts use CPU physics.
     if layout.is_file():
         sections=json.loads(layout.read_text())
-        if sections.get('Articulation') and not sections.get('Garment') and not sections.get('Fluid'):
+        if sections.get('Articulation') and not sections.get('Garment'):
             config['physics_device']='cpu';config['physics_device_reason']='layout has articulations (GPU dof_properties numpy conversion fails)'
     # Robot profile may require CPU PhysX (B601: GPU contact generation misses finger/table contacts for the left arm,
     # measured 2026-11-10). Garment and fluid layouts need GPU physics and keep it; that gap is recorded in the run config.
@@ -205,9 +216,11 @@ def main():
     if want=='cpu' and config.get('physics_device')!='cpu':
         needs_gpu=False
         if layout.is_file():
-            sections=json.loads(layout.read_text());needs_gpu=bool(sections.get('Garment') or sections.get('Fluid'))
-        if needs_gpu:config['physics_device_reason']='layout needs GPU physics (garment/fluid); robot profile asks for cpu: finger/table contact is NOT reliable in this run'
+            sections=json.loads(layout.read_text());needs_gpu=bool(sections.get('Garment'))   # v0.4.37: RoboDojo creates fluid objects only under CPU physics (scene_manager.py); a fluid layout no longer forces the GPU
+        if needs_gpu:config['physics_device_reason']='layout needs GPU physics (garment); robot profile asks for cpu: finger/table contact is NOT reliable in this run'
         else:config['physics_device']='cpu';config['physics_device_reason']='robot profile physics.device=cpu'
+    if layout.is_file() and json.loads(layout.read_text()).get('Fluid') and not json.loads(layout.read_text()).get('Garment') and config.get('physics_device')!='cpu':
+        config['physics_device']='cpu';config['physics_device_reason']='layout has fluid: RoboDojo creates fluid objects only under CPU physics'
     if args.physics_device:config['physics_device']=args.physics_device;config['physics_device_reason']='forced by --physics-device'
     if args.mode=='calibration':
         # Host-only robot calibration bench: dedicated gauge blocks, no models, no policy.

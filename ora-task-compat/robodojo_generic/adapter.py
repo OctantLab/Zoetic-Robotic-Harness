@@ -164,6 +164,9 @@ def install_finger_support_margin():
         gate.check_poses=check_poses;gate._generic_finger_margin=True
 
 
+ACCEPT_UNSETTLED_LAYOUT=False   # set from config['accept_unsettled_layout'] before the first reset (v0.4.37)
+
+
 def install_stability_diagnostic(output_root):
     """Record (never alter) each actor's motion during the original layout stability check."""
     import json
@@ -199,7 +202,11 @@ def install_stability_diagnostic(output_root):
                 'max_rotation_deg':float(ang.max()),'min_z_m':float(P[:,2].min()),
                 'would_fail_rule':bool((np.abs(P-P[0])>.04).any() or ang.max()>30 or P[:,2].min()<self.table_info[0].get('height',.765)-.05)})
         import private_marker
-        (output_root/'layout-stability-diagnostic.json').write_text(json.dumps(private_marker.tag({'result':str(result),'table_info':str(self.table_info[0]),'actors':rows},'layout_stability'),indent=1))
+        # v0.4.37 (user 2026-11-16): tasks listed in launch_formal.NO_SETTLE_GATE_TASKS start even when the original check says the
+        # layout did not come to rest; the measured result is kept in the diagnostic and the run starts with the objects as they are.
+        accepted=bool(ACCEPT_UNSETTLED_LAYOUT) and not (result[0] and 0 not in result[1])
+        (output_root/'layout-stability-diagnostic.json').write_text(json.dumps(private_marker.tag({'result':str(result),'accepted_although_not_settled':accepted,'table_info':str(self.table_info[0]),'actors':rows},'layout_stability'),indent=1))
+        if accepted:return True,[]
         return result
     LayoutManager.check_layout_stability=wrapped;LayoutManager._b601_stability_diag=True
 
@@ -244,6 +251,7 @@ def make_session(config,output_root):
         from session import B601Session as Base
     class GenericTaskSession(Base):
         def _reset_environment(self,*args,**kwargs):
+            global ACCEPT_UNSETTLED_LAYOUT;ACCEPT_UNSETTLED_LAYOUT=bool(self.config.get('accept_unsettled_layout'))
             install_stability_diagnostic(self.output_root)
             count=getattr(self,'_compat_reset_count',0)
             if count:
