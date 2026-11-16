@@ -91,3 +91,38 @@ def test_extract_lists_only_records_of_the_kind(tmp_path):
     other = json.loads(json.dumps(full)); other['record_id'] = 't/run-b/round-0001'; other['subtask']['kinds_from_tools'] = ['移动']
     text = cards.extract({r['record_id']: r for r in (full, other)}, 'grasp')
     assert 't/run-a/round-0001' in text and 't/run-b/round-0001' not in text and '1 records from 1 task runs' in text
+
+
+def new_ways(**changes):
+    way = {'kind': 'grasp', 'en': 'The model closed the fingers, opened them a little and closed again.', 'zh': '合上后松一点再合上。',
+           'evidence': ['t/run-a/round-0002'], 'seen_in': 1, 'out_of': 2, 'nearest_on_card_en': 'none'}
+    way.update(changes.pop('way', {}))
+    step = {'en': 'Pick up: closed in two moves.', 'zh': '夹取：分两次合上。', 'evidence': ['t/run-a/round-0001']}
+    base = {'schema': cards.NEW_SCHEMA, 'records': 3, 'task_runs': 2, 'ways': [way],
+            'per_run': [{'run': 't/run-a', 'steps': [step]}, {'run': 't/run-b', 'steps': [dict(step, evidence=['t/run-b/round-0001'])]}]}
+    base.update(changes)
+    return base
+
+
+def test_new_ways_pass_and_a_way_seen_once_is_kept():
+    assert cards.check_new(new_ways(), records()) == []
+    assert '3 条里' not in cards.text_new_zh(new_ways()) and '2 条里 1 条' in cards.text_new_zh(new_ways())
+    assert '次数是见过几次，不是好不好' in cards.text_new_zh(new_ways())
+
+
+def test_new_ways_get_the_same_checks_as_cards():
+    assert any('advice' in p for p in cards.check_new(new_ways(way={'en': 'This is the best way to close.'}), records()))
+    assert any('coordinates' in p for p in cards.check_new(new_ways(way={'en': 'It was at [0.41, 0.12, 0.78].'}), records()))
+    assert any('no such record' in p for p in cards.check_new(new_ways(way={'evidence': ['t/run-q/round-0001']}), records()))
+    assert any('nearest_on_card_en' in p for p in cards.check_new(new_ways(way={'nearest_on_card_en': ''}), records()))
+
+
+def test_every_task_run_of_the_batch_is_listed():
+    one = new_ways(); one['per_run'] = one['per_run'][:1]
+    assert any('t/run-b is missing' in p for p in cards.check_new(one, records()))
+    assert cards.check_new(new_ways(ways=[]), records()) == []
+
+
+def test_new_ways_brief_does_not_judge():
+    brief = (Path(cards.__file__).parent / 'experience_new_ways_brief.md').read_text()
+    assert 'even if it was seen once' in brief and 'it is not judged' in brief and 'Do not invent differences' in brief
