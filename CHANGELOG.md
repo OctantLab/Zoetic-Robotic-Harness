@@ -45,6 +45,13 @@ User, 2026-11-15: "【思考时间上限现在把工具执行的时间也算进�
   5. New result fields: `finger_gap_at_start_m` (place_and_release); `retreat_move_status`, `retreat_measured_m` on the
      status line when `retreated` is false.
 - Tests: `test_v0429.py` (11), `test_composite.py` updated (the refusal case now uses an empty reading).
+- No-model checks on the simulator (queue `v0429-check`, compared with the v0.4.28 runs by `tools/baseline_compare.py`,
+  results in `_ops/v0429-check-compare/`): B601 acceptance arrange_largest_number 29 (`acceptance-ba084fc7`, 7/7) and
+  plug_in_charger 41 (`acceptance-ef55ce55`, 7/7), B601 line-motion bench (`calibration-a23addda`), ARX X5 acceptance
+  (`acceptance-c3675762`, 7/7). 181 receipts and 667,911 numbers compared, 0 different. These checks do not run the round
+  loop and did not reach the two changed branches of the tools (fingers closing further while still holding; a carry that
+  ends outside the accepted error), so the coordinator changes and those branches are covered by offline tests only.
+  Not run with a model.
 - Not changed, found on the way: the manual line "no new call after 40 rounds or 3600s" is fixed text; a run with another
   `--policy-time-limit-s` still reads 3600 s there while `run_status` gives the real number.
 
