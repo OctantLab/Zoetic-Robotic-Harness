@@ -134,3 +134,31 @@ def test_pointer_is_the_wording_the_user_agreed_and_stays_short():
     assert 'records, not rules' in cards.POINTER and 'it is not ruled out' in cards.POINTER
     assert not cards.SCORING_WORDS.search(cards.POINTER) and not cards.COORDINATES.search(cards.POINTER)
     assert hashlib.sha256(cards.POINTER.encode()).hexdigest() == '8090c61f0b07665bdb1d4cae1e09b5d08dec65f8c04ef779037cb6bde2194fb8'
+
+
+def test_other_ways_sit_next_to_the_cards_and_the_index_names_them():
+    released = new_ways(status='wording_approved', review={'date': '2026-11-15', 'user_words': '并入'})
+    en = cards.text_other_en([released], 'grasp')
+    assert en.startswith('# grasp: other ways seen\n') and '(1 of 2)' in en and 'not how good it is' in en
+    assert not cards.ADVICE.search(en) and not cards.SCORING_WORDS.search(en) and '用户' not in en
+    assert cards.other_kinds([released]) == ['grasp'] and cards.other_name('grasp') == 'grasp.other-ways.md' and cards.other_name('other') == 'other.md'
+    listed = cards.index([card()], records(), [released])
+    assert '; 1 other way seen in later runs -> grasp.other-ways.md' in listed
+    assert 'other-ways' not in cards.index([card()], records())                 # no released new-ways file, no line
+    assert '并入' in cards.text_other_zh([released], 'grasp')
+
+
+def test_only_released_new_ways_are_rendered(tmp_path):
+    root = tmp_path / 'records/t/run-a'; root.mkdir(parents=True)
+    full = {'record_id': 't/run-a/round-0001', 'subtask': {'kinds_from_tools': ['夹取']}}
+    (root / 'records.jsonl').write_text(json.dumps(full) + '\n' + json.dumps(dict(full, record_id='t/run-a/round-0002')) + '\n')
+    way = {'kind': 'grasp', 'en': 'The fingers were closed twice.', 'zh': '合了两次。', 'evidence': ['t/run-a/round-0002'], 'seen_in': 1, 'out_of': 2, 'nearest_on_card_en': 'none'}
+    step = {'en': 'Pick up: closed twice.', 'zh': '夹取：合两次。', 'evidence': ['t/run-a/round-0001']}
+    new = {'schema': cards.NEW_SCHEMA, 'records': 2, 'task_runs': 1, 'ways': [way], 'per_run': [{'run': 't/run-a', 'steps': [step]}]}
+    one = card(); (tmp_path / 'card.json').write_text(json.dumps(one)); (tmp_path / 'new.json').write_text(json.dumps(new))
+    argv = ['render', '--records', str(tmp_path / 'records'), '--card', str(tmp_path / 'card.json'), '--out', str(tmp_path / 'out'),
+            '--other-ways', str(tmp_path / 'new.json'), '--other-records', str(tmp_path / 'records')]
+    assert cards.main(argv) == 1 and not (tmp_path / 'out').exists()                 # still a candidate: nothing is written
+    new.update(status='wording_approved', review={'date': '2026-11-15', 'user_words': '并入'}); (tmp_path / 'new.json').write_text(json.dumps(new))
+    assert cards.main(argv) == 0
+    assert sorted(p.name for p in (tmp_path / 'out').iterdir()) == ['grasp.md', 'grasp.other-ways.md', 'grasp.other-ways.zh.md', 'grasp.zh.md', 'index.md']

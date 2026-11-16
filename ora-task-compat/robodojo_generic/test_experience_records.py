@@ -171,6 +171,8 @@ def test_reply_format_and_system_text_change_only_with_the_switch(tmp_path):
 def test_launcher_and_worker_carry_the_two_switches():
     here = Path(__file__).resolve().parent
     launcher = (here / 'launch_formal.py').read_text(); worker = (here / 'formal_worker.py').read_text()
-    assert "config['self_check_report']=bool(args.self_check_report);config['experience_records']=not args.no_experience_records" in launcher
+    assert "config['self_check_report']=not args.no_self_check_report;config['experience_records']=not args.no_experience_records" in launcher
     assert "'--self-check-report',action='store_true'" in launcher and "'--no-experience-records',action='store_true'" in launcher
+    assert "'--no-self-check-report',action='store_true'" in launcher                     # default on since v0.4.30 (user 2026-11-15)
+    assert "--self-check-report and --no-self-check-report were both given" in launcher
     assert "if cfg_now.get('experience_records',True):" in worker and "experience_records.write(run,run/'experience-records')" in worker

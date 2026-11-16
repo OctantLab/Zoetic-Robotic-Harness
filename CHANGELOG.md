@@ -1,5 +1,40 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.30 — 2026-11-15 (report with three more fields is the default; experience cards, "ways no card mentions" and the hand-written advice register join main)
+
+User, 2026-11-15: "'报告加三项'默认打开"; "19 种'卡片上没有的做法'…并入"; "人工撰写建议…可以并入"; the card tool branch the
+user took to be merged already. 调度 / 模型 (launcher, reply format); 记录与检查 (experience library tools). Results and
+wording: `collab/handouts/20261115-claude-经验记录八项格式与每轮给模型什么-规划.md`, sections 九 to 十二.
+
+- 调度 / 模型, reply format (`launch_formal.py`, `formal_cli.py`): the report with three more fields (`target`,
+  `target_state`, `previous_step_check`; wording unchanged since v0.4.27) is now the default. `--no-self-check-report`
+  gives the seven-field report of v0.4.26 (the default of v0.4.27-v0.4.29); `--self-check-report` is still accepted.
+  **A model run started without either flag now differs from one of v0.4.29 by this**: to pair with earlier runs name
+  the flag. A config without the key still means off. Measured before the change (deposit_coin 33, three runs each,
+  v0.4.27/v0.4.28): no visible effect on rounds, tokens, time or the task outcome; 38 of 38 rounds filled the fields.
+  Only run with gpt-6-astra so far; not run with the other models, and it stays on in 无具体任务提示模式 (`--clean`)
+  because it describes the reply format and is not advice (told to the user).
+- 记录与检查, experience cards (`tools/experience_cards.py`, `tools/experience_card_brief.md`, new): `extract` (one text
+  file per kind of step from the eight-part records), `check` (every statement names records of that kind; no
+  coordinates, scoring words or advice words; counts; 1500 characters), `render` (English as a model would read it,
+  Chinese for the user, `index.md`). A card's status is `candidate`, `wording_approved` (carries the user's words) or
+  `retired`; none of them means delivered. Brief rule 8 (user 2026-11-15): a count is how often something was seen, not
+  how good it is; rarely seen ways stay; no ranking.
+- 记录与检查, ways no card mentions (`experience_cards.py extract --all / check-new / render-new`,
+  `tools/experience_new_ways_brief.md`, new): after a batch a summarising model lists what was done in a way no card
+  mentions, even if seen once, and how each task run did its main steps. `render --other-ways … --other-records …`
+  puts released ways next to the cards as `<kind>.other-ways.md` / `other.md` and names them in `index.md`.
+- 记录与检查, pointer paragraph (`experience_cards.POINTER`, 791 characters): the wording the user agreed on 2026-11-15,
+  including "A way of doing a step that is not in these records has not been tried here; it is not ruled out." Pinned
+  by a test. Not wired.
+- 记录与检查, hand-written advice register (`tools/handwritten_advice.json`, `tools/handwritten_advice.py`, new; user
+  2026-11-14): the 38 marked advice passages of the manuals and tools as 27 items, all `unverified`, plus the 8 ORA
+  phrases. Brought up to the v0.4.29 code (one passage moved to `round_rules.py`, one now names the tools the run
+  offers); the tool reads f-string passages. It registers only: no manual, tool text or `prompt_mode.py` line changed.
+- Not changed: nothing reads `/experience` in a task run; `--todos-run-memory-hindsight` is still refused at start.
+- Tests: `test_experience_cards.py` (17), `test_handwritten_advice.py` (8), `test_experience_records.py` (9, launcher
+  default pinned).
+
 ## v0.4.29 — 2026-11-15 (policy time counts the model's own time; reply-check and tool fixes from the 11-13 acceptance batch)
 
 User, 2026-11-15: "【思考时间上限现在把工具执行的时间也算进去…我建议只算模型用时。】：好的；另外把检查回复和工具这两个模块里面需要

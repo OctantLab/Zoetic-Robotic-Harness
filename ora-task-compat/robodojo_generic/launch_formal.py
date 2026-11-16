@@ -55,7 +55,8 @@ def main():
     p.add_argument('--scene-truth-todos',action='store_true',help='oracle runs: also offer scene_truth_todos (scene USD, every mesh, physics properties, layout, asset metadata and the task definition source in the policy workspace)')
     p.add_argument('--no-program-tool',action='store_true',help='v0.4: do not offer run_program')
     p.add_argument('--task-time-limit',default=None,help="simulated robot-motion time the task may use: 'robodojo' = the task's original limit (its own number of 0.04 s ticks), '<N>x' = N times that limit, a number of seconds, or 'none'. Default: 4x in the modes that call a policy model (formal, smoke), robodojo in the host modes. The model is told which applies; the private readout records whether the task was done within the original limit")
-    p.add_argument('--self-check-report',action='store_true',help='report format: three more fields per round (target, target_state, previous_step_check: whether the criterion the model itself wrote last round was met). Off = the seven-field report of every earlier version')
+    p.add_argument('--self-check-report',action='store_true',help='report format with three more fields per round (target, target_state, previous_step_check: whether the criterion the model itself wrote last round was met). This is the default since v0.4.30 (user 2026-11-15); the flag is kept so that earlier command lines still work')
+    p.add_argument('--no-self-check-report',action='store_true',help='the seven-field report of v0.4.26 and earlier (and the default of v0.4.27-v0.4.29); use it to pair a run with one of those')
     p.add_argument('--no-experience-records',action='store_true',help='do not write the experience records of this task run (one record per round in eight parts, host file under experience-records/; written after the run from its own records, never shown to the model)')
     p.add_argument('--clean',action='store_true',help='clean mode: leave out all advice text the harness authors wrote for the model (prompt_mode.py); the tool set is chosen separately')
     p.add_argument('--native-step-limit-scale',type=float,default=1.0,help='multiply the task\'s original native tick limit (step_lim); 1 = original episode length. Recorded as a deviation when not 1')
@@ -172,7 +173,10 @@ def main():
     config['policy_time_counts']=args.policy_time_counts
     config['clean_prompts']=bool(args.clean)
     # v0.4.27 (user 2026-11-15): the report's three extra fields and the after-run experience records are switches.
-    config['self_check_report']=bool(args.self_check_report);config['experience_records']=not args.no_experience_records
+    # v0.4.30 (user 2026-11-15: "报告加三项"默认打开): on unless --no-self-check-report. A config without the key (a run of v0.4.26
+    # or earlier, or a caller that builds its own config) still means off.
+    if args.self_check_report and args.no_self_check_report:raise SystemExit('--self-check-report and --no-self-check-report were both given')
+    config['self_check_report']=not args.no_self_check_report;config['experience_records']=not args.no_experience_records
     # v0.4.23 (Codex review R3): --thin-object-tools adds real tools (reach_map, surface_pinch), so it must be combinable with
     # --clean for "same tools, text differs" pairs; its manual and descriptions carry guide marks now.
     if args.clean and (args.protocol_notes or args.grasp_journal):

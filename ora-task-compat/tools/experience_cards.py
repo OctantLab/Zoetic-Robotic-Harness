@@ -22,7 +22,7 @@ Nothing here is given to a model: ``--todos-run-memory-hindsight`` is still refu
 Usage:
   experience_cards.py extract --records <dir> --out <dir>
   experience_cards.py check   --records <dir> --card card.json [card.json ...]
-  experience_cards.py render  --records <dir> --card card.json [...] --out <dir>
+  experience_cards.py render  --records <dir> --card card.json [...] --out <dir> [--other-ways new-ways.json ... --other-records <dir> ...]
   experience_cards.py extract --records <dir> --out <dir> --all      (also all.md: every record once, for the new-ways step)
   experience_cards.py check-new  --records <dir> --new new-ways.json
   experience_cards.py render-new --records <dir> --new new-ways.json --out <dir>
@@ -135,6 +135,8 @@ def check_new(new, records):
     """Problems of one new-ways file (ways that no card mentions, and how each task run did its main steps)."""
     problems = []
     if new.get('schema') != NEW_SCHEMA: problems.append(f'schema {new.get("schema")!r}')
+    if new.get('status', 'candidate') not in STATUS_ZH: problems.append(f'unknown status {new.get("status")!r}')
+    if new.get('status') == 'wording_approved' and not (new.get('review') or {}).get('user_words'): problems.append("wording_approved without the user's words in review.user_words")
     runs = {rid.rsplit('/', 1)[0] for rid in records}
     for n, way in enumerate(new.get('ways', [])):
         where = f'way {n + 1}: {str(way.get("en", ""))[:50]}'
@@ -171,6 +173,45 @@ def text_new_zh(new):
         lines += [f'### {row["run"]}', '']
         lines += [f'- {step["zh"]}（依据：{"、".join(r.rsplit("/", 1)[-1] for r in step["evidence"][:5])}）' for step in row.get('steps', [])]
         lines.append('')
+    return '\n'.join(lines) + '\n'
+
+
+OTHER_LIMIT = 2600
+OTHER_TITLE = {'other': 'steps that no card covers'}
+
+
+def other_ways(news, kind):
+    """(new-ways file, way) pairs of one kind, in file order."""
+    return [(new, way) for new in news for way in new.get('ways', []) if way.get('kind') == kind]
+
+
+def other_kinds(news):
+    return [kind for kind in list(KINDS) + ['other'] if other_ways(news, kind)]
+
+
+def other_name(kind):
+    return 'other.md' if kind == 'other' else f'{kind}.other-ways.md'
+
+
+def text_other_en(news, kind):
+    """What a model would read: the ways of one kind that the card does not mention. The two header lines are fixed
+    wording (shown to the user on 2026-11-15); the statements are the summariser's, read by the user in the new-ways file."""
+    pairs = other_ways(news, kind); records = sum(new.get('records', 0) for new in news); runs = sum(new.get('task_runs', 0) for new in news)
+    title = OTHER_TITLE['other'] if kind == 'other' else 'other ways seen'
+    lines = [f'# {kind}: {title}', f'From {records} records of {runs} later task runs. Ways the card does not mention, each with how often it was seen. '
+             'Records, not rules; a count is how often something was seen, not how good it is.']
+    lines += [f'- {way["en"]} ({way["seen_in"]} of {way["out_of"]})' for _, way in pairs]
+    return '\n'.join(lines) + '\n'
+
+
+def text_other_zh(news, kind):
+    pairs = other_ways(news, kind); name = KINDS[kind][0] if kind in KINDS else '卡片没有覆盖的步骤'
+    lines = [f'# {name}：卡片上没有的做法', '', '次数是见过几次，不是好不好。没有交给任何模型。', '']
+    for new, way in pairs:
+        review = new.get('review') or {}
+        lines += [f'- {way["zh"]}（{way["out_of"]} 条里 {way["seen_in"]} 条）', f'  - 原文：{way["en"]}', f'  - 卡片上最接近的一句：{way["nearest_on_card_en"]}',
+                  f'  - 依据：{"、".join(way["evidence"][:6])}{" 等" if len(way["evidence"]) > 6 else ""}',
+                  f'  - 状态：{STATUS_ZH.get(new.get("status", "candidate"), new.get("status"))}' + (f'（用户 {review.get("date", "?")}：“{review.get("user_words", "")}”）' if review else '')]
     return '\n'.join(lines) + '\n'
 
 
@@ -233,10 +274,13 @@ def text_zh(card):
     return '\n'.join(lines) + '\n'
 
 
-def index(cards, records):
+def index(cards, records, news=()):
     lines = ['# /experience index', 'Records from earlier task runs with this robot, by kind of step. Records, not rules.', '']
     for card in cards:
-        lines.append(f'- {card["kind"]} ({card.get("title_en", "")}): {card.get("records")} records, {card.get("task_runs")} task runs -> {card["kind"]}.md')
+        line = f'- {card["kind"]} ({card.get("title_en", "")}): {card.get("records")} records, {card.get("task_runs")} task runs -> {card["kind"]}.md'
+        more = other_ways(news, card['kind'])
+        lines.append(line + (f'; {len(more)} other way{"s" if len(more) != 1 else ""} seen in later runs -> {other_name(card["kind"])}' if more else ''))
+    if other_ways(news, 'other'): lines.append(f'- other ({OTHER_TITLE["other"]}): {len(other_ways(news, "other"))} ways -> {other_name("other")}')
     return '\n'.join(lines) + '\n'
 
 
@@ -246,6 +290,9 @@ def main(argv=None):
         c = sub.add_parser(name); c.add_argument('--records', required=True)
         if name not in ('check', 'check-new'): c.add_argument('--out', required=True)
         if name in ('check', 'render'): c.add_argument('--card', nargs='+', required=True)
+        if name == 'render':
+            c.add_argument('--other-ways', nargs='*', default=[], metavar='NEW_WAYS.json', help='new-ways files whose ways are added next to the cards (each needs --other-records)')
+            c.add_argument('--other-records', nargs='*', default=[], metavar='DIR', help='the records folder of each --other-ways file, in the same order')
         if name == 'extract': c.add_argument('--all', action='store_true')
         if name.endswith('-new'): c.add_argument('--new', required=True)
     args = parser.parse_args(argv); records = load_records(args.records)
@@ -264,10 +311,22 @@ def main(argv=None):
     for path, card in zip(args.card, cards):
         problems = check(card, records); bad += bool(problems)
         print(path, 'OK' if not problems else f'{len(problems)} problems'); [print('  ', p) for p in problems]
+    news = []
+    if args.command == 'render':
+        if len(args.other_ways) != len(args.other_records): parser.error('--other-ways and --other-records need the same number of entries')
+        for path, root in zip(args.other_ways, args.other_records):
+            new = json.loads(Path(path).read_text()); problems = check_new(new, load_records(root))
+            if new.get('status') != 'wording_approved': problems.append('only a new-ways file whose wording the user has released is added to the cards')
+            bad += bool(problems); news.append(new); print(path, 'OK' if not problems else f'{len(problems)} problems'); [print('  ', p) for p in problems]
+        for kind in other_kinds(news):
+            if len(text_other_en(news, kind)) > OTHER_LIMIT: bad += 1; print(f'{other_name(kind)} is {len(text_other_en(news, kind))} characters, limit {OTHER_LIMIT}')
+        if len(index(cards, records, news)) > 2000: bad += 1; print('index.md is over 2000 characters')
     if args.command == 'render' and not bad:
         for card in cards:
             write_file(Path(args.out) / f'{card["kind"]}.md', text_en(card)); write_file(Path(args.out) / f'{card["kind"]}.zh.md', text_zh(card))
-        write_file(Path(args.out) / 'index.md', index(cards, records)); print(args.out)
+        for kind in other_kinds(news):
+            write_file(Path(args.out) / other_name(kind), text_other_en(news, kind)); write_file(Path(args.out) / other_name(kind).replace('.md', '.zh.md'), text_other_zh(news, kind))
+        write_file(Path(args.out) / 'index.md', index(cards, records, news)); print(args.out)
     return 1 if bad else 0
 
 

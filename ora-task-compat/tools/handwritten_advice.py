@@ -53,6 +53,8 @@ def norm(text):
 def literal(node):
     if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add): return literal(node.left) + literal(node.right)
+    if isinstance(node, ast.JoinedStr):     # an f-string: the fixed words as written, each inserted value as {its expression}
+        return ''.join(part.value if isinstance(part, ast.Constant) else '{' + ast.unparse(part.value) + '}' for part in node.values)
     raise ValueError('guide() argument is not a plain string: ' + ast.unparse(node))
 
 

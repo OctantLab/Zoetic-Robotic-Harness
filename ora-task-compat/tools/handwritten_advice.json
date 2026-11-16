@@ -1,6 +1,6 @@
 {
  "schema": "zoetic.experience.handwritten.v1",
- "harness_version": "0.4.26",
+ "harness_version": "0.4.30",
  "note": "Register only. The text stays in the manuals and tools; nothing here is read by the launcher. Items start as unverified; only the user moves an item to approved or retired. Changing a passage is a change to model-facing text.",
  "items": [
   {
@@ -655,7 +655,7 @@
   {
    "file": "composite_tools.py",
    "where": "lost_abort",
-   "text": "Locate the object (observe / scene_truth) before doing anything else.",
+   "text": "Locate the object ({look}) before doing anything else.",
    "clean": "",
    "delivery": "tool_result",
    "when": "toolset=composite",
@@ -664,7 +664,8 @@
    "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
    "items": [
     "hw-15"
-   ]
+   ],
+   "changed": "v0.4.29: the tools named are those the run offers ({look} is observe, or observe / scene_truth in 空间坐标开放模式)"
   },
   {
    "file": "composite_tools.py",
@@ -779,7 +780,7 @@
    ]
   },
   {
-   "file": "formal_worker.py",
+   "file": "round_rules.py",
    "where": "main",
    "text": "; re-plan from the measured state",
    "clean": "",
@@ -790,7 +791,8 @@
    "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
    "items": [
     "hw-22"
-   ]
+   ],
+   "changed": "v0.4.29: moved from formal_worker.py to round_rules.py, wording unchanged"
   },
   {
    "file": "formal_worker.py",

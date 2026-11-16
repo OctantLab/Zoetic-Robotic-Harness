@@ -172,7 +172,8 @@ ENVELOPE={'type':'object','properties':{'report':{'type':'object','properties':
     'properties':{'name':{'type':'string'},'arguments':{'type':'string'}},'required':['name','arguments'],'additionalProperties':False}}},
     'required':['report','tool_calls'],'additionalProperties':False}
 
-# --self-check-report (user 2026-11-15, wording approved by the user that day): three more report fields, so that every
+# Report with three more fields (user 2026-11-15, wording approved by the user that day; default on since v0.4.30 by the
+# user's decision of the same day, --no-self-check-report turns it off): so that every
 # round names what it acts on, the state of that thing, and whether the model's own criterion of the round before was met.
 # The criterion is the one the model wrote itself under verification; nothing here is a scoring or completion condition.
 SELF_CHECK_FIELDS=(('target','The object or place this step acts on, in a few words.'),
@@ -181,7 +182,7 @@ SELF_CHECK_FIELDS=(('target','The object or place this step acts on, in a few wo
 
 
 def envelope(config=None):
-    """Reply format of a round. Switch off = the format of every earlier version, unchanged."""
+    """Reply format of a round. Switch off (or a config without the key) = the seven-field format of v0.4.26, unchanged."""
     if not (config or {}).get('self_check_report'):return ENVELOPE
     import copy;schema=copy.deepcopy(ENVELOPE);report=schema['properties']['report']
     for name,text in SELF_CHECK_FIELDS:report['properties'][name]={'type':'string','description':text};report['required'].append(name)
