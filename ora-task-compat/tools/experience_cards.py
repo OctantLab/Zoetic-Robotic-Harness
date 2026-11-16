@@ -11,6 +11,11 @@ Group: record and check (experience library). Three steps, two by script and one
   render    (script)  the checked cards as text (English, the wording a model would get, and Chinese for the user) and
                       ``index.md``, the one short file that lists the kinds and where the details are
 
+  new ways  (model + script) after a batch, a summarising model compares the batch's records with the cards and lists
+                      what was done in a way no card mentions, even if seen once (``experience_new_ways_brief.md``);
+                      ``check-new`` applies the same checks and ``render-new`` writes it out for the user. A count
+                      is how often something was seen, never how good it is (user, 2026-11-15)
+
 Nothing here is given to a model: ``--todos-run-memory-hindsight`` is still refused at start, and every card starts as
 ``candidate`` until the user has read its wording.
 
@@ -18,6 +23,9 @@ Usage:
   experience_cards.py extract --records <dir> --out <dir>
   experience_cards.py check   --records <dir> --card card.json [card.json ...]
   experience_cards.py render  --records <dir> --card card.json [...] --out <dir>
+  experience_cards.py extract --records <dir> --out <dir> --all      (also all.md: every record once, for the new-ways step)
+  experience_cards.py check-new  --records <dir> --new new-ways.json
+  experience_cards.py render-new --records <dir> --new new-ways.json --out <dir>
 """
 import argparse
 import collections
@@ -92,6 +100,67 @@ def extract(records, kind):
     return '\n\n'.join(['\n'.join(head)] + [block(mine[rid]) for rid in sorted(mine)]) + '\n'
 
 
+NEW_SCHEMA = 'zoetic.experience.new_ways.v1'
+
+
+def extract_all(records):
+    runs = sorted({rid.rsplit('/', 1)[0] for rid in records})
+    head = f'# All records of this batch\n\n{len(records)} records from {len(runs)} task runs: {", ".join(runs)}.\n'
+    return '\n\n'.join([head] + [block(records[rid]) for rid in sorted(records)]) + '\n'
+
+
+def check_text(where, item, problems, advice=True):
+    for lang in ('en', 'zh'):
+        text = item.get(lang) or ''
+        if not text: problems.append(f'{where}: no {lang} text')
+        if COORDINATES.search(text): problems.append(f'{where}: coordinates in the {lang} text')
+        if SCORING_WORDS.search(text): problems.append(f'{where}: scoring wording in the {lang} text')
+    if advice and ADVICE.search(item.get('en') or ''): problems.append(f'{where}: reads as advice or a claim that it works; say what the records show')
+
+
+def check_new(new, records):
+    """Problems of one new-ways file (ways that no card mentions, and how each task run did its main steps)."""
+    problems = []
+    if new.get('schema') != NEW_SCHEMA: problems.append(f'schema {new.get("schema")!r}')
+    runs = {rid.rsplit('/', 1)[0] for rid in records}
+    for n, way in enumerate(new.get('ways', [])):
+        where = f'way {n + 1}: {str(way.get("en", ""))[:50]}'
+        if way.get('kind') not in KINDS and way.get('kind') != 'other': problems.append(f'{where}: unknown kind {way.get("kind")!r}')
+        check_text(where, way, problems)
+        if not (way.get('nearest_on_card_en') or '').strip(): problems.append(f'{where}: nearest_on_card_en is empty (quote the closest card statement, or write none)')
+        evidence = way.get('evidence') or []
+        if not evidence: problems.append(f'{where}: no evidence')
+        problems += [f'{where}: no such record {rid}' for rid in evidence if rid not in records]
+        seen, of = way.get('seen_in'), way.get('out_of')
+        if not (isinstance(seen, int) and isinstance(of, int) and 0 < seen <= of <= len(records)): problems.append(f'{where}: seen_in / out_of must be counts within the {len(records)} records')
+        elif len(set(evidence)) > seen: problems.append(f'{where}: more evidence than seen_in')
+    listed = set()
+    for row in new.get('per_run', []):
+        if row.get('run') not in runs: problems.append(f'per_run: no such task run {row.get("run")!r}'); continue
+        listed.add(row['run'])
+        for n, step in enumerate(row.get('steps', [])):
+            where = f'{row["run"]} step {n + 1}'; check_text(where, step, problems)
+            problems += [f'{where}: no such record {rid}' for rid in step.get('evidence') or [] if rid not in records]
+            if not step.get('evidence'): problems.append(f'{where}: no evidence')
+    problems += [f'per_run: task run {run} is missing' for run in sorted(runs - listed)]
+    return problems
+
+
+def text_new_zh(new):
+    lines = ['# 卡片上没有的做法', '', f'比较的是这一批 {new.get("task_runs", "?")} 次任务运行的 {new.get("records", "?")} 条记录和现有卡片。由归纳模型写，脚本检查过出处、坐标、评分用语和建议用语。',
+             '次数是见过几次，不是好不好；只见过 1 次的也列出。没有交给任何模型。', '', '## 卡片上没有的做法', '']
+    for way in new.get('ways', []):
+        lines += [f'- （{KINDS.get(way["kind"], ("其他",))[0]}）{way["zh"]}（{way["out_of"]} 条里 {way["seen_in"]} 条）', f'  - 原文：{way["en"]}',
+                  f'  - 卡片上最接近的一句：{way["nearest_on_card_en"]}', f'  - 依据：{"、".join(way["evidence"][:6])}{" 等" if len(way["evidence"]) > 6 else ""}']
+    if not new.get('ways'): lines.append('- 没有。')
+    lines += ['', '## 每次任务运行各主要步骤是怎么做的', '']
+    for row in new.get('per_run', []):
+        lines += [f'### {row["run"]}', '']
+        lines += [f'- {step["zh"]}（依据：{"、".join(r.rsplit("/", 1)[-1] for r in step["evidence"][:5])}）' for step in row.get('steps', [])]
+        lines.append('')
+    return '\n'.join(lines) + '\n'
+
+
 def statements(card):
     for section in SECTIONS:
         for item in card.get('sections', {}).get(section, []): yield section, item
@@ -160,12 +229,20 @@ def index(cards, records):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0]); sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('extract', 'check', 'render'):
+    for name in ('extract', 'check', 'render', 'check-new', 'render-new'):
         c = sub.add_parser(name); c.add_argument('--records', required=True)
-        if name != 'check': c.add_argument('--out', required=True)
-        if name != 'extract': c.add_argument('--card', nargs='+', required=True)
+        if name not in ('check', 'check-new'): c.add_argument('--out', required=True)
+        if name in ('check', 'render'): c.add_argument('--card', nargs='+', required=True)
+        if name == 'extract': c.add_argument('--all', action='store_true')
+        if name.endswith('-new'): c.add_argument('--new', required=True)
     args = parser.parse_args(argv); records = load_records(args.records)
+    if args.command.endswith('-new'):
+        new = json.loads(Path(args.new).read_text()); problems = check_new(new, records)
+        print(args.new, 'OK' if not problems else f'{len(problems)} problems'); [print('  ', p) for p in problems]
+        if args.command == 'render-new' and not problems: write_file(Path(args.out) / 'new-ways.zh.md', text_new_zh(new)); print(args.out)
+        return 1 if problems else 0
     if args.command == 'extract':
+        if args.all: write_file(Path(args.out) / 'all.md', extract_all(records)); print('all', len(records), 'records', (Path(args.out) / 'all.md').stat().st_size, 'bytes')
         for kind in KINDS:
             write_file(Path(args.out) / f'{kind}.md', extract(records, kind)); mine = of_kind(records, kind)
             print(kind, len(mine), 'records', (Path(args.out) / f'{kind}.md').stat().st_size, 'bytes')
