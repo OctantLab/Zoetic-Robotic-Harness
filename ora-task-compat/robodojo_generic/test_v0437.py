@@ -16,3 +16,12 @@ def test_wiring():
 def test_no_limit_rule_exists():
     import limits
     assert limits.NO_LIMIT_TICKS >= 2_000_000
+
+
+def test_closing_fields_are_not_shadowed_by_a_loop_variable():
+    """v0.4.39: v0.4.35 kept the closing functions in a dict named like the loop's own boolean (`late`), so every model run
+    that got through one round ended on a TypeError when its report was written (fill_egg_holder/formal-2e41dce0)."""
+    import ast
+    tree = ast.parse((HERE / 'formal_worker.py').read_text())
+    assigned = [n.targets[0].id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)]
+    assert assigned.count('closing') == 1 and 'late' in assigned

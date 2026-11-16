@@ -109,7 +109,7 @@ def test_the_worker_writes_timing_on_the_error_path():
     error_path = source[source.index("report.setdefault('termination','run_error')"):source.index('    finally:\n        if recorder:recorder.close()')]
     for needed in ("for part in ('open_wait','timing','progress'):", "report['source_unchanged']=fingerprint(robot_id)==initial_fingerprint", "report['harness_checks_passed']=False"):
         assert needed in error_path, needed
-    assert source.count("report.update(late['timing']())") == 1 and "'experiment_completed_before_teardown':not report.get('error')" in source
+    assert source.count("report.update(closing['timing']())") == 1 and "'experiment_completed_before_teardown':not report.get('error')" in source
 
 
 # ---- R08: the exit code and the diagnostic are saved before the logs; a log that is too large does not hide them -------------

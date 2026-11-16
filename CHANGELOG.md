@@ -1,5 +1,13 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.39 — 2026-11-16 (model runs ended on an error while writing their report since v0.4.35)
+
+- 调度 (M03), `formal_worker.py`: the dict of closing functions added in v0.4.35 was named `late`, the name the round loop
+  uses for a boolean, so a model run that completed a round raised `TypeError: 'bool' object is not subscriptable` when the
+  report was written: termination `run_error`, no timing fields, exit code 1. The task itself had run to its end and the
+  offline evaluation, ledger and records are complete. No model run was made on v0.4.35-v0.4.37; found on the first run of
+  batch space3-r2 (`fill_egg_holder/formal-2e41dce0`, v0.4.38). The dict is now `closing`; a test checks the two names.
+
 ## v0.4.38 — 2026-11-16 (fill_egg_holder: the accepted unsettled layout is no longer marked ended)
 
 - 仿真与机器人 (M10), `adapter.py`: the original stability check also sets the episode to failed and ended; with
