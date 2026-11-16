@@ -37,6 +37,8 @@ def build(*, run, session, profile, allowed, models_enabled, control, store, man
         from ora.agent.tools.runtime import ManipulationToolRuntime as RobotTools   # native embodiment: ORA's own bindings
     else:
         from b601_tools import B601Tools as RobotTools
+    # v0.4.35 (Codex review R01): a signed half turn keeps its direction (rotate_wrist / rotate_pitch / axis_angle_delta at +-180).
+    import signed_turn; signed_turn.install(run / 'private-signed-turn-adjustments.jsonl')
     surface = resolve_tool_surface(SURFACE)
     filtered = replace(surface, definitions=tuple(d for d in surface.definitions if d['name'] in allowed),
                        mutation_tools=tuple(x for x in surface.mutation_tools if x in allowed),

@@ -33,7 +33,7 @@ def record(tmp_path):
 def test_closing_position_and_objects_moved(tmp_path):
     import spatial_measure as M
     data = M.measure(record(tmp_path))
-    assert data['schema'] == 'spatial-measure.v1' and data['host_only'] is True and data['switches']['depth_camera'] is False
+    assert data['schema'] == 'spatial-measure.v2' and data['host_only'] is True and data['switches']['depth_camera'] is False
     (event,) = data['closing_events']
     assert event['arm'] == 'left' and event['step'] == 20 and event['nearest_object'] == 'block_a'
     assert event['horizontal_m'] == 0.01 and event['gripper_above_centre_m'] == 0.005 and event['nearest_object_rose'] is True

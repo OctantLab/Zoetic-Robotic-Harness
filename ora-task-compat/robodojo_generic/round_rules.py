@@ -35,6 +35,11 @@ class PolicyClock:
         self.scope('host')
         return waited, own
 
+    def close_open_wait(self):
+        """v0.4.35 (Codex review R02): a task run that ends on an error while a model call is open still counts that wait.
+        Returns (seconds waited, seconds of it that are the model's own), or None when no call was open."""
+        return self.answered() if self._asked is not None else None
+
     def elapsed(self):
         return self.model_s if self.counts == 'model' else self.now() - self.started - self.credited()
 

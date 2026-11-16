@@ -12,7 +12,7 @@ import experience_cards as cards
 
 
 def record(rid, kinds):
-    return {'record_id': rid, 'subtask': {'kinds_from_tools': kinds}}
+    return {'record_id': rid, 'subtask': {'kinds_from_tools': kinds}, 'coordinate_scrub': 'scrubbed'}   # v0.4.35: a card may only cite checked records
 
 
 def records():
@@ -150,7 +150,7 @@ def test_other_ways_sit_next_to_the_cards_and_the_index_names_them():
 
 def test_only_released_new_ways_are_rendered(tmp_path):
     root = tmp_path / 'records/t/run-a'; root.mkdir(parents=True)
-    full = {'record_id': 't/run-a/round-0001', 'subtask': {'kinds_from_tools': ['夹取']}}
+    full = {'record_id': 't/run-a/round-0001', 'subtask': {'kinds_from_tools': ['夹取']}, 'coordinate_scrub': 'clean'}
     (root / 'records.jsonl').write_text(json.dumps(full) + '\n' + json.dumps(dict(full, record_id='t/run-a/round-0002')) + '\n')
     way = {'kind': 'grasp', 'en': 'The fingers were closed twice.', 'zh': '合了两次。', 'evidence': ['t/run-a/round-0002'], 'seen_in': 1, 'out_of': 2, 'nearest_on_card_en': 'none'}
     step = {'en': 'Pick up: closed twice.', 'zh': '夹取：合两次。', 'evidence': ['t/run-a/round-0001']}

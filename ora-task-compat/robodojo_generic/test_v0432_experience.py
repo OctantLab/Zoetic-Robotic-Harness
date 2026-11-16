@@ -91,7 +91,7 @@ def test_program_text_is_left_out_even_when_the_call_was_refused(tmp_path):
 
 # --- F04 every rendered field of a card -------------------------------------------------------------------------------
 def records():
-    return {rid: {'record_id': rid, 'subtask': {'kinds_from_tools': ['夹取']}} for rid in ('t/run-a/round-0001', 't/run-a/round-0002', 't/run-b/round-0001')}
+    return {rid: {'record_id': rid, 'subtask': {'kinds_from_tools': ['夹取']}, 'coordinate_scrub': 'scrubbed'} for rid in ('t/run-a/round-0001', 't/run-a/round-0002', 't/run-b/round-0001')}
 
 
 def card(**changes):

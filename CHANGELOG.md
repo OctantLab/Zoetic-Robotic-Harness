@@ -1,5 +1,64 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.35 — 2026-11-16 (fixes for the Codex review of v0.4.34: eight findings, each checked independently first)
+
+Review: `collab/handouts/20261116-codex-v0.4.34-最新批次与全面复查.md` (R01-R08). Before anything was changed, four
+read-only subagents reproduced each finding from the code and the records; all eight hold, some wider than written
+(noted below). No simulator, GPU or model was used. New tests: `robodojo_generic/test_v0435.py` (45).
+
+- 动作 (M05/M07), R01, new `robodojo_generic/signed_turn.py`, installed in `ora_tool_runtime.build`: a signed half turn
+  keeps its direction. `rotate_wrist`, `rotate_pitch` and `move_pose`'s `axis_angle_delta` at exactly +180 or -180 were
+  compiled to the same absolute orientation and the executors took "the shortest way", which at a half turn is decided by
+  rounding (about half the start poses go each way, for either sign; the review called it "the opposite direction").
+  `arrange_largest_number/formal-fad88439` round 19 asked for -180, the wrist turned +124 degrees into its joint limit.
+  A request above 179 degrees in magnitude is now compiled as 179 with its own sign, before ORA's compiler; the code in
+  `ORA/` is not changed. MODEL-VISIBLE: the compiled result of such a move reports the commanded rotation (about 3.1241
+  rad instead of 3.1416); no wording changed. Each adjusted request is logged in `<run>/private-signed-turn-adjustments.jsonl`.
+  Not checked: that a full negative half turn is reachable from that pose (no IK or collision run), and ORA's own
+  two-arm path. `line_motion`'s open-jaw "turned by 180" shortcut is unchanged.
+- 动作 (M05), R07, `pinch_tools.py` (only offered with `--thin-object-tools`; not used in the comparison batch):
+  `surface_pinch` goes on after a `press_*` step that ended `not_reached` only for `controller_stalled` (and not when the
+  plan itself was cut short) and `endpoint_residual_exceeded`. Planner endings (`line_partial:*`), an exhausted action
+  budget and an episode that ended during the press stop the sequence; the last one was not in the review. MODEL-VISIBLE
+  when the switch is on: each stage of the result has `complete_plan`; fewer stages run after such a press.
+- 调度 / 记录与检查 (M03/M13), R02: `tools/run_ledger.py` makes the ledger folder before writing (a task run whose first
+  model call failed had no finished round and no ledger). `formal_worker.py` writes the timing fields, the tool list and
+  `source_unchanged` on the error path too, closing the wait of the call that never returned
+  (`round_rules.PolicyClock.close_open_wait`, reported as `call_without_reply_wait_s`); the interrupted
+  `sweep_blocks/formal-04027fb9` has none of them (16 fields missing, more than the review listed).
+  `shutdown-status.json` no longer says `experiment_completed_before_teardown: true` for a run that ended on an error.
+- 模型 (M02), R08, `ora-codex-cli/runtime/native_codex.py`, new `collect_exit`: the exit code and a bounded bootstrap
+  diagnostic are recorded before the logs; each log is read once and on its own; one over 16 MiB (possible since
+  v0.4.34 raised the process limit to 256 MiB with single-run memory - a regression of that release) is recorded with its
+  size and the reason as `native_log_not_collected` and the others are still collected. A symlink is recorded as not
+  collected instead of being skipped silently. The audit now has `native_process_exit` before the log events.
+- 记录与检查 (M13), R03, `tools/experience_library.py`: position hints (records marked `needs_review`, nothing removed) now
+  cover ranges ("0.75–0.76 m", "0.75 to 0.76 m"), cm / mm / 米, whole numbers, longer connectives, destinations in metres
+  ("to 0.84 m"), "0.8 m high" and lengths relative to the robot. The robot's own readings (finger opening, joint value,
+  position error, how far an arm moved) are excused when such a word stands right before the number; "finger_sum 0.034 m"
+  was itself marked for review until now. On the 443 records of the comparison batch: 149 need review (131 before).
+  Relative distances between objects ("64 mm above the opening") are still kept; whether they count is the user's call.
+- 记录与检查 (M13), R04, `tools/experience_cards.py`: the review state of a record is carried into the material for the
+  summariser (`position review:` line, pending ones marked), and `check` / `check_new` hold back a statement that cites a
+  record whose state is not `clean` or `scrubbed` (`pending review - cites ...`); the card text itself is read with the
+  hints too. CONSEQUENCE: records written before v0.4.32 carry no state, so the six cards and the 19 other ways whose
+  wording the user released on 2026-11-15 now check as pending review until their records are rebuilt (rebuild shelved
+  by the user). Their texts were scanned by the verifier and hold no absolute scene height. Nothing is delivered to a
+  model either way (`--todos-run-memory-hindsight` is still refused).
+- 记录与检查 (M11/M14), R05, new `tools/scoring_explained.py`, used by `tools/comparison_table.py` (and by the result-page
+  script): one reader for the remaining conditions of the original scoring, by the real shape of each part (triggered
+  when/then, end-only lists of lists, nested either-or / all-of, counters). A lone condition holds at 1 or more, an
+  either-or member above 0; never-evaluated is "not known"; a missing or unreadable evaluation gives "not known" instead of
+  "none left"; a counter off its allowed number is reported (`counters_ok`) and such a run is not "only arms home missing";
+  results older than the newest evaluation tick are marked `stale`. The counts of the comparison batch do not change.
+- 记录与检查 (M11), R06, `tools/spatial_measure.py` (schema `spatial-measure.v2`): rows are physics steps (0.004 s). A path
+  grows when the object is 0.5 mm from the last counted point, so slow motion adds up (push_T T block: 0.217 m, was
+  0.066 m; net 0.177 m). New `objects_that_rose_with_gripper_m` / `closes_after_which_an_object_rose_with_the_gripper`
+  need the gripper end itself to have risen; "rose" alone is a coincidence in time, as the notes now say.
+
+Not changed: the two uncommitted prototype folders of other sessions (review items S01, S02).
+Offline tests: see the release note in COORDINATION.md.
+
 ## v0.4.34 — 2026-11-16 (single-run memory: the CLI was killed when its conversation file passed 16 MiB)
 
 Found in round one of the six-scene comparison (queue `space-ladder-r1`, harness-v0.4.33): `sweep_blocks/formal-04027fb9`

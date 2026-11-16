@@ -179,6 +179,9 @@ def mark(item):
 
 def put(path, text):
     """Write through a temporary file and rename: the data container's mount does not shorten an existing file on rewrite."""
+    # v0.4.35 (Codex review 2026-11-16, R02): the folder used to be made only inside the loop over finished rounds, so a task
+    # run whose first model call failed (no round at all) could not write its index and ended with no ledger.
+    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.tmp'); temporary.write_text(text); os.replace(temporary, path)
 
 

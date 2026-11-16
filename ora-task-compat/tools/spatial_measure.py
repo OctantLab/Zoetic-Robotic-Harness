@@ -17,6 +17,15 @@ Two measurements (user 2026-11-15, six-scene comparison):
    gripper was within NEAR_M of the object centre ("near a closed gripper") and all other steps. The script does not know
    which objects the task is about; the reader does.
 
+v0.4.35 (Codex review 2026-11-16, R06): rows are physics steps (0.004 s), not control steps. The path length used to
+drop every row-to-row motion below 0.5 mm and still move its reference point, so slow steady motion (an object pushed at
+a few cm/s moves well under 0.5 mm per row) added up to nothing. A path now grows whenever the object is PATH_STEP_M from
+the last COUNTED point, and only then does the reference move: slow motion accumulates, jitter smaller than the threshold
+around a resting place does not. A stretch is credited to "near a closed gripper" or "elsewhere" by the row on which it is
+counted. "Rose" is a coincidence in time, not a confirmed grasp: objects_that_rose_m lists every object that rose while
+this gripper was commanded closed; objects_that_rose_with_gripper_m keeps only those for which the gripper end itself had
+risen by then. Neither checks that the object stayed held. Schema spatial-measure.v2.
+
 Usage: spatial_measure.py measure <run> [<run> ...] [--out DIR]     # default: write into each run folder
        spatial_measure.py show <run>                                # print the summary of a measured run
 """
@@ -28,9 +37,10 @@ import os
 from pathlib import Path
 
 NEAR_M = .08          # a closed gripper this close to an object centre counts as "near" for the path split
-STEP_NOISE_M = .0005  # per-step motion below this is not added to a path length
-ROSE_M = .01          # an object that rose this much while the gripper stayed closed counts as lifted
-SCHEMA = 'spatial-measure.v1'
+PATH_STEP_M = .0005   # motion is added to a path once the object is this far from the last counted point
+ROSE_M = .01          # an object that rose this much while the gripper stayed closed counts as "rose"
+WITH_GRIPPER_M = .005 # ... and it "rose with the gripper" only if the gripper end rose at least this much by then
+SCHEMA = 'spatial-measure.v2'
 
 
 def _dist(a, b): return math.sqrt(sum((x - y)**2 for x, y in zip(a, b)))
@@ -44,7 +54,7 @@ def _angle_deg(q0, q1):
 
 
 def read_steps(run):
-    """One row per recorded control step: step, action_id, objects {label: (position, quaternion)}, arms {arm: state}."""
+    """One row per recorded physics step: step, action_id, objects {label: (position, quaternion)}, arms {arm: state}."""
     path = Path(run)/'private-physics.jsonl.gz'
     if not path.is_file(): return []
     rows = []
@@ -74,18 +84,21 @@ def closing_events(rows):
                 near = sorted(((_dist(tip, pos), label, pos) for label, (pos, _) in row['objects'].items()), key=lambda item: item[0])
                 # hold interval: until this arm's command is no longer close
                 end = next((j for j in range(i + 1, len(rows)) if arm in rows[j]['arms'] and not rows[j]['arms'][arm]['closing']), len(rows))
-                rose = {}
+                rose = {}; with_gripper = {}
                 for label, (pos, _) in row['objects'].items():
-                    top = max((rows[j]['objects'][label][0][2] for j in range(i, end) if label in rows[j]['objects']), default=pos[2])
-                    if top - pos[2] >= ROSE_M: rose[label] = round(top - pos[2], 4)
+                    top, at = max(((rows[j]['objects'][label][0][2], j) for j in range(i, end) if label in rows[j]['objects']), default=(pos[2], i))
+                    if top - pos[2] < ROSE_M: continue
+                    rose[label] = round(top - pos[2], 4)
+                    then = rows[at]['arms'].get(arm)                    # where this gripper end was when the object was highest
+                    if then is not None and then['position'][2] - tip[2] >= WITH_GRIPPER_M: with_gripper[label] = rose[label]
                 last = rows[end - 1]['arms'].get(arm, state)
                 event = {'arm': arm, 'step': row['step'], 'action_id': row['action_id'], 'gripper_end_m': [round(v, 4) for v in tip],
                          'held_until_step': rows[end - 1]['step'], 'opening_at_end_of_hold': None if last['opening'] is None else round(float(last['opening']), 4),
-                         'objects_that_rose_m': rose}
+                         'objects_that_rose_m': rose, 'objects_that_rose_with_gripper_m': with_gripper}
                 if near:
                     d, label, pos = near[0]
                     event.update(nearest_object=label, distance_m=round(d, 4), horizontal_m=round(_horizontal(tip, pos), 4),
-                                 gripper_above_centre_m=round(tip[2] - pos[2], 4), nearest_object_rose=label in rose,
+                                 gripper_above_centre_m=round(tip[2] - pos[2], 4), nearest_object_rose=label in rose, nearest_object_rose_with_gripper=label in with_gripper,
                                  all_objects_m={name: round(dist, 4) for dist, name, _ in near})
                 events.append(event)
             was[arm] = state['closing']
@@ -100,10 +113,11 @@ def objects_moved(rows):
     for label in labels:
         seen = [(i, row['objects'][label]) for i, row in enumerate(rows) if label in row['objects']]
         (first_i, (p0, q0)), (_, (p1, q1)) = seen[0], seen[-1]
-        largest = 0.; near_path = 0.; other_path = 0.; previous = p0
+        largest = 0.; near_path = 0.; other_path = 0.; counted = p0
         for i, (pos, _) in seen[1:]:
-            largest = max(largest, _dist(pos, p0)); step = _dist(pos, previous); previous = pos
-            if step < STEP_NOISE_M: continue
+            largest = max(largest, _dist(pos, p0)); step = _dist(pos, counted)
+            if step < PATH_STEP_M: continue      # the reference stays where it is: slow motion keeps adding up to the threshold
+            counted = pos
             near = any(state['closing'] and _dist(state['position'], pos) <= NEAR_M for state in rows[i]['arms'].values())
             if near: near_path += step
             else: other_path += step
@@ -125,6 +139,7 @@ def measure(run):
     events = closing_events(rows); moved = objects_moved(rows)
     with_object = [e for e in events if 'nearest_object' in e]
     summary = {'recorded_steps': len(rows), 'closes': len(events), 'closes_after_which_an_object_rose': sum(1 for e in events if e['objects_that_rose_m']),
+               'closes_after_which_an_object_rose_with_the_gripper': sum(1 for e in events if e['objects_that_rose_with_gripper_m']),
                'closing_horizontal_m_median': _median([e['horizontal_m'] for e in with_object]),
                'closing_horizontal_m_first': with_object[0]['horizontal_m'] if with_object else None,
                'closing_distance_m_median': _median([e['distance_m'] for e in with_object]),
@@ -134,12 +149,14 @@ def measure(run):
             'robot': config.get('robot'), 'harness_release': config.get('harness_release'),
             'switches': {'depth_camera': config.get('depth_camera', True), 'privileged_scene_info': bool(config.get('privileged_scene_info')),
                          'model_backends': config.get('model_backends'), 'single_run_memory_hindsight': bool(config.get('single_run_memory_hindsight'))},
-            'thresholds': {'near_closed_gripper_m': NEAR_M, 'step_noise_m': STEP_NOISE_M, 'rose_m': ROSE_M},
+            'thresholds': {'near_closed_gripper_m': NEAR_M, 'path_step_m': PATH_STEP_M, 'rose_m': ROSE_M, 'rose_with_gripper_m': WITH_GRIPPER_M},
             'source': 'private-physics.jsonl.gz' if rows else None,
             'gaps': [] if rows else ['no private-physics.jsonl.gz or no recorded step: nothing measured'],
             'reading_notes': ['closing position is where the gripper end was, not the coordinate the model wrote',
                               'an object centre is not always the place to grip; a large object can be gripped far from its centre',
                               'steps are recorded during actions only; motion between actions (physics paused) does not exist',
+                              'rows are physics steps; a path grows when the object is path_step_m from the last counted point, so jitter below that around a resting place is not counted',
+                              '"rose" means an object rose while this gripper was commanded closed; it is a coincidence in time, not a confirmed grasp, and says nothing about the object staying held',
                               'which objects the task is about is not known to this script'],
             'summary': summary, 'closing_events': events, 'objects_moved': moved}
 

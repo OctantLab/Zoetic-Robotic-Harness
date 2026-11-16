@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 
+import scoring_explained
 import spatial_measure
 
 SCHEMA = 'comparison-table.v1'
@@ -37,21 +38,16 @@ def group(config):
 
 
 def conditions(evaluation):
-    """Conditions of the original scoring that were still listed at the end: (name, held on its last evaluation)."""
-    explained = (evaluation.get('original_conditions_still_unmet') or {}).get('explained') or {}
-    out = []
+    """(conditions of the original scoring still listed at the end, why they are not known, parts that could not be read).
 
-    def name(c): return str(c.get('condition', '')).split(' ')[0]
-    for key in ('sequential_groups', 'triggered', 'at_the_end'):
-        for item in explained.get(key) or []:
-            for c in item.get('conditions') or []:
-                members = c.get('any_of') or [c]      # an either-or entry holds when any of its members holds
-                values = [m.get('last_value') for m in members]; known = [v for v in values if v is not None]
-                firsts = [m.get('first_tick_positive') for m in members if m.get('first_tick_positive') is not None]
-                out.append({'condition': ' or '.join(name(m) for m in members), 'where': key,
-                            'held_at_last_evaluation': None if not known else any(v > 0 for v in known),
-                            'evaluated': bool(known), 'first_tick_positive': min(firsts) if firsts else None})
-    return out
+    Read through scoring_explained (v0.4.35): triggered groups (when/then), end-only groups (a list of lists) and nested
+    either-or / all-of entries each have their own shape. held_at_last_evaluation is True, False or None (not known)."""
+    parsed = scoring_explained.read(evaluation)
+    out = [{'condition': e['condition'], 'where': e['where'], 'part': e['part'], 'group': e['group'], 'names': e['names'],
+            'held_at_last_evaluation': e['held'], 'evaluated': e['evaluated'], 'first_tick_positive': e['first_tick_positive'],
+            'last_tick_evaluated': e['last_tick_evaluated'], 'stale': e['stale'],
+            **({'allowed': e['allowed'], 'counted': e['counted']} if 'allowed' in e else {})} for e in parsed['entries']]
+    return out, (None if parsed['available'] else parsed['reason']), parsed['errors'], parsed['counters_ok']
 
 
 def self_checks(run):
@@ -80,8 +76,15 @@ def tool_calls(run):
 def row(run):
     run = Path(run); config = _json(run/'config.json', {}); report = _json(run/'trial-report.json', {})
     evaluation = _json(run/'private-offline-evaluation.json', {}); ledger = (_json(run/'ledger'/'index.json', {}) or {}).get('totals') or {}
-    listed = conditions(evaluation); unmet = [c['condition'] for c in listed if c['held_at_last_evaluation'] is not True]
-    never = [c['condition'] for c in listed if not c['evaluated']]
+    evaluation = evaluation if isinstance(evaluation, dict) else {}
+    listed, unknown, unreadable, counters_ok = conditions(evaluation if (run/'private-offline-evaluation.json').is_file() else None)
+    deciding = [c for c in listed if c['where'] != 'counters']       # counters limit how often something may happen; they are listed apart
+    unmet = [c['condition'] for c in deciding if c['held_at_last_evaluation'] is not True]
+    never = [c['condition'] for c in deciding if not c['evaluated']]
+    home = [c for c in deciding if c['names'] and all(n == HOME for n in c['names'])]
+    home_not_held = [c['condition'] for c in home if c['held_at_last_evaluation'] is not True]
+    objects_not_held = [c['condition'] for c in deciding if c not in home and c['held_at_last_evaluation'] is not True]
+    known = unknown is None and not unreadable
     names, status = tool_calls(run); rounds, checks = self_checks(run)
     measure = spatial_measure.measure(run)['summary'] if (run/'private-physics.jsonl.gz').is_file() else None
     reward = evaluation.get('original_reward'); reward = reward[0] if isinstance(reward, list) and reward else reward
@@ -91,9 +94,17 @@ def row(run):
             'switches': {'depth_camera': config.get('depth_camera', True), 'privileged_scene_info': bool(config.get('privileged_scene_info')),
                          'model_backends': config.get('model_backends'), 'single_run_memory_hindsight': bool(config.get('single_run_memory_hindsight'))},
             'original_scoring': {'reward': reward, 'final_task_condition': evaluation.get('original_final_task_condition'),
-                                 'conditions_listed_at_end': listed, 'not_held': unmet, 'never_evaluated': never,
-                                 'object_conditions_not_held': [c for c in unmet if c != HOME],
-                                 'only_arms_home_missing': bool(unmet) and all(c == HOME for c in unmet),
+                                 # v0.4.35: None (not known) when the evaluation is missing or a part of it could not be read;
+                                 # an empty list then would have read as "nothing left".
+                                 'conditions_known': known, 'conditions_unknown_reason': unknown, 'conditions_unreadable_parts': unreadable,
+                                 'conditions_listed_at_end': listed if known else None, 'not_held': unmet if known else None,
+                                 'never_evaluated': never if known else None,
+                                 'object_conditions_not_held': objects_not_held if known else None,
+                                 'arms_home_not_held': bool(home_not_held) if known else None,
+                                 # a counter off its allowed number makes the original reward 0 whatever the conditions say
+                                 'counters_ok': counters_ok if known else None,
+                                 'only_arms_home_missing': (bool(home_not_held) and not objects_not_held and counters_ok is True) if known else None,
+                                 'counters': [c for c in listed if c['where'] == 'counters'] if known else None,
                                  'first_tick_all_met': evaluation.get('first_tick_all_condition_groups_met'),
                                  'original_tick_limit': evaluation.get('original_tick_limit'), 'applied_tick_limit': evaluation.get('applied_tick_limit'),
                                  'met_within_original_tick_limit': evaluation.get('met_within_original_tick_limit'),
@@ -122,8 +133,9 @@ def markdown(rows):
     for r in sorted(rows, key=lambda r: (str(r['task']), r['group'], r['run'])):
         s, c, t, m = r['original_scoring'], r['cost'], r['tools'], r['spatial_measure'] or {}
         first = m.get('closing_horizontal_m_first')
-        cells = [r['task'], r['layout_id'], r['group'], r['run'], ', '.join(s['object_conditions_not_held']) or 'none',
-                 _n(HOME in s['not_held']), _n(s['reward'], 1), _n(s['met_within_original_tick_limit']),
+        cells = [r['task'], r['layout_id'], r['group'], r['run'],
+                 'not known' if s['object_conditions_not_held'] is None else (', '.join(s['object_conditions_not_held']) or 'none'),
+                 _n(s['arms_home_not_held']), _n(s['reward'], 1), _n(s['met_within_original_tick_limit']),
                  f"{_n(s['control_ticks_used'])} / {_n(s['original_tick_limit'])}", c['rounds'], _n(c['requests']),
                  _n(None if c['input_tokens'] is None else c['input_tokens']/1e6, 2), _n(c['model_seconds']), _n(t['depth_tools']), _n(t['scene_truth']),
                  _n(m.get('closes')), _n(m.get('closes_after_which_an_object_rose')), _n(None if first is None else first*1000., 1),
@@ -137,6 +149,9 @@ def write(runs, out):
     data = {'schema': SCHEMA, 'host_only': True, 'rows': rows,
             'reading_notes': ['"arms home missing" is the original condition all_robot_back_to_origin; it is listed apart from the conditions about the objects',
                               'a run in which every condition held has no condition listed at the end',
+                              '"not known" / null: the evaluation file is missing or a part of it could not be read; it does not mean nothing was left',
+                              'a lone condition holds at 1 or more, a member of an either-or above 0, as in the original manager; counters are listed apart',
+                              'stale: the manager stops at the first condition of a group that fails, so a later condition keeps an older result; stale marks an entry last evaluated before the newest tick in the file',
                               'self check counts the first word the model wrote in previous_step_check; it is the model\'s own statement, not a measurement']}
     for name, text in (('comparison-table.json', json.dumps(data, indent=1, ensure_ascii=False)), ('comparison-table.md', markdown(rows))):
         target = out/name; temporary = target.with_name(name + '.tmp'); temporary.write_text(text); os.replace(temporary, target)

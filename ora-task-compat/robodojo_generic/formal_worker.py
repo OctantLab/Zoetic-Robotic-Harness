@@ -41,6 +41,7 @@ def main():
     from formal_execution import ActionChannel,Recorder
     from formal_tools import TaskTools
     session=None;recorder=None;guard=None;_host_backend=None;calls=[];asked=[];code=1;report={'mode':args.mode,'passed':False}
+    late={}   # v0.4.35 (Codex review R02): the timing and progress fields of a model run, also written when it ends on an error
     try:
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
         # T2 backend, forwarding only; attached before any harness object exists (steps 2-3 read time/budget/robot state through it). Host face stays here.
@@ -104,6 +105,12 @@ def main():
             # --policy-time-counts wall keeps the rule of v0.4.24-v0.4.28 (tool execution counted too).
             import round_rules
             clock=round_rules.PolicyClock(session.config.get('policy_time_counts','model'),budget.credited,reply_credited=budget.credited_reply,scope=budget.scope);elapsed=clock.elapsed
+            late['timing']=lambda:dict(elapsed_wall_s=time.monotonic()-started,elapsed_policy_s=elapsed(),budget_credit_s=budget.credited(),
+                budget_credit_reply_s=budget.credited_reply(),budget_wait_uncredited_s=budget.uncredited(),
+                elapsed_model_s=clock.model_s,policy_time_counts=clock.counts,policy_seconds_allowed=BUDGET_S,
+                policy_time_told=bool(session.config.get('tell_policy_time')))
+            late['progress']=lambda:dict(idle_waits=waits,tools_executed=executed,tool_checks=tool_checks,task_success_not_inferred_from_model_declaration=True)
+            late['open_wait']=clock.close_open_wait
             composite=getattr(tools,'composite',None)
             def progress(state,turn):
                 save(run/'trial-status.json',{'state':state,'round':turn,'elapsed_wall_s':time.monotonic()-started,
@@ -197,10 +204,7 @@ def main():
                     if (tools.control/'policy-finish.json').exists():reason='policy_declaration';break
                     if late:reason='budget_after_inflight_call';break
                     if not output['tool_calls'] and not rejected:reason='model_stopped';break
-            report.update(elapsed_wall_s=time.monotonic()-started,elapsed_policy_s=elapsed(),budget_credit_s=budget.credited(),
-                budget_credit_reply_s=budget.credited_reply(),budget_wait_uncredited_s=budget.uncredited(),
-                elapsed_model_s=clock.model_s,policy_time_counts=clock.counts,policy_seconds_allowed=BUDGET_S,
-                policy_time_told=bool(session.config.get('tell_policy_time')))
+            report.update(late['timing']())
             report.update(model_calls=len(calls),termination=reason,idle_waits=waits,tools_executed=executed,
                 passed=(args.mode=='formal' and bool(calls) and reason in ('policy_declaration','model_stopped','model_call_budget','new_call_time_budget','budget_after_inflight_call','native_action_budget_exhausted')) or
                 (args.mode=='smoke' and all(x in executed for x in ('observe','compute','finish_episode'))
@@ -231,6 +235,21 @@ def main():
             try:report['offline_evaluation']=dict(guard.finish(),after_run_error=True)
             except BaseException:report['offline_evaluation_error']=traceback.format_exc()
         report.setdefault('termination','run_error')
+        # v0.4.35 (Codex review R02): until v0.4.34 the timing, the tool list and the source check were written on the normal
+        # path only, so an interrupted task run (formal-04027fb9, round 37) had no elapsed_* field in its report. The wait of
+        # a call that never returned is closed first and counted; each part is guarded so that none can hide the error above.
+        for part in ('open_wait','timing','progress'):
+            if part not in late:continue
+            try:
+                value=late[part]()
+                if part=='open_wait':
+                    if value is not None:report['call_without_reply_wait_s']={'waited':value[0],'model_own':value[1]}
+                else:report.update(value)
+            except BaseException:report.setdefault('fields_after_run_error_incomplete',[]).append(part)
+        try:report['source_unchanged']=fingerprint(robot_id)==initial_fingerprint
+        except BaseException:report['source_unchanged']=None
+        report['harness_checks_passed']=False
+        report['passed_means']='harness run checks only (started, model called, expected stop reason, sources unchanged); NOT task success - the task outcome is in offline_evaluation'
     finally:
         if recorder:recorder.close()
         if private_marker.STATE['marker']:
@@ -277,8 +296,10 @@ def main():
             # Bound teardown only; never interrupt an in-flight model call.
             import threading
             def shutdown_deadline():
+                # v0.4.35: this used to say experiment_completed_before_teardown True for every run, also one that ended on an error.
                 save(run/'shutdown-status.json',{'state':'process_exit_after_teardown_deadline','seconds':45,
-                    'evidence_flushed':True,'experiment_completed_before_teardown':True})
+                    'evidence_flushed':True,'experiment_completed_before_teardown':not report.get('error'),
+                    'termination':report.get('termination')})
                 os._exit(code)
             timer=threading.Timer(45,shutdown_deadline);timer.daemon=True;timer.start()
             try:

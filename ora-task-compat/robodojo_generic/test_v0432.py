@@ -18,16 +18,18 @@ def test_pinch_goes_on_only_after_a_contact_stop():
         assert pt.stage_allows_next(name, 'reached') and pt.stage_allows_next(name, 'completed')
         for bad in ('cancelled', 'failed', 'refused', 'planner_failed', 'aborted', None):
             assert not pt.stage_allows_next(name, bad), (name, bad)
-    assert pt.stage_allows_next('press_0', 'not_reached') and pt.stage_allows_next('press_1', 'not_reached')      # contact stop on the support
+    # contact stop on the support; from v0.4.35 the failure code decides (test_v0435.py), a bare not_reached no longer continues
+    assert pt.stage_allows_next('press_0', 'not_reached', 'controller_stalled') and pt.stage_allows_next('press_1', 'not_reached', 'controller_stalled')
     assert not pt.stage_allows_next('near', 'not_reached') and not pt.stage_allows_next('lift', 'not_reached')
     source = (HERE/'pinch_tools.py').read_text()
-    assert 'if not stage_allows_next(name, status): break' in source and "not name.startswith('press_'): break" not in source
+    assert 'if not _allows(stages[-1]): break' in source and "not name.startswith('press_'): break" not in source
 
 
 def test_pinch_is_not_completed_when_a_press_was_cancelled():
     import pinch_tools as pt
     names = ('open', 'above', 'near', 'press_0', 'press_1', 'close', 'lift')
-    stages = lambda **other: [{'stage': n, 'execution_status': other.get(n, 'reached')} for n in names]
+    stages = lambda **other: [{'stage': n, 'execution_status': other.get(n, 'reached'),
+                               'failure_code': 'controller_stalled' if other.get(n) == 'not_reached' else None} for n in names]
     assert pt.completed_all(stages(), 7) and pt.completed_all(stages(press_0='not_reached', press_1='not_reached'), 7)
     assert not pt.completed_all(stages(press_0='cancelled'), 7)          # the case of the review: later stages reached
     assert not pt.completed_all(stages(lift='not_reached'), 7) and not pt.completed_all(stages()[:4], 7)

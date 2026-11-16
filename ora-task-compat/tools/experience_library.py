@@ -70,10 +70,61 @@ COORDINATES = re.compile('|'.join(f'(?:{p})' for p in COORDINATE_PATTERNS), re.I
 # Text that may still hold a position after COORDINATES was removed: an axis letter or a position word close to a number in
 # the same clause. Not removed (it also matches relative statements such as "position 30 mm above"); a record holding it
 # is marked needs_review instead of being called clean. Relative distances in these runs are mostly written in mm.
-COORDINATE_HINT = re.compile(rf'(?:(?<![A-Za-z0-9_.\-])[xyzuv](?![A-Za-z0-9_])|coordinat\w*|position\w*|locat(?:ed|ion)\w*|world|frame|pixel\w*|centroid|cent(?:er|re)\w*|坐标|位置|像素)'
-                             rf'[^\d\n.;,，；。]{{0,20}}?{_NUM}'
-                             rf'|\b(?:at|height|elevation|rim|surface|top)\b[^\d\n.;,，；。]{{0,12}}?{_DEC}\s*m\b'
-                             rf'|(?<![A-Za-z0-9_.])[-+−]?\d+\.\d{{3,}}\s*m\b', re.I)      # a metre value to the millimetre: "the 0.8766 m rim"
+_HINT_AXIS_OR_WORD = re.compile(rf'(?:(?<![A-Za-z0-9_.\-])[xyzuv](?![A-Za-z0-9_])|coordinat\w*|position\w*|locat(?:ed|ion)\w*|world|frame|pixel\w*|centroid|cent(?:er|re)\w*|坐标|位置|像素)'
+                                rf'[^\d\n.;,，；。]{{0,20}}?{_NUM}', re.I)
+# v0.4.35 (Codex review 2026-11-16 R03). "Table height estimated near 0.75–0.76 m" stayed in a record marked scrubbed: the
+# old rule wanted the number within 12 characters of "height" and a plain "<decimal> m", so a range, a longer connective,
+# cm / mm / 米 and whole numbers all passed. A length is now a number or a range of numbers with a length unit; it is a
+# hint when it follows a word for a place or a size of the scene within 40 characters, when it is a destination in metres
+# ("to 0.84 m", "at approximately 1.03 m"), when it is followed by "high" / "tall" or a place relative to the robot, or
+# when it is a metre value written to the millimetre. A hint is NOT removed: the record is marked needs_review.
+# What the robot reads about itself is not a scene coordinate (finger opening, joint value, position error, how far an arm
+# moved): a length is left alone when one of those words stands right before it. Until v0.4.34 "finger_sum 0.034 m" and
+# "finger opening 0.004 m" were themselves marked for review by the millimetre rule.
+_LEN_NUM = r'(?:\d+(?:\.\d+)?|\.\d+)'
+_LEN_UNIT = r'(?:(?:mm|cm|m|met(?:er|re)s?)\b|毫米|厘米|米)'
+_METRE = r'(?:(?:m|met(?:er|re)s?)\b|米)'
+_TO = r'(?:–|—|-|~|〜|\bto\b|\band\b|至|到)'
+_LENGTH = rf'(?P<n>{_LEN_NUM})(?:\s*{_TO}\s*{_LEN_NUM})?\s*{_LEN_UNIT}'
+_PLACE = (r'(?:\b(?:table\w*|desk\w*|counter\w*|support\w*|surface|platform|shelf|floor|rim|slot|top|height|elevation|level|high)\b'
+          r'|桌面|台面|桌子|高度|高)')
+_OWN_WORDS = (r'finger\w*|gripper\w*|jaw\w*|opening|joint\w*|error|toleranc\w*|residual|remaining|within|offset|clearance|short of|'
+              r'手指|夹爪|开度|误差|容差|关节')
+_MOVED_WORDS = r'lift\w*|rais\w*|mov\w*|retreat\w*|travel\w*|shift\w*|advanc\w*|back\w*|\bby|抬高|抬起|移动|后退|前进'
+ROBOT_OWN = re.compile(_OWN_WORDS, re.I)                         # before a destination: only the robot's own readings excuse it
+ROBOT_OWN_OR_MOVED = re.compile(_OWN_WORDS + '|' + _MOVED_WORDS, re.I)
+HINT_RULES = (
+    # (name, pattern, words that excuse the number when they stand in the 28 characters before it)
+    ('axis letter or position word, then a number', _HINT_AXIS_OR_WORD, None),
+    ('place or size word, then a length', re.compile(rf'{_PLACE}[^\d\n;；。]{{0,40}}?{_LENGTH}', re.I), ROBOT_OWN_OR_MOVED),
+    # 'to' right after a number is the middle of a range ("moved 0.58 to 0.67 m"), not a destination
+    ('destination in metres', re.compile(rf'(?:(?<![\d.])(?<![\d.]\s)\b(?:to|at)\b|(?<![\d.])(?<![\d.]\s)(?:到|至)|在)[^\d\n.;,，；。]{{0,24}}?(?P<n>{_LEN_NUM})(?:\s*{_TO}\s*{_LEN_NUM})?\s*{_METRE}', re.I), ROBOT_OWN),
+    ('length, then high / tall / a place relative to the robot',
+     re.compile(rf'{_LENGTH}\s*(?:\b(?:high|tall)\b|高|(?:above|over)\s+the\s+(?:floor|ground|base)|(?:in\s+front\s+of|behind|from|to\s+the\s+(?:left|right)\s+of)\s+(?:the\s+)?(?:robot|base|arm)\b)', re.I), None),
+    ('metre value to the millimetre', re.compile(rf'(?<![A-Za-z0-9_.])[-+−]?(?P<n>\d+\.\d{{3,}})\s*m\b', re.I), ROBOT_OWN_OR_MOVED),
+)
+
+
+class _Hints:
+    """Text that may still hold a position after COORDINATES was removed. Used like a compiled pattern (finditer, search).
+
+    Not removed (a hint also matches relative statements such as "position 30 mm above"); a record holding one is marked
+    needs_review instead of being called clean."""
+
+    def finditer(self, text):
+        hits = {}
+        for _, pattern, excuse in HINT_RULES:
+            for match in pattern.finditer(text):
+                if excuse is not None:
+                    at = match.start('n')
+                    if excuse.search(text[max(0, at - 28):at]): continue
+                hits.setdefault(match.start(), match)
+        return iter(hits[k] for k in sorted(hits))
+
+    def search(self, text): return next(self.finditer(text), None)
+
+
+COORDINATE_HINT = _Hints()
 
 
 # --- 1. digest ---------------------------------------------------------------------------------------------------------

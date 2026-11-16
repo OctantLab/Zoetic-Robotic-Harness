@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from experience_extract import write as write_file
-from experience_library import COORDINATES, SCORING_WORDS
+from experience_library import COORDINATE_HINT, COORDINATES, SCORING_WORDS
 
 SCHEMA = 'zoetic.experience.card.v1'
 KINDS = {'grasp': ('夹取', ['夹取']), 'carry': ('搬运', ['搬运']), 'place': ('放下', ['放下']), 'approach': ('移动和对准', ['移动']),
@@ -75,10 +75,26 @@ def clip(value, limit):
     return text if len(text) <= limit else text[:limit] + ' …'
 
 
+REVIEWED = ('clean', 'scrubbed')      # coordinate_scrub values of a record whose text was checked and holds nothing to review
+
+
+def review_state(record):
+    """'clean' | 'scrubbed' | 'needs_review' | 'not_applied' (coordinates kept on purpose) | 'not_recorded' (written before v0.4.32)."""
+    return record.get('coordinate_scrub') or 'not_recorded'
+
+
+def pending(records, ids):
+    """Of these record ids, those that may not count as checked material yet, with their state (v0.4.35, Codex review R04)."""
+    return {rid: review_state(records[rid]) for rid in ids if rid in records and review_state(records[rid]) not in REVIEWED}
+
+
 def block(record):
-    """One record as the summariser reads it."""
+    """One record as the summariser reads it. The line 'position review' carries the record's own state into the material:
+    until v0.4.34 a record marked needs_review reached the summariser with its numbers and without the mark."""
     s, sit, sub, eff = record['source'], record['situation'], record['subtask'], record['effect']
+    state = review_state(record)
     lines = [f'### {record["record_id"]}',
+             f'position review: {state}' + ('' if state in REVIEWED else ' - PENDING REVIEW: lengths and positions in this record are not checked; do not carry them into a card'),
              f'task: {record["task"]["sentence"]} | mode {s["mode"]} | memory {"on" if s["single_run_memory"] else "off"} | hints {"off" if s["no_task_hints"] else "on"} | steps left {sit["control_steps_left"]}',
              f'saw: {sit["model_saw"]}', f'previous step: {sit["model_on_previous_step"]}', f'next action: {sub["model_next_action"]}',
              f'judgement: {sub["model_judgement"]}', f'target: {record["target_state"]["object"] or "not stated"} | state: {record["target_state"]["now"] or "not stated"}',
@@ -99,6 +115,8 @@ def extract(records, kind):
     mine = of_kind(records, kind); runs = sorted({rid.rsplit('/', 1)[0] for rid in mine})
     head = [f'# Records of kind "{kind}" ({KINDS[kind][0]})', '', f'{len(mine)} records from {len(runs)} task runs. Tools that mark this kind: {", ".join(KINDS[kind][1])}.',
             'A record may also contain calls of other kinds; use only what concerns this kind.', '']
+    waiting = pending(mine, mine)
+    if waiting: head[2:2] = [f'{len(waiting)} of them are pending position review (marked below); a card statement that cites one does not pass the check.']
     return '\n\n'.join(['\n'.join(head)] + [block(mine[rid]) for rid in sorted(mine)]) + '\n'
 
 
@@ -131,6 +149,8 @@ def check_text(where, item, problems, advice=True, keys=(('en', 'en'), ('zh', 'z
         if not isinstance(text, str): problems.append(f'{where}: {key} is not text'); continue
         if not text: problems.append(f'{where}: no {lang} text')
         if COORDINATES.search(text): problems.append(f'{where}: coordinates in the {lang} text')
+        # v0.4.35 (R04): the card text itself is read with the same hints as a record ("table height 0.765 m" used to pass)
+        elif COORDINATE_HINT.search(text): problems.append(f'{where}: pending review - a length or position in the {lang} text: {re.sub(chr(92) + "d", "#", COORDINATE_HINT.search(text).group(0))[:50]}')
         if SCORING_WORDS.search(text): problems.append(f'{where}: scoring wording in the {lang} text')
         if advice and (ADVICE if lang == 'en' else ADVICE_ZH).search(text):
             problems.append(f'{where}: reads as advice or a claim that it works in the {lang} text; say what the records show')
@@ -159,6 +179,7 @@ def check_new(new, records):
         evidence = way.get('evidence') or []
         if not evidence: problems.append(f'{where}: no evidence')
         problems += [f'{where}: no such record {rid}' for rid in evidence if rid not in records]
+        problems += [f'{where}: pending review - cites {rid} (position review: {state})' for rid, state in sorted(pending(records, evidence).items())]
         seen, of = way.get('seen_in'), way.get('out_of')
         if not (isinstance(seen, int) and isinstance(of, int) and 0 < seen <= of <= len(records)): problems.append(f'{where}: seen_in / out_of must be counts within the {len(records)} records')
         elif len(set(evidence)) > seen: problems.append(f'{where}: more evidence than seen_in')
@@ -169,6 +190,7 @@ def check_new(new, records):
         for n, step in enumerate(row.get('steps', [])):
             where = f'{row["run"]} step {n + 1}'; check_text(where, step, problems)
             problems += [f'{where}: no such record {rid}' for rid in step.get('evidence') or [] if rid not in records]
+            problems += [f'{where}: pending review - cites {rid} (position review: {state})' for rid, state in sorted(pending(records, step.get('evidence') or []).items())]
             if not step.get('evidence'): problems.append(f'{where}: no evidence')
     problems += [f'per_run: task run {run} is missing' for run in sorted(runs - listed)]
     return problems
@@ -255,6 +277,8 @@ def check(card, records):
         for rid in evidence:
             if rid not in records: problems.append(f'{where}: no such record {rid}')
             elif rid not in mine: problems.append(f'{where}: {rid} is not a record of kind {kind}')
+        # v0.4.35 (R04): a statement resting on a record that is not checked is held back as pending review, not deleted
+        problems += [f'{where}: pending review - cites {rid} (position review: {state})' for rid, state in sorted(pending(records, evidence).items())]
         seen, of = item.get('seen_in'), item.get('out_of')
         if not (isinstance(seen, int) and isinstance(of, int) and 0 < seen <= of <= len(mine)): problems.append(f'{where}: seen_in / out_of must be counts within the {len(mine)} records')
         elif len(set(evidence)) > seen: problems.append(f'{where}: more evidence than seen_in')

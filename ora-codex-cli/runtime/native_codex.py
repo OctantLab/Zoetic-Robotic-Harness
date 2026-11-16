@@ -109,6 +109,66 @@ def read_regular_file(path: Path, limit: int) -> bytes:
             os.close(descriptor)
 
 
+NATIVE_LOGS = ('cli-events.jsonl', 'cli-stderr.txt', 'runtime.trace', 'helper-stderr.txt')
+
+
+def read_regular_tail(path: Path, limit: int):
+    """(last `limit` bytes of a regular file, its size), with the same symlink/FIFO guard as read_regular_file."""
+    descriptor = None
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise NativeError('untrusted_output_not_regular_or_too_large')
+        os.lseek(descriptor, max(0, metadata.st_size - limit), os.SEEK_SET)
+        chunks, count = [], 0
+        while count < limit:
+            chunk = os.read(descriptor, min(65536, limit - count))
+            if not chunk: break
+            chunks.append(chunk); count += len(chunk)
+        return b''.join(chunks), metadata.st_size
+    except OSError:
+        raise NativeError('untrusted_output_unreadable') from None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def collect_exit(audit, session, code, workspace, bootstrap, history=None, names=NATIVE_LOGS, limit=MAX_OUTPUT):
+    """Record how the CLI process ended, then its logs, one file at a time (v0.4.35, Codex review 2026-11-16 R08).
+
+    Until v0.4.34 the logs were read first and the first one over `limit` raised before the exit code and the bootstrap
+    diagnostic (which names the signal that killed the CLI) were saved; the temporary folder was then removed. With
+    single-run memory the process may write files up to 256 MiB, so a log can pass the 16 MiB collection limit. Now the
+    exit code and a bounded diagnostic are saved first; a log that is too large or unreadable is recorded with its size
+    and the reason, and the other logs are still collected. Each file is read once. The model's output limit is unchanged.
+    Returns the list of logs that were not collected."""
+    audit.record('native_process_exit', canonical({'returncode': code}), {'session': session})
+    if code != 0:
+        try:
+            data, size = read_regular_tail(bootstrap, limit)
+            if size > limit: data = b'[only the last %d of %d bytes kept]\n' % (limit, size) + data
+        except NativeError as exc:
+            data = ('bootstrap log not readable: ' + str(exc)).encode()
+        audit.record('native_bootstrap_error', data, {'session': session})
+    skipped = []
+    for name in names:
+        path = Path(workspace) / name
+        if not os.path.lexists(path): continue
+        try:
+            data = read_regular_file(path, limit)
+        except NativeError as exc:
+            try: size = os.lstat(path).st_size
+            except OSError: size = None
+            skipped.append({'name': name, 'size_bytes': size, 'limit_bytes': limit, 'reason': str(exc)}); continue
+        audit.record('native_' + name.replace('.', '_'), data, {'session': session})
+        if history is not None:
+            (Path(history) / ('native-' + session + '-' + name)).write_bytes(data)
+    if skipped:
+        audit.record('native_log_not_collected', canonical({'files': skipped}), {'session': session})
+    return skipped
+
+
 def load_chatgpt_auth():
     """Read exactly the explicitly designated normal CLI credential file.
 
@@ -985,15 +1045,9 @@ class NativeCodexSession:
                             if process_tree_rss(process.pid)>4*1024**3:
                                 os.killpg(process.pid,signal.SIGKILL);process.wait()
                                 raise NativeError('native_physical_memory_limit')
-                for name in ('cli-events.jsonl', 'cli-stderr.txt','runtime.trace','helper-stderr.txt'):
-                    path = workspace / name
-                    if path.exists():
-                        audit.record('native_' + name.replace('.', '_'), read_regular_file(path, MAX_OUTPUT), {'session': session})
-                        if self.run_root is not None:
-                            (Path(self.run_root)/'history'/('native-'+session+'-'+name)).write_bytes(read_regular_file(path, MAX_OUTPUT))
-                audit.record('native_process_exit', canonical({'returncode': code}), {'session': session})
+                collect_exit(audit, session, code, workspace, root / 'bootstrap.log',
+                             Path(self.run_root)/'history' if self.run_root is not None else None)
                 if code != 0:
-                    audit.record('native_bootstrap_error', read_regular_file(root / 'bootstrap.log', MAX_OUTPUT), {'session': session})
                     raise NativeError('native_cli_failed')
                 if not gateway.gateway.final_response_completed():
                     raise NativeError('native_final_model_response_incomplete')

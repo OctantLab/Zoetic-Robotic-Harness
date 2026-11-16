@@ -24,15 +24,32 @@ PER_POINT_HITS = 3
 DONE = ('reached', 'completed')
 
 
-def stage_allows_next(name, status):
-    """Whether surface_pinch goes on after a stage that ended with this execution status."""
-    return status in DONE or (name.startswith('press_') and status == 'not_reached')
+# A press step is a short move into the support. It may end not_reached and still be followed by closing, but only when
+# the arm was stopped while carrying out a complete plan: held back by what it pressed on, or a little short of the end.
+PRESS_MAY_CONTINUE = ('controller_stalled', 'endpoint_residual_exceeded')
+
+
+def stage_allows_next(name, status, code=None, complete_plan=None):
+    """Whether surface_pinch goes on after a stage that ended with this execution status and failure code.
+
+    v0.4.35 (Codex review 2026-11-16 R07): until v0.4.34 every not_reached press step was let through whatever its
+    reason, so a press the planner cut short (line_partial:self_collision_path, no_valid_endpoint, a joint branch change),
+    one that ran out of the action budget, or one during which the episode ended was still followed by close and lift and
+    reported as completed. Now only the two codes above continue. controller_stalled is decided before "plan incomplete"
+    in line_motion, so a stall on a plan that was itself cut short does not count as pressing on the support:
+    complete_plan False stops the sequence (None = not reported, as from executors other than line_motion)."""
+    if status in DONE: return True
+    if not (name.startswith('press_') and status == 'not_reached'): return False
+    return code in PRESS_MAY_CONTINUE and complete_plan is not False
+
+
+def _allows(stage):
+    return stage_allows_next(stage['stage'], stage['execution_status'], stage.get('failure_code'), stage.get('complete_plan'))
 
 
 def completed_all(stages, planned):
     """All planned stages were run, each ended in a way that lets the sequence go on, and the last one was reached."""
-    return (len(stages) == planned and all(stage_allows_next(s['stage'], s['execution_status']) for s in stages)
-            and stages[-1]['execution_status'] in DONE)
+    return len(stages) == planned and all(_allows(s) for s in stages) and stages[-1]['execution_status'] in DONE
 
 
 def definitions(definition):
@@ -193,6 +210,7 @@ def surface_pinch(session, base_origin, publisher, refresh, channel, args):
         after = (inner.get('after') or {}).get(arm, {})
         stages.append({'stage': name, 'action_id': result.get('action_id'), 'execution_status': status,
                        'failure_code': inner.get('failure_code'),
+                       'complete_plan': (inner.get('line_motion') or {}).get('complete_plan') if isinstance(inner.get('line_motion'), dict) else None,
                        'measured_pose_xyz_xyzw': after.get('pose_xyz_xyzw'),
                        'finger_qpos_m': after.get('gripper_finger_qpos'),
                        'gripper_opening_normalized': after.get('gripper')})
@@ -200,7 +218,8 @@ def surface_pinch(session, base_origin, publisher, refresh, channel, args):
         # actually are; it is reported as-is. v0.4.32 (Codex review F01): every other ending of a press step - cancelled,
         # failed, refused, no result - stops the sequence like it does for the other stages. Until v0.4.31 any ending of a
         # press step was let through, so a cancelled press was followed by close and lift and reported as completed.
-        if not stage_allows_next(name, status): break
+        # v0.4.35 (R07): a press step goes on only for the codes in PRESS_MAY_CONTINUE; its own failure code stays in the stage record.
+        if not _allows(stages[-1]): break
     return {'executed': True, 'orientation_family': chosen, 'orientation_xyzw': q,
             'commanded_fingertip_m': tip.tolist(), 'commanded_gripper_end_m': low.tolist(), 'stages': stages,
             'completed_all_stages': completed_all(stages, len(plan)),
