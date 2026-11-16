@@ -196,7 +196,8 @@ class FakeBackend:
         stop = self._stop
         if stop is not None and stop.stopped: return 0
         used = 0
-        while used < budget and self.ticks < self.ticks_allowed:
+        # v0.4.32 (Codex review F10): an aborted task run does not move, neither on entry nor on a later tick.
+        while used < budget and self.ticks < self.ticks_allowed and not self._aborted:
             self._tick(control); used += 1
             if journal is not None: journal.append({'segment': segment, 'tick': self.ticks})
             measured = self.proprioception()['end_effectors']

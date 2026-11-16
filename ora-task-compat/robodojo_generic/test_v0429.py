@@ -56,12 +56,12 @@ def test_the_sentence_the_model_reads_about_time():
 
 def test_worker_and_launcher_use_the_clock():
     worker = (HERE/'formal_worker.py').read_text(); launcher = (HERE/'launch_formal.py').read_text()
-    assert "clock=round_rules.PolicyClock(session.config.get('policy_time_counts','model'),budget.credited);elapsed=clock.elapsed" in worker
+    assert "clock=round_rules.PolicyClock(session.config.get('policy_time_counts','model'),budget.credited,reply_credited=budget.credited_reply,scope=budget.scope);elapsed=clock.elapsed" in worker
     assert 'clock.asked()' in worker and 'waited,own=clock.answered()' in worker and 'round_rules.run_status(turn,episode,clock,BUDGET_S,' in worker
     assert 'time.monotonic()-started-budget.credited()' not in worker
     assert "p.add_argument('--policy-time-counts',choices=('model','wall'),default='model'" in launcher
     assert "config['policy_time_counts']=args.policy_time_counts" in launcher
-    assert "why=round_rules.skip_reason(name,composite.interrupt_round if composite is not None else None,last_round or session.is_terminal)" in worker
+    assert "why=round_rules.skip_reason(name,composite.interrupt_round if composite is not None else None,last_round or elapsed()>=BUDGET_S or session.is_terminal)" in worker
     assert "last_round=late or turn==39" in worker and "name!='finish_episode'" not in worker
 
 

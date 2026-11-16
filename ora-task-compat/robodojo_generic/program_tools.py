@@ -63,7 +63,7 @@ def status(r):
     es = inner.get('execution_status'); state = res.get('state')
     out = {'execution_status': es, 'failure_code': inner.get('failure_code') or (res.get('error') or {}).get('code')}
     if state: out['action_state'] = state
-    for key in ('reached', 'grip_state', 'gripper_opened', 'retreated', 'released', 'refused', 'skipped', 'no_op', 'success', 'code', 'reason', 'remaining_m', 'error_xyz_m', 'stop_reason'):
+    for key in ('reached', 'grip_state', 'gripper_opened', 'retreated', 'released', 'refused', 'skipped', 'no_op', 'success', 'code', 'reason', 'remaining_m', 'error_xyz_m', 'stop_reason', 'executed', 'completed_all_stages', 'stopped_at_stage'):
         if r.get(key) is not None: out[key] = r[key]
     # v0.4.21: for a result that went through the action channel, ok needs a status from the success set. The list of
     # failure words used until v0.4.20 missed planner_failed (221 of 7,935 recorded actions) and aborted, and the channel
@@ -72,6 +72,8 @@ def status(r):
     acted = bool(res)
     done = (es in ('reached', 'completed')) if es is not None else (state in (None, 'completed'))
     bad = (acted and not done) or r.get('refused') or r.get('skipped') or r.get('success') is False or r.get('reached') is False or r.get('released') is False or r.get('gripper_opened') is False or r.get('retreated') is False
+    # v0.4.32 (Codex review F01): a multi-stage tool that did not execute, or did not complete all its stages, is not ok.
+    bad = bad or r.get('executed') is False or r.get('completed_all_stages') is False
     out['ok'] = not bad
     return out
 _ns = {'call': call, 'status': status, 'log': log, 'print': log, 'math': math, 'json': json, 'result': None, '__name__': 'program'}

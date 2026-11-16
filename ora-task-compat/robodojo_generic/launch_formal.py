@@ -75,6 +75,12 @@ def main():
     p.add_argument('--mechanism',type=Path)
     p.add_argument('--models-proof',type=Path)
     args=p.parse_args()
+    if args.mode=='calibration':
+        # v0.4.32 (Codex review F07): a plan name that does not exist is refused before storage is touched or a run folder is
+        # made (names read from the source text, so the launcher does not import the bench).
+        import re as _re;_known=sorted(set(_re.findall(r'^    def plan_(\w+)\(self',(HERE/'calibration_bench.py').read_text(),_re.M)))
+        _bad=[x for x in args.calibration_plans.split(',') if x not in _known]
+        if _bad:raise ValueError('--calibration-plans: unknown plan '+', '.join(_bad)+'; known: '+', '.join(_known))
     ensure_storage(min_free_gib=8)
     selection=None
     if args.seed_selection:

@@ -40,7 +40,7 @@ def main():
     from adapter import make_session
     from formal_execution import ActionChannel,Recorder
     from formal_tools import TaskTools
-    session=None;recorder=None;guard=None;_host_backend=None;calls=[];code=1;report={'mode':args.mode,'passed':False}
+    session=None;recorder=None;guard=None;_host_backend=None;calls=[];asked=[];code=1;report={'mode':args.mode,'passed':False}
     try:
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
         # T2 backend, forwarding only; attached before any harness object exists (steps 2-3 read time/budget/robot state through it). Host face stays here.
@@ -85,7 +85,7 @@ def main():
             from calibration_bench import run_calibration
             cfg=json.loads((run/'config.json').read_text())
             result=run_calibration(run,session,publisher,tools,channel,recorder,cfg)
-            report.update(calibration_plans=cfg['calibration_plans'],plan_errors={k:v['result'].get('error') for k,v in result.items() if k!='_meta' and isinstance(v.get('result'),dict) and v['result'].get('error')},meta=result.get('_meta'),passed=True)
+            import calibration_bench as _cb;report.update(calibration_plans=cfg['calibration_plans'],**_cb.outcome(cfg['calibration_plans'],result),meta=result.get('_meta'))   # v0.4.32 (Codex review F07): was passed=True whatever happened
         elif args.mode in ('v2check','acceptance'):
             from acceptance_checks import scenario
             checks=scenario(run,session,publisher,tools,channel,recorder)
@@ -103,7 +103,7 @@ def main():
             # Policy time (round_rules.PolicyClock). v0.4.29 (user 2026-11-15): by default only the model's own time counts;
             # --policy-time-counts wall keeps the rule of v0.4.24-v0.4.28 (tool execution counted too).
             import round_rules
-            clock=round_rules.PolicyClock(session.config.get('policy_time_counts','model'),budget.credited);elapsed=clock.elapsed
+            clock=round_rules.PolicyClock(session.config.get('policy_time_counts','model'),budget.credited,reply_credited=budget.credited_reply,scope=budget.scope);elapsed=clock.elapsed
             composite=getattr(tools,'composite',None)
             def progress(state,turn):
                 save(run/'trial-status.json',{'state':state,'round':turn,'elapsed_wall_s':time.monotonic()-started,
@@ -122,7 +122,7 @@ def main():
                     # v0.4.31: the thinking time is not shown to the model unless --tell-policy-time (round_rules.run_status)
                     context={'run_status':round_rules.run_status(turn,episode,clock,BUDGET_S,bool(session.config.get('tell_policy_time'))),
                         'earlier_rounds':digest}
-                    clock.asked()
+                    clock.asked();asked.append(turn)   # v0.4.32 (Codex review F05): started, whether or not a reply comes back
                     future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke',context,conversation)
                     progress('waiting_for_cli',turn)
                     while not future.done():session.backend.idle_pump(None);time.sleep(.05)
@@ -165,7 +165,7 @@ def main():
                         tick_before=session.backend.physics_step()
                         # Calls written after one that did not finish as asked (round_rules.skip_reason; v0.4.29: observe is
                         # still run, finish_episode is held back unless no further round can start).
-                        why=round_rules.skip_reason(name,composite.interrupt_round if composite is not None else None,last_round or session.is_terminal)
+                        why=round_rules.skip_reason(name,composite.interrupt_round if composite is not None else None,last_round or elapsed()>=BUDGET_S or session.is_terminal)   # v0.4.32 (F09): the time is read again
                         if why:
                             value={'skipped':True,'reason':why,'physics_advanced':False}
                             feedback.append({'name':name,'arguments':arguments,'result':value});tool_checks.append({'name':name,'returned':False,'skipped':True})
@@ -198,6 +198,7 @@ def main():
                     if late:reason='budget_after_inflight_call';break
                     if not output['tool_calls'] and not rejected:reason='model_stopped';break
             report.update(elapsed_wall_s=time.monotonic()-started,elapsed_policy_s=elapsed(),budget_credit_s=budget.credited(),
+                budget_credit_reply_s=budget.credited_reply(),budget_wait_uncredited_s=budget.uncredited(),
                 elapsed_model_s=clock.model_s,policy_time_counts=clock.counts,policy_seconds_allowed=BUDGET_S,
                 policy_time_told=bool(session.config.get('tell_policy_time')))
             report.update(model_calls=len(calls),termination=reason,idle_waits=waits,tools_executed=executed,
@@ -238,20 +239,29 @@ def main():
             report['private_marker_test']=private_marker.scan(run);save(run/'private-marker-scan.json',report['private_marker_test'])
             if not report['private_marker_test']['passed']:report['passed']=False
         cfg_now=json.loads((run/'config.json').read_text())
-        report.update(fingerprint=initial_fingerprint,model_calls=len(calls),forbidden_operations=denied,
+        report.update(fingerprint=initial_fingerprint,model_calls=len(calls),model_calls_started=len(asked),forbidden_operations=denied,
                       raw_evidence_retained=True,formal_benchmark=False,
                       harness_release=cfg_now.get('harness_release'),harness_commit=cfg_now.get('harness_commit'),
                       robot=cfg_now.get('robot'),toolset=cfg_now.get('toolset'),protocol_notes=cfg_now.get('protocol_notes'),
                       admission_waived=(run/'admission-waiver.json').exists())
         save(run/({'mechanism':'mechanism','cloth_bench':'cloth-bench','v2check':'acceptance','acceptance':'acceptance','calibration':'calibration'}.get(args.mode,'trial')+'-report.json'),report)
         print('RESULT',json.dumps({k:v for k,v in report.items() if k not in ('fingerprint','checks','offline_evaluation')})[:2200],flush=True)
-        if calls:
+        # v0.4.32 (Codex review F05): the two summaries below are written for every task run in which a model call was
+        # started. Until v0.4.31 they were skipped when no call had returned (first call failed), which left such a run
+        # with raw audit files and no entry saying what was attempted and what is missing.
+        attempts={'model_calls_started':len(asked),'model_calls_returned':len(calls),'rounds_started':list(asked),
+                  'round_without_reply':asked[-1] if len(asked)>len(calls) else None,'termination':report.get('termination'),
+                  'run_error':bool(report.get('error'))}
+        if asked:
+            try:save(run/'model-attempts.json',attempts)
+            except Exception:pass
+        if calls or asked:
             # Per-round ledger of a model run (host file under ledger/; reads the records only). A failure here never changes the run's result.
             try:
                 try:
                     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'));import run_ledger
-                    _ledger=run_ledger.build(run);save(run/'ledger-status.json',{'built':True,'checks':_ledger['checks'],'totals':_ledger['totals']})
-                except Exception:save(run/'ledger-status.json',{'built':False,'error':traceback.format_exc()[-1500:]})
+                    _ledger=run_ledger.build(run);save(run/'ledger-status.json',{'built':True,'checks':_ledger['checks'],'totals':_ledger['totals'],**attempts})
+                except Exception:save(run/'ledger-status.json',{'built':False,'error':traceback.format_exc()[-1500:],**attempts})
             except Exception:pass
             # Experience records of this task run (v0.4.27; one per round in eight parts, host file under experience-records/, not in
             # the model's sandbox). Reads this run's own non-private records only. A failure here never changes the run's result.
@@ -259,8 +269,8 @@ def main():
                 try:
                     try:
                         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'));import experience_records
-                        save(run/'experience-records-status.json',dict(experience_records.write(run,run/'experience-records'),built=True))
-                    except Exception:save(run/'experience-records-status.json',{'built':False,'error':traceback.format_exc()[-1500:]})
+                        save(run/'experience-records-status.json',dict(experience_records.write(run,run/'experience-records'),built=True,**attempts))
+                    except Exception:save(run/'experience-records-status.json',{'built':False,'error':traceback.format_exc()[-1500:],**attempts})
                 except Exception:pass
         if session:
             # Kit can hang in extension teardown after evidence is flushed.

@@ -974,12 +974,35 @@ class Bench:
                                                  'top_height_error_mm': stats([r['cameras'][c].get('top_height_error_mm') for r in rows if c in r.get('cameras', {})])} for c in cams}}
 
 
+def plan_names():
+    """The calibration plans that exist (methods Bench.plan_<name>)."""
+    return sorted(name[5:] for name in vars(Bench) if name.startswith('plan_') and callable(getattr(Bench, name)))
+
+
+def unknown_plans(plans):
+    known = set(plan_names())
+    return [p for p in plans if p not in known]
+
+
+def outcome(plans, result):
+    """What the calibration report says about the check itself (v0.4.32, Codex review F07). `passed` means every
+    requested plan exists, was run and returned without raising; it says nothing about the measured values, and a refusal
+    or a miss measured inside a plan is a result, not an error."""
+    errors = {k: v['result'].get('error') for k, v in result.items()
+              if k != '_meta' and isinstance(v, dict) and isinstance(v.get('result'), dict) and v['result'].get('error')}
+    not_run = [p for p in plans if p not in result]
+    return {'plan_errors': errors, 'plans_not_run': not_run, 'passed': not errors and not not_run,
+            'passed_means': 'every requested calibration plan was run and returned without raising; not a judgement of the measured values'}
+
+
 def run_calibration(run, session, publisher, tools, channel, recorder, cfg):
     bench = Bench(run, session, publisher, tools, channel, cfg); out = {}; started = time.monotonic()
     arms = list(cfg.get('calibration_arms') or ['left', 'right'])
     for plan in cfg['calibration_plans']:
         t0 = time.monotonic(); c0 = session._clock()
-        try: out[plan] = getattr(bench, 'plan_' + plan)(arms)
+        try:
+            if not hasattr(bench, 'plan_' + plan): raise ValueError(f'unknown calibration plan {plan!r}; known: ' + ', '.join(plan_names()))
+            out[plan] = getattr(bench, 'plan_' + plan)(arms)
         except Exception: out[plan] = {'error': traceback.format_exc()}
         out[plan] = {'result': out[plan], 'wall_s': round(time.monotonic() - t0, 1), 'sim_s': round((session._clock() - c0)*.004, 1)}
         save(run/'calibration-results.json', out); print('PLAN', plan, out[plan]['wall_s'], 's', flush=True)

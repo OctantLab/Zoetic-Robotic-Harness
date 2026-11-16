@@ -17,17 +17,22 @@ class PolicyClock:
     counts='wall' (v0.4.24 to v0.4.28): all time since the first round minus every logged wait, so the host running tool
     calls used up the limit (acceptance batch of 11-13, four lanes: the model's own time was 31-66% of what was counted).
     """
-    def __init__(self, counts, credited, now=time.monotonic):
+    def __init__(self, counts, credited, now=time.monotonic, reply_credited=None, scope=None):
+        """credited: all credited waits (wall counting). reply_credited: the waits credited while a reply was awaited
+        (budget.credited_reply; v0.4.32, Codex review F08) - without it `credited` is used, as in v0.4.29-v0.4.31.
+        scope: budget.scope, told 'reply' while a reply is awaited and 'host' otherwise."""
         if counts not in COUNTS: raise ValueError('policy_time_counts must be model or wall')
         self.counts = counts; self.credited = credited; self.now = now; self.started = now(); self.model_s = 0.; self._asked = None
+        self.reply_credited = reply_credited or credited; self.scope = scope or (lambda name: None)
 
     def asked(self):
-        self._asked = (self.now(), self.credited())
+        self.scope('reply'); self._asked = (self.now(), self.reply_credited())
 
     def answered(self):
         """Close the wait opened by asked(); returns (seconds waited, seconds of it that are the model's own)."""
         at, credit = self._asked; self._asked = None
-        waited = self.now() - at; own = max(0., waited - (self.credited() - credit)); self.model_s += own
+        waited = self.now() - at; own = max(0., waited - (self.reply_credited() - credit)); self.model_s += own
+        self.scope('host')
         return waited, own
 
     def elapsed(self):

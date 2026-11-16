@@ -21,6 +21,20 @@ MAX_SOLVES = 150
 PER_POINT_HITS = 3
 
 
+DONE = ('reached', 'completed')
+
+
+def stage_allows_next(name, status):
+    """Whether surface_pinch goes on after a stage that ended with this execution status."""
+    return status in DONE or (name.startswith('press_') and status == 'not_reached')
+
+
+def completed_all(stages, planned):
+    """All planned stages were run, each ended in a way that lets the sequence go on, and the last one was reached."""
+    return (len(stages) == planned and all(stage_allows_next(s['stage'], s['execution_status']) for s in stages)
+            and stages[-1]['execution_status'] in DONE)
+
+
 def definitions(definition):
     xyz = {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3}
     arm = {'type': 'string', 'enum': ['left', 'right']}
@@ -182,13 +196,14 @@ def surface_pinch(session, base_origin, publisher, refresh, channel, args):
                        'measured_pose_xyz_xyzw': after.get('pose_xyz_xyzw'),
                        'finger_qpos_m': after.get('gripper_finger_qpos'),
                        'gripper_opening_normalized': after.get('gripper')})
-        if status not in ('reached', 'completed') and not name.startswith('press_'): break
-        if status not in ('reached', 'completed'):
-            # A short contact step that stops early (support contact) still allows
-            # closing from where the fingers actually are; it is reported as-is.
-            if name == 'press_0': continue
+        # A short contact step that stops early on the support (not_reached) still allows closing from where the fingers
+        # actually are; it is reported as-is. v0.4.32 (Codex review F01): every other ending of a press step - cancelled,
+        # failed, refused, no result - stops the sequence like it does for the other stages. Until v0.4.31 any ending of a
+        # press step was let through, so a cancelled press was followed by close and lift and reported as completed.
+        if not stage_allows_next(name, status): break
     return {'executed': True, 'orientation_family': chosen, 'orientation_xyzw': q,
             'commanded_fingertip_m': tip.tolist(), 'commanded_gripper_end_m': low.tolist(), 'stages': stages,
-            'completed_all_stages': len(stages) == len(plan) and stages[-1]['execution_status'] in ('reached', 'completed'),
+            'completed_all_stages': completed_all(stages, len(plan)),
+            **({} if len(stages) == len(plan) else {'stopped_at_stage': stages[-1]['stage'], 'stages_not_run': [n for n, _ in plan[len(stages):]]}),
             'observation_id': publisher.current['observation_id'],
             'note': guide('Measured feedback only. Verify lift-off and following from fresh RGB-D; closure is not a grasp.', 'Measured feedback only; closure is not a grasp.')}
