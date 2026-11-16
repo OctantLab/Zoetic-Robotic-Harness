@@ -8,7 +8,7 @@ import native_codex as nc
 def test_file_size_limit_follows_memory():
     assert nc.file_size_limit({}) == nc.MAX_OUTPUT == 16*1024*1024
     assert nc.file_size_limit({'conversation': None}) == nc.MAX_OUTPUT
-    assert nc.file_size_limit({'conversation': {'thread_id': None}}) == nc.MAX_CONVERSATION_FILE == 256*1024*1024
+    assert nc.file_size_limit({'conversation': {'thread_id': None}}) == nc.MAX_CONVERSATION_FILE == 512*1024*1024
 
 
 def test_inner_run_uses_it_and_names_a_signal():

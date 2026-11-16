@@ -69,6 +69,7 @@ def main():
     p.add_argument('--reach-map',action='store_true',help='add only the generic robot-kinematics reach_map tool')
     p.add_argument('--thin-object-tools',action='store_true',help='add generic reach_map and surface_pinch tools')
     p.add_argument('--model-backends',choices=('disabled','isolated'),default='isolated')
+    p.add_argument('--require-read',choices=('depth','scene'),default=None,help='v0.4.36 required reading: a tool call that moves the robot is run only when a reading made after the robot last moved has reached the model. depth = a depth tool (mark_point, geometry_query, align_plan); scene = scene_truth (needs --privileged-scene-info). The rule is written into the system text')
     p.add_argument('--layout-id',type=int,default=21)
     p.add_argument('--seed-selection',type=Path)
     p.add_argument('--qualification',type=Path)
@@ -144,6 +145,9 @@ def main():
     config['table_plane']=workstation.for_config(config)
     if args.no_depth and args.model_backends!='disabled':raise ValueError('--no-depth needs --model-backends disabled (SAM3 and the grasp model read depth)')
     config['depth_camera']=not args.no_depth
+    if args.require_read=='depth' and args.no_depth:raise ValueError('--require-read depth needs the depth camera (not with --no-depth)')
+    if args.require_read=='scene' and not args.privileged_scene_info:raise ValueError('--require-read scene needs --privileged-scene-info')
+    if args.require_read:config['require_read']=args.require_read
     config['refined_finger_spheres']=bool(profile['refined_finger_spheres']) and not args.coarse_finger_spheres
     config['refined_link_spheres']=bool(profile.get('refined_link_spheres')) and not args.coarse_link_spheres
     # v0.4: straight-line streamed single-arm moves (line_motion.py); robot profile opts in.

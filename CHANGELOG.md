@@ -1,5 +1,22 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.36 — 2026-11-16 (required reading switch; conversation-file limit doubled)
+
+User 2026-11-16, for the 14-task, two-layout, three-group batch. New tests: `robodojo_generic/test_v0436.py` (10).
+
+- 调度 / 观测与工具 (M03/M05), new `robodojo_generic/required_read.py`, switch `--require-read depth|scene`
+  (强制读取; off by default): a tool call that moves the robot is run only when a reading made after the robot last
+  moved has reached the model. `depth`: a successful `mark_point`, `geometry_query` or `align_plan` call (not with
+  `--no-depth`). `scene`: a successful `scene_truth` call (needs `--privileged-scene-info`). The state is read once at
+  the start of each reply (`formal_worker.py`), updated in `TaskTools.invoke` (`formal_tools.py`), so a reading in one
+  reply opens the moving calls of the next round; calls made inside `run_program` are not held back. A held call comes
+  back as skipped with code `depth_reading_required` / `scene_reading_required`. The host checks that the reading was
+  made, not that it was used. `trial-report.json` gets `required_read` (readings made, moving calls not run);
+  `tools/comparison_table.py` puts the rule in the group name. MODEL-VISIBLE when the switch is on: one paragraph in the
+  system text (`required_read.Gate.text`) and the skipped result. Not run with a model or the simulator yet.
+- 模型 (M02), `ora-codex-cli/runtime/native_codex.py`: with single-run memory the largest file the CLI may write is
+  512 MiB (was 256 MiB since v0.4.34; 16 MiB without memory, unchanged).
+
 ## v0.4.35 — 2026-11-16 (fixes for the Codex review of v0.4.34: eight findings, each checked independently first)
 
 Review: `collab/handouts/20261116-codex-v0.4.34-最新批次与全面复查.md` (R01-R08). Before anything was changed, four

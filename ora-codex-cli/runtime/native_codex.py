@@ -47,11 +47,12 @@ MAX_OUTPUT = 16 * 1024 * 1024
 # v0.4.34: with single-run memory the CLI keeps one conversation file for the whole task run and appends to it every
 # round; each time it shortens its own context it appends the kept history again (about 4 MB a time). Under the 16 MiB
 # limit the kernel killed the CLI (SIGXFSZ, seen by the host as exit code 231) on the second shortening, around round 37.
-MAX_CONVERSATION_FILE = 256 * 1024 * 1024
+# v0.4.36 (user 2026-11-16: double the limit): 512 MiB.
+MAX_CONVERSATION_FILE = 512 * 1024 * 1024
 
 
 def file_size_limit(job):
-    """Largest file the CLI may write: 16 MiB, or 256 MiB when the run keeps its conversation (single-run memory)."""
+    """Largest file the CLI may write: 16 MiB, or 512 MiB when the run keeps its conversation (single-run memory)."""
     return MAX_CONVERSATION_FILE if job.get('conversation') else MAX_OUTPUT
 AUTH_FILE = (Path.home() / '.codex/auth.json')
 CODEX_BINARY = Path('/usr/lib/chatgpt/resources/codex')
@@ -139,7 +140,7 @@ def collect_exit(audit, session, code, workspace, bootstrap, history=None, names
 
     Until v0.4.34 the logs were read first and the first one over `limit` raised before the exit code and the bootstrap
     diagnostic (which names the signal that killed the CLI) were saved; the temporary folder was then removed. With
-    single-run memory the process may write files up to 256 MiB, so a log can pass the 16 MiB collection limit. Now the
+    single-run memory the process may write files up to 512 MiB, so a log can pass the 16 MiB collection limit. Now the
     exit code and a bounded diagnostic are saved first; a log that is too large or unreadable is recorded with its size
     and the reason, and the other logs are still collected. Each file is read once. The model's output limit is unchanged.
     Returns the list of logs that were not collected."""

@@ -31,10 +31,12 @@ def _json(path, default=None):
 def group(config):
     """Plain name of the information a run gave its model, from the switches in config.json."""
     models = config.get('model_backends') not in (None, 'disabled')
+    # v0.4.36: --require-read is part of the group name (a run with the rule is not the same group as one without)
+    forced = {'depth': ', depth reading required', 'scene': ', scene reading required'}.get(config.get('require_read'), '')
     if config.get('depth_camera') is False: return 'depth off'
-    if config.get('scene_truth_todos'): return 'full information'
-    if config.get('privileged_scene_info'): return 'coordinates open + SAM3/Contact-GraspNet' if models else 'coordinates open'
-    return 'sensors only + SAM3/Contact-GraspNet' if models else 'sensors only, no perception models'
+    if config.get('scene_truth_todos'): return 'full information' + forced
+    if config.get('privileged_scene_info'): return ('coordinates open + SAM3/Contact-GraspNet' if models else 'coordinates open') + forced
+    return ('sensors only + SAM3/Contact-GraspNet' if models else 'sensors only, no perception models') + forced
 
 
 def conditions(evaluation):
@@ -92,7 +94,7 @@ def row(run):
     return {'task': config.get('task'), 'layout_id': config.get('layout_id'), 'run': run.name, 'group': group(config),
             'harness_release': config.get('harness_release') or report.get('harness_release'), 'finished': bool(report),
             'switches': {'depth_camera': config.get('depth_camera', True), 'privileged_scene_info': bool(config.get('privileged_scene_info')),
-                         'model_backends': config.get('model_backends'), 'single_run_memory_hindsight': bool(config.get('single_run_memory_hindsight'))},
+                         'model_backends': config.get('model_backends'), 'require_read': config.get('require_read'), 'single_run_memory_hindsight': bool(config.get('single_run_memory_hindsight'))},
             'original_scoring': {'reward': reward, 'final_task_condition': evaluation.get('original_final_task_condition'),
                                  # v0.4.35: None (not known) when the evaluation is missing or a part of it could not be read;
                                  # an empty list then would have read as "nothing left".
