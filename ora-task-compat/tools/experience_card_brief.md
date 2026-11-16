@@ -52,6 +52,11 @@ what was measured and seen afterwards; and what it looked like when the step did
 6. The English card (all statements with their counts plus two header lines) must stay under 1500 characters: 6 to 9 statements.
    Choose the ones a model planning this kind of step would most want to know.
 7. Chinese: plain words, the same content. The user is not a robotics specialist.
+8. A count is how often something was seen, not how good it is. Keep the ways that were seen rarely: a way seen once or
+   twice is listed with its count and is not left out because another way was seen more often. Do not order ways from
+   best to worst and do not call one the usual or the standard way. A later model must be able to read the card and
+   still choose a way that is not on it (user, 2026-11-15: earlier high counts must not stop later models from
+   trying other ideas and improvements).
 
 ## The example
 

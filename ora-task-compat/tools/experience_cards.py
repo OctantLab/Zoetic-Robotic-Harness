@@ -38,6 +38,11 @@ SECTION_ZH = {'when': '什么情况下', 'target_state': '目标的状态', 'con
               'seen_after': '执行以后的效果', 'when_it_did_not_go_as_intended': '没按意图结束时'}
 SECTION_EN = {'when': 'Situation', 'target_state': 'State of the target', 'constraints': 'Constraints', 'how_moved': 'How the arm moved',
               'how_executed': 'How it was executed', 'seen_after': 'What was measured and seen afterwards', 'when_it_did_not_go_as_intended': 'When the step did not end as intended'}
+# A card's status says who has read its wording; it never says that a model has been given the card (delivery is a
+# separate step behind the start gate). Only the user moves a card out of ``candidate``.
+STATUS_ZH = {'candidate': '候选，原文还没有经用户放行，没有交给任何模型',
+             'wording_approved': '原文已由用户放行；还没有交给任何模型（送达未做，启动闸门未开）',
+             'retired': '已由用户撤下'}
 ADVICE = re.compile(r'\b(should|must|always|never|best|recommended|make sure|be sure|works well|reliabl\w+|guarantee\w*)\b', re.I)
 CARD_LIMIT = 1500
 
@@ -97,6 +102,8 @@ def check(card, records):
     problems = []; kind = card.get('kind')
     if card.get('schema') != SCHEMA: problems.append(f'schema {card.get("schema")!r}')
     if kind not in KINDS: return problems + [f'unknown kind {kind!r}']
+    if card.get('status', 'candidate') not in STATUS_ZH: problems.append(f'unknown status {card.get("status")!r}')
+    if card.get('status') == 'wording_approved' and not (card.get('review') or {}).get('user_words'): problems.append("wording_approved without the user's words in review.user_words")
     mine = of_kind(records, kind)
     if not any(True for _ in statements(card)): problems.append('no statements')
     for name in card.get('sections', {}):
@@ -131,7 +138,10 @@ def text_en(card):
 
 
 def text_zh(card):
-    lines = [f'# {KINDS[card["kind"]][0]}：{card.get("title_zh", "")}', '', f'来自 {card.get("task_runs", "?")} 次任务运行的 {card.get("records", "?")} 条记录。状态：{card.get("status", "candidate")}（候选，没有交给任何模型）。', '']
+    lines = [f'# {KINDS[card["kind"]][0]}：{card.get("title_zh", "")}', '', f'来自 {card.get("task_runs", "?")} 次任务运行的 {card.get("records", "?")} 条记录。状态：{STATUS_ZH.get(card.get("status", "candidate"), card.get("status"))}。', '']
+    review = card.get('review') or {}
+    if review: lines += [f'用户 {review.get("date", "?")}：“{review.get("user_words", "")}”。{review.get("note_zh", "")}', '']
+    lines += ['这张卡片写的是这些记录里做过什么、随后量到和看到什么，以及各出现了几次。次数多不等于做法好，没出现过的做法只是没试过。', '']
     for section in SECTIONS:
         items = card.get('sections', {}).get(section, [])
         if items: lines += [f'## {SECTION_ZH[section]}', '']
