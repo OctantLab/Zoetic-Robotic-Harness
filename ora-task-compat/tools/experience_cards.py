@@ -100,6 +100,19 @@ def extract(records, kind):
     return '\n\n'.join(['\n'.join(head)] + [block(mine[rid]) for rid in sorted(mine)]) + '\n'
 
 
+# The paragraph that would point a model to /experience. Wording read and agreed by the user on 2026-11-15 (the first
+# version and, later the same day, the sentence that a way not in the records is not ruled out). Not wired to anything:
+# the launcher still refuses --todos-run-memory-hindsight. Changing a word here needs the user to see it first.
+POINTER = ('/experience holds records from earlier task runs with this robot: for a kind of step (grasp, carry, place, push, press, ...) '
+           'what the situation was, how the arm was moved, how the step was executed, and what was measured and seen afterwards. '
+           'They are records, not rules, and nothing in them has been checked against your scene. '
+           'A way of doing a step that is not in these records has not been tried here; it is not ruled out. '
+           'If you do a step in another way, it is recorded like any other. '
+           '/experience/index.md is one short file that lists the kinds of step and the file with the details of each. '
+           'Exact numbers, tool arguments and programs are in those files, not in this prompt. '
+           'Look there before a kind of step you have not yet done in this run, or after a step did not end as you intended.')
+POINTER_LIMIT = 800
+
 NEW_SCHEMA = 'zoetic.experience.new_ways.v1'
 
 

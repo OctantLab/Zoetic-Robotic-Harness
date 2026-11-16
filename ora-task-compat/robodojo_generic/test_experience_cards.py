@@ -126,3 +126,11 @@ def test_every_task_run_of_the_batch_is_listed():
 def test_new_ways_brief_does_not_judge():
     brief = (Path(cards.__file__).parent / 'experience_new_ways_brief.md').read_text()
     assert 'even if it was seen once' in brief and 'it is not judged' in brief and 'Do not invent differences' in brief
+
+
+def test_pointer_is_the_wording_the_user_agreed_and_stays_short():
+    import hashlib
+    assert len(cards.POINTER) <= cards.POINTER_LIMIT
+    assert 'records, not rules' in cards.POINTER and 'it is not ruled out' in cards.POINTER
+    assert not cards.SCORING_WORDS.search(cards.POINTER) and not cards.COORDINATES.search(cards.POINTER)
+    assert hashlib.sha256(cards.POINTER.encode()).hexdigest() == '8090c61f0b07665bdb1d4cae1e09b5d08dec65f8c04ef779037cb6bde2194fb8'
