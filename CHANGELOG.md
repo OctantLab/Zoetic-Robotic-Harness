@@ -1,5 +1,86 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.32 — 2026-11-15 (fixes for the Codex review of v0.4.31)
+
+User, 2026-11-15: "请阅读codex检查以后的问题，检查是否属实，然后修复。" Review:
+`collab/handouts/20261115-codex-v0.4.31-架构与全面复查.md` (F01-F11 and four boundary notes). Every finding was checked
+against the code before it was changed; all eleven were found true. Not every one had happened in a recorded task run
+(the review says so too).
+
+- 观测与工具 (M05), F01, `pinch_tools.py`: `surface_pinch` (only offered with `--thin-object-tools`) let any ending of
+  a press step through, so a press that was cancelled or failed was followed by close and lift and the result said
+  `completed_all_stages: true`. Now a press step goes on only after `reached`, `completed` or a contact stop
+  (`not_reached`); every other ending stops the sequence. `completed_all_stages` needs every stage to have ended in a way
+  that lets the sequence go on; a stopped sequence carries `stopped_at_stage` and `stages_not_run`.
+  `program_tools.py`, `status()` inside `run_program`: `executed: false` and `completed_all_stages: false` make `ok`
+  false (they were not read), and the three fields are copied to the summary. Re-run of the review's own probe on the
+  real action channel: cancelled / failed press 7 actions, completed, ok -> 4 actions, not completed, not ok; contact
+  stop unchanged (7 actions, completed, ok); failed first stage ok -> not ok.
+- 记录与检查 (M13), F05, `formal_worker.py`: a model call is counted when it is started (`asked`), not when its reply
+  returns. Every task run in which a call was started gets `model-attempts.json` (calls started and returned, the round
+  without a reply, stop reason), and the ledger and experience-record steps run for it too; their status files carry
+  the same counts. Until now a run whose first call failed had raw audit files and no summary entry. With no completed
+  round the two builders usually cannot build anything; the status file then says `built: false` with the reason.
+  Report field `model_calls_started`.
+- 记录与检查 (M12) / 调度 (M03), F07, `calibration_bench.py`, `formal_worker.py`, `launch_formal.py`: the calibration
+  report was written with `passed: true` whatever happened. `calibration_bench.outcome`: passed only when every
+  requested plan was run and returned without raising (`plan_errors`, `plans_not_run`, `passed_means`); a refusal or a
+  miss measured inside a plan is still a result. An unknown plan name is refused by the launcher before storage is
+  touched or a run folder is made, and by the bench itself.
+- 模型 (M02) / 调度 (M03), F08, `budget.py`, `round_rules.py`: two wait ledgers. `reply` = waits logged while a model
+  reply is awaited (provider back-off, voided or retried CLI starts); `host` = waits logged at any other time (model
+  load queue, GPU memory during tool execution). Each has its own 3600 s allowance for `--policy-time-counts model`;
+  before, tool waits could use up the single allowance and a later 60 s provider wait inside a 65 s reply counted as 65 s
+  of model time (now 5 s). `--policy-time-counts wall` subtracts exactly what it did (one total of at most 3600 s).
+  `budget-credits.jsonl` rows carry `ledger`; the report carries `budget_credit_reply_s` and
+  `budget_wait_uncredited_s`. Reply waits beyond their allowance still count as policy time (this bounds a run against
+  a provider that never answers) and the report says how many seconds that was.
+- 调度 (M03), F09, `formal_worker.py`: whether a further round can start is read again at every call of a reply.
+  Under `--policy-time-counts wall` the time moves during tool execution; a reply that came back at 59 s of 60 and whose
+  tools ran to 61 s had its `finish_episode` refused with "re-plan" although no round could follow.
+- 仿真与机器人 (M10), F10, `backend_fake.py`: `run_control` does not move after `abort`, on entry or on a later tick.
+  The Isaac backend already checked this; the fake backend is the one used by offline tests.
+- 模型 (M02), F11, `formal_cli.py`: the interface smoke check (`--mode smoke`) with `--no-depth` asked the model to read
+  "all three full depth arrays". **Model-visible text of that check, depth off only:** "Use real CLI Python to read all
+  three RGB images and their calibration files and the robot URDF." With depth on the sentence is unchanged. Task runs
+  (`--mode formal`) never carried this sentence.
+- 记录与检查 (M13), F02, `tools/experience_library.py`, `tools/experience_records.py`: coordinates written in plain
+  words ("table z approximately 0.7655 m", "slot y near -0.188 m"), with scientific notation or as three bare decimals
+  stayed in experience records that said `contains_scene_coordinates: false`. One shared pattern now removes them;
+  structured arguments are cleaned by field name (position, pose, point, pixel, x/y/z ...); the robot's own readings
+  (finger, joint, gripper, control steps) and relative values (lift, offset, error) are kept. What the script cannot
+  judge (a number next to "position", "rim", "height", or a metre value to the millimetre) is not removed and not called
+  clean: the record gets `coordinate_scrub: needs_review` with what was found, and `contains_scene_coordinates: null`.
+  New record fields: `coordinate_scrub` (clean | scrubbed | needs_review | not_applied), `coordinate_scrub_found`.
+  Raw evidence is not touched. Rebuild of formal-82be6815 in a scratch folder: the quoted numbers are gone; 6 of its 14
+  rounds are marked needs_review.
+- 记录与检查 (M13), F03, `tools/experience_records.py`: the source of a refused `run_program` (no program id) and of
+  `compute` stayed in the record. Code is now left out by tool name and field whatever the outcome; a pointer to the
+  raw file and the failure reason stay. Call field `code_left_out`.
+- 记录与检查 (M13, M14), F04, `tools/experience_cards.py`: `check` did not look at titles, at the Chinese text or at
+  the counts in the header. It now checks every output field in both languages for coordinates, scoring words and
+  advice words (Chinese list added: 应该、必须、最好 and others), and compares the header counts with the counts of the
+  records of that kind. The six cards whose wording the user released and the 19 other ways pass unchanged.
+- 记录与检查 (M13), F06, `tools/experience_extract.py`, `tools/experience_library.py`: a file that exists but cannot
+  be read or parsed was treated as empty (a corrupt candidate file meant "nothing to add"; a corrupt `lessons.json` was
+  overwritten with an empty list). A missing file still means a new library; an unreadable one raises `UnreadableFile`
+  and nothing is written. `ingest` reads every candidate file before it writes. Writes of these tools were already
+  atomic (temp file, fsync, replace); the truncated file the review saw came from a test writing directly.
+- 记录与检查 (M13), review section 3, `tools/experience_records.py`: receipts are joined to tool calls by the
+  `action_id` the result names; the control-step count is a fallback and a cross-check (a refused action that used no
+  step could be taken by the call before it). Round numbers come from the history file names; a missing number is
+  listed under `gaps.history` instead of being renumbered away. Fields `receipts_joined_by`, summary counts.
+- **Existing derived records are now out of date** (not rebuilt, not edited): of the 222 records under
+  `experience/records` 10 hold coordinates the new pattern removes and 93 would be marked needs_review; of the 79 records
+  of the six deposit_coin runs, 2 and 25. They still say `contains_scene_coordinates: false`. No experience reaches a
+  model (`--todos-run-memory-hindsight` is still refused at start).
+- Not fixed, by decision: tool execution still blocks the main loop (no UI refresh while a long tool runs; review
+  section 3) - needs work-thread design around Kit. A fake backend handed to the whole tool layer still fails for a
+  missing method; the backend interface is not yet an "any backend" guarantee. M08/M09 known limits unchanged.
+- Checked: offline tests (`test_v0432.py` 16, `test_v0432_experience.py` 12; counts for the main copy in
+  COORDINATION.md); the review's pinch probe re-run on the real action channel; no-model simulator checks listed in
+  COORDINATION.md. The round-loop changes (F05, F08, F09) have offline tests only. Not run with a model.
+
 ## v0.4.31 — 2026-11-15 (the thinking-time limit is not shown to the model)
 
 User, 2026-11-15, on the per-round time note of v0.4.29: "不要跟llm说时间规划，说了也没用。harness自己统计就好了。" The
