@@ -44,6 +44,15 @@ EFFORTS = {'low', 'medium', 'high', 'xhigh', 'max', 'ultra'}
 SERVICE_TIERS = {'fast': 'priority'}
 MAX_INPUT = 64 * 1024 * 1024
 MAX_OUTPUT = 16 * 1024 * 1024
+# v0.4.34: with single-run memory the CLI keeps one conversation file for the whole task run and appends to it every
+# round; each time it shortens its own context it appends the kept history again (about 4 MB a time). Under the 16 MiB
+# limit the kernel killed the CLI (SIGXFSZ, seen by the host as exit code 231) on the second shortening, around round 37.
+MAX_CONVERSATION_FILE = 256 * 1024 * 1024
+
+
+def file_size_limit(job):
+    """Largest file the CLI may write: 16 MiB, or 256 MiB when the run keeps its conversation (single-run memory)."""
+    return MAX_CONVERSATION_FILE if job.get('conversation') else MAX_OUTPUT
 AUTH_FILE = (Path.home() / '.codex/auth.json')
 CODEX_BINARY = Path('/usr/lib/chatgpt/resources/codex')
 UPSTREAM_HOST = 'chatgpt.com'
@@ -786,7 +795,7 @@ def inner_run():
     job = json.loads(Path('/workspace/job.json').read_text())
     assert not Path('/home').exists() and not Path('/run/media').exists()
     assert all(name == 'lo' for _, name in socket.if_nameindex())
-    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_OUTPUT, MAX_OUTPUT))
+    limit = file_size_limit(job); resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
     # V8 reserves a large sparse address cage. Physical RSS is bounded externally.
     resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**4, 4 * 1024**4))
     server = HTTPServer(('127.0.0.1', 0), RelayHandler)
@@ -807,6 +816,8 @@ def inner_run():
         with Path('/workspace/cli-events.jsonl').open('wb') as stdout, Path('/workspace/cli-stderr.txt').open('wb') as stderr:
             result = subprocess.run(argv, input=prompt.encode(), stdout=stdout, stderr=stderr,
                                     timeout=None, check=False, close_fds=True)
+        if result.returncode < 0:   # killed by a signal; say which one (this goes to bootstrap.log, host side only)
+            os.write(2, f'native_cli_killed_by_signal {-result.returncode}\n'.encode())
         return result.returncode
     finally:
         server.shutdown()
