@@ -65,6 +65,14 @@ fourteen were reproduced and are changed here. No task run with a model was made
   of `test_formal.py` build the session the action channel reads since the backend interface (they had failed since
   then). New `test_v0446.py` (49 tests). Deliberate pin changes: class text hash in `test_backend_step7.py`, group
   name in `test_comparison_table.py` and `test_v0440.py`, evaluator calls in `test_v0422.py`.
+- Simulator check, no model, GPU physics named explicitly (added after the tag): `push_T/calibration-e03e8161` and
+  `calibration-71c3180d`, layout 36, `--physics-device cuda:0` (worker log and rigid-body view both say cuda:0), plans
+  `first_moves` and `line_motion`, both arms: 16 first moves and 52 line moves each, none stalled, every status and
+  chosen path as in the CPU bench of v0.4.45 (`calibration-42c3a29f`). Receipts carry `hand_path`: 67 straight, 13 on
+  joint-space paths or detours saying the hand did not stay on the segment. The first run ended `passed` false, exit 2:
+  a test file was committed while it ran, so the closing source check differed (item 05 at work); the second passed.
+  Main tests 483 passed, 1 skipped, also with the temporary folder on the data mount. The two bench runs of v0.4.45
+  were both on CPU physics (the B601 profile's default), not one on each device as written then.
 
 ## v0.4.45 — 2026-11-17 (forearm-wrist self-collision guard refuses at touch, not 0.5 mm before; two reporting fixes)
 
