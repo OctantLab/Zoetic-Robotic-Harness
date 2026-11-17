@@ -229,7 +229,8 @@ def test_each_part_of_the_scoring_structure_is_read_by_its_own_shape():
 def test_an_old_result_is_marked_stale_and_a_missing_evaluation_is_not_known():
     import scoring_explained as se
     parsed = se.read(_evaluation(sequential_groups=[{'conditions': [_row('first', 0., 2334), _row('later', 0., 1972)]}]))
-    assert [e['stale'] for e in parsed['entries']] == [False, True] and parsed['counters_ok'] is True
+    # v0.4.43: a file that carries no counter part does not say there was no counter: not known (it read True until v0.4.42)
+    assert [e['stale'] for e in parsed['entries']] == [False, True] and parsed['counters_ok'] is None
     for broken in (None, {}, {'original_conditions_still_unmet': {'explained': {'error': 'boom'}}}):
         assert se.read(broken)['available'] is False
     partly = se.read(_evaluation(sequential_groups=[{'conditions': [_row('a', 1.)]}], at_the_end_error='boom', triggered=[{'when': 'oops', 'then': []}]))

@@ -1,5 +1,34 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.43 — 2026-11-17 (two points of the Codex re-review of v0.4.42: cross-clause excuse in the position check, triggered counters)
+
+Codex report `collab/handouts/20261117-codex-v0.4.42-八项修复与最新运行复查.md`. Both points were reproduced on main before the
+change. Nothing the experiment model reads is changed. The third point of that report (the model is not told when the CLI
+compacts the conversation) is left as it is: user 2026-11-17, "暂时不用告知，以后说".
+
+- 记录与检查 (M13) `tools/experience_library.py` (R03, a regression of the v0.4.35 fix): a word of the robot's own readings
+  ("gripper", "lift", "error" ...) excused a length when it stood anywhere in the 28 characters before the number, so
+  "Gripper open; table height 0.765 m", "Lift complete; table height 0.765 m" and "Error cleared. Table at 0.765 m" were
+  called clean and passed the card check. The word must now describe the number (`excused()`): same clause (nothing
+  before the last `; . , ! ?` or line break counts) and only filler words between the last such word and the number.
+  "descend", "lower", 下降 join the words for a relative move (not used for a destination: "gripper lowered to 0.84 m"
+  is marked). Measured on the 823 stored experience records of 34 task runs: 10 records newly marked needs_review (among
+  them "Target1 lifts above 0.875 m", "tip height is 0.7835 m"), 1 no longer marked ("descend about 14 mm"). Stored
+  records are not rewritten. Known limit, unchanged: "gripper at 0.84 m" passes as the robot's own.
+- 记录与检查 (M11) `robodojo_generic/backend_isaac_scoring.py` (R05): the readout wrote the counters registered with `query`
+  only. Counters registered with `trigger_query` (pour_by_language, fold_clothes, fold_clothes_random) are now written as
+  `explained.triggered_counters` (when, conditions, mode, allowed, counted); a part that cannot be read is written as
+  `counters_error` / `triggered_counters_error` instead of being left out silently. The original reward was always right;
+  the wrong part was the explanation of what was still missing.
+- 记录与检查 (M14) `tools/scoring_explained.py`, `tools/comparison_table.py` (R05): the reader takes both kinds of counter.
+  `counters_ok` is False when one counter is known to be off its number, True only when both kinds are written and at
+  their number, and None (not known, with `counters_unknown_reason`) when a kind is not written - unless the snapshot at
+  the original tick limit shows the task registers none of that kind. `only_arms_home_missing` is None in that case
+  instead of True. Of the 53 stored model-run evaluations that carry the per-condition readout, 38 show no triggered
+  counter and 15 have no snapshot to tell (they now read not known); of the tasks run so far only fold_clothes registers one.
+- Tests: `test_v0443.py` (the review's probes; the original RewardManager class end to end for a triggered counter short
+  of and over its number); `test_v0435.py`, `test_comparison_table.py`, `test_backend_step7.py` follow the new reading.
+
 ## v0.4.42 — 2026-11-16 (the time limit of a model run is the model's own time; simulated time is not limited by default)
 
 User 2026-11-16: "对于一个任务的计时，总时长限制是模型的总运行时间，模拟、仿真的时间不算在限制里面。" This replaces the

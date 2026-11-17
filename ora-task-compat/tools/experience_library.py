@@ -90,11 +90,34 @@ _PLACE = (r'(?:\b(?:table\w*|desk\w*|counter\w*|support\w*|surface|platform|shel
           r'|桌面|台面|桌子|高度|高)')
 _OWN_WORDS = (r'finger\w*|gripper\w*|jaw\w*|opening|joint\w*|error|toleranc\w*|residual|remaining|within|offset|clearance|short of|'
               r'手指|夹爪|开度|误差|容差|关节')
-_MOVED_WORDS = r'lift\w*|rais\w*|mov\w*|retreat\w*|travel\w*|shift\w*|advanc\w*|back\w*|\bby|抬高|抬起|移动|后退|前进'
+_MOVED_WORDS = r'lift\w*|rais\w*|mov\w*|retreat\w*|travel\w*|shift\w*|advanc\w*|back\w*|descend\w*|lower\w*|\bby|抬高|抬起|移动|后退|前进|下降'
 ROBOT_OWN = re.compile(_OWN_WORDS, re.I)                         # before a destination: only the robot's own readings excuse it
 ROBOT_OWN_OR_MOVED = re.compile(_OWN_WORDS + '|' + _MOVED_WORDS, re.I)
+# v0.4.43 (Codex review 2026-11-17, R03 again). The excuse of v0.4.35 looked for one of those words anywhere in the 28
+# characters before the number, so "Gripper open; table height 0.765 m", "Lift complete; table height 0.765 m" and
+# "Error cleared. Table at 0.765 m" were called clean: the word stood in another clause, or the number described the
+# table and not the gripper. The word must now describe this number: it stands in the same clause (nothing after the
+# last ; . , ! ? or line break before the number counts), and between the last such word and the number there are only
+# filler words ("the", "of", "at", "about", "height" ...). Any other word in between - a thing of the scene, another
+# number, a unit - leaves the length marked for review. Known limit: "gripper at 0.84 m" still passes as the robot's own.
+_CLAUSE_END = re.compile(r'[;；。!?！？\n]|[.,](?=\s)|，')
+_FILLER = re.compile(r'\b(?:a|an|the|of|is|was|are|were|be|at|to|about|approx|approximately|roughly|around|near|nearly|only|just|up|down|now|still|'
+                     r'total|sum|value|reading|reads?|measured|estimated?|height|distance|width|gap|amount|another|further|more|achieved|remained|span|it|them|least|most)\b'
+                     r'|大约|约|为|是|了|[\s:=≈≃~()\[\]"\'_.,-]+', re.I)
+
+
+def excused(words, text, at):
+    """True when one of the robot's own words describes the number that starts at text[at]."""
+    window = text[max(0, at - 28):at]; cut = None
+    for cut in _CLAUSE_END.finditer(window): pass
+    if cut is not None: window = window[cut.end():]
+    last = None
+    for last in words.finditer(window): pass
+    return last is not None and not _FILLER.sub('', window[last.end():]).strip()
+
+
 HINT_RULES = (
-    # (name, pattern, words that excuse the number when they stand in the 28 characters before it)
+    # (name, pattern, words that excuse the number when they describe it: see excused())
     ('axis letter or position word, then a number', _HINT_AXIS_OR_WORD, None),
     ('place or size word, then a length', re.compile(rf'{_PLACE}[^\d\n;；。]{{0,40}}?{_LENGTH}', re.I), ROBOT_OWN_OR_MOVED),
     # 'to' right after a number is the middle of a range ("moved 0.58 to 0.67 m"), not a destination
@@ -116,8 +139,7 @@ class _Hints:
         for _, pattern, excuse in HINT_RULES:
             for match in pattern.finditer(text):
                 if excuse is not None:
-                    at = match.start('n')
-                    if excuse.search(text[max(0, at - 28):at]): continue
+                    if excused(excuse, text, match.start('n')): continue
                 hits.setdefault(match.start(), match)
         return iter(hits[k] for k in sorted(hits))
 

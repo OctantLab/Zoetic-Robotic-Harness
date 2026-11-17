@@ -13,8 +13,9 @@ HERE = Path(__file__).resolve().parent
 #: sha256 of the class text. Through v0.4.20 this was the text as it stood in formal_execution.py at harness-v0.4.18
 #: (65250820bb25..., moved without a change). v0.4.21 changed two things on purpose (Codex review F8): the first-met tick
 #: counts triggered condition groups too, and the readout says so. v0.4.22 adds the per-condition readout (explained).
+#: v0.4.43 writes the counters registered with trigger_query (Codex review 2026-11-17, R05).
 #: The pin now guards against unintended edits.
-MOVED_CLASS_SHA256 = '6828f12cdfb1597901c9f387129ebfffdae737919bad23b850cebe3fd79e6887'
+MOVED_CLASS_SHA256 = '5578cba4e5724a1395597e84da019f107584364444b4cd78c0cb26fc377ff09d'
 
 
 def world(groups=2, limit=5):

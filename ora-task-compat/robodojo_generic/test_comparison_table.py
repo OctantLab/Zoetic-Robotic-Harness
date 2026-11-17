@@ -10,7 +10,8 @@ def _run(tmp_path, conditions, reward):
     (run/'config.json').write_text(json.dumps({'task': 't', 'layout_id': 1, 'depth_camera': False, 'model_backends': 'disabled'}))
     (run/'trial-report.json').write_text(json.dumps({'termination': 'policy_declaration', 'model_calls': 2, 'elapsed_model_s': 10.}))
     (run/'private-offline-evaluation.json').write_text(json.dumps({'original_reward': [reward], 'original_conditions_still_unmet': {'explained': {
-        'sequential_groups': [{'conditions': [{'condition': f'{name} {{}}', 'last_value': value} for name, value in conditions]}]}}}))
+        'sequential_groups': [{'conditions': [{'condition': f'{name} {{}}', 'last_value': value} for name, value in conditions]}],
+        'counters': [], 'triggered_counters': []}}}))       # both kinds of counter written, none registered (as a host from v0.4.43 writes it)
     (run/'ledger'/'index.json').write_text(json.dumps({'totals': {'requests': 3, 'tokens': {'input_tokens': 2000000}}}))
     (run/'private-tool-calls.jsonl').write_text('\n'.join(json.dumps({'tool': t, 'status': 'ok'}) for t in ('observe', 'scene_truth', 'mark_point')))
     for i, text in enumerate(('none', 'partly: moved, not at the target')):

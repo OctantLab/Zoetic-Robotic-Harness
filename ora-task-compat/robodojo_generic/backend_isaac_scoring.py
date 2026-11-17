@@ -178,7 +178,13 @@ class OfflineEvaluation:
             try:out['at_the_end']=[[explain(c) for c in group] for group in self.reward.final_check_list[0]]
             except Exception as exc:out['at_the_end_error']=repr(exc)[:160]
             try:out['counters']=[{'conditions':[explain(c) for c in q[0]],'allowed':q[1],'counted':q[2]} for q in self.reward.query_list[0]]
-            except Exception:pass
+            except Exception as exc:out['counters_error']=repr(exc)[:160]
+            # v0.4.43 (Codex review 2026-11-17, R05): counters registered with trigger_query (pour_by_language, fold_clothes,
+            # fold_clothes_random) were not written. A reader then saw no counter at all and reported "counters satisfied,
+            # only the arms are not home" although the manager gave reward 0 for a triggered counter off its number.
+            # An entry of trigger_query_list is (when, conditions, mode, previous state, allowed, counted).
+            try:out['triggered_counters']=[{'when':[explain(c) for c in q[0]],'conditions':[explain(c) for c in q[1]],'mode':str(q[2]),'allowed':q[4],'counted':q[5]} for q in self.reward.trigger_query_list[0]]
+            except Exception as exc:out['triggered_counters_error']=repr(exc)[:160]
             return out
         try:
             # The original conditions were registered once at reset and are evaluated (and removed when met) on every native
@@ -210,7 +216,8 @@ class OfflineEvaluation:
             'environment_success_flag':bool(self.env.success[0]) if hasattr(self.env,'success') else None,
             'evaluator_readout':'v0.4.2: conditions are not re-registered before the final read; v0.4.8: first-met tick and original limit recorded; '
                 'v0.4.21: the first-met tick counts ordinary and triggered condition groups (final-check groups are read only at the end); '
-                'v0.4.22: original_conditions_still_unmet.explained lists every remaining condition with the manager\'s own last result. '
+                'v0.4.22: original_conditions_still_unmet.explained lists every remaining condition with the manager\'s own last result '
+                '(v0.4.43: also the counters registered with trigger_query, as triggered_counters). '
                 'v0.4.23: first_tick_all_condition_groups_met is the first tick with no sequential or triggered group left; counters and '
                 'end-only conditions are not part of it. met_within_original_tick_limit is decided from the manager\'s state on the tick '
                 'the original limit was reached (state_at_original_tick_limit) and is null when that state cannot decide it; '

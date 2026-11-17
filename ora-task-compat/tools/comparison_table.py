@@ -51,7 +51,7 @@ def conditions(evaluation):
             'held_at_last_evaluation': e['held'], 'evaluated': e['evaluated'], 'first_tick_positive': e['first_tick_positive'],
             'last_tick_evaluated': e['last_tick_evaluated'], 'stale': e['stale'],
             **({'allowed': e['allowed'], 'counted': e['counted']} if 'allowed' in e else {})} for e in parsed['entries']]
-    return out, (None if parsed['available'] else parsed['reason']), parsed['errors'], parsed['counters_ok']
+    return out, (None if parsed['available'] else parsed['reason']), parsed['errors'], parsed['counters_ok'], parsed.get('counters_unknown_reason')
 
 
 def self_checks(run):
@@ -81,8 +81,8 @@ def row(run):
     run = Path(run); config = _json(run/'config.json', {}); report = _json(run/'trial-report.json', {})
     evaluation = _json(run/'private-offline-evaluation.json', {}); ledger = (_json(run/'ledger'/'index.json', {}) or {}).get('totals') or {}
     evaluation = evaluation if isinstance(evaluation, dict) else {}
-    listed, unknown, unreadable, counters_ok = conditions(evaluation if (run/'private-offline-evaluation.json').is_file() else None)
-    deciding = [c for c in listed if c['where'] != 'counters']       # counters limit how often something may happen; they are listed apart
+    listed, unknown, unreadable, counters_ok, counters_why = conditions(evaluation if (run/'private-offline-evaluation.json').is_file() else None)
+    deciding = [c for c in listed if c['where'] not in scoring_explained.COUNTER_PARTS]       # counters limit how often something may happen; they are listed apart
     unmet = [c['condition'] for c in deciding if c['held_at_last_evaluation'] is not True]
     never = [c['condition'] for c in deciding if not c['evaluated']]
     home = [c for c in deciding if c['names'] and all(n == HOME for n in c['names'])]
@@ -110,9 +110,10 @@ def row(run):
                                  'object_conditions_not_held': objects_not_held if known else None,
                                  'arms_home_not_held': bool(home_not_held) if known else None,
                                  # a counter off its allowed number makes the original reward 0 whatever the conditions say
-                                 'counters_ok': counters_ok if known else None,
-                                 'only_arms_home_missing': (bool(home_not_held) and not objects_not_held and counters_ok is True) if known else None,
-                                 'counters': [c for c in listed if c['where'] == 'counters'] if known else None,
+                                 # v0.4.43: None (not known) when a kind of counter is not written in the file; triggered counters are read too
+                                 'counters_ok': counters_ok if known else None, 'counters_unknown_reason': counters_why if known else None,
+                                 'only_arms_home_missing': (False if (objects_not_held or not home_not_held or counters_ok is False) else (True if counters_ok is True else None)) if known else None,
+                                 'counters': [c for c in listed if c['where'] in scoring_explained.COUNTER_PARTS] if known else None,
                                  'first_tick_all_met': evaluation.get('first_tick_all_condition_groups_met'),
                                  'original_tick_limit': evaluation.get('original_tick_limit'), 'applied_tick_limit': evaluation.get('applied_tick_limit'),
                                  'met_within_original_tick_limit': evaluation.get('met_within_original_tick_limit'),
@@ -160,6 +161,7 @@ def write(runs, out):
                               'a run in which every condition held has no condition listed at the end',
                               '"not known" / null: the evaluation file is missing or a part of it could not be read; it does not mean nothing was left',
                               'a lone condition holds at 1 or more, a member of an either-or above 0, as in the original manager; counters are listed apart',
+                              'only_arms_home_missing is null when the file does not say whether every counter stood at its number (files before v0.4.43 do not carry the triggered counters)',
                               'stale: the manager stops at the first condition of a group that fails, so a later condition keeps an older result; stale marks an entry last evaluated before the newest tick in the file',
                               'self check counts the first word the model wrote in previous_step_check; it is the model\'s own statement, not a measurement']}
     for name, text in (('comparison-table.json', json.dumps(data, indent=1, ensure_ascii=False)), ('comparison-table.md', markdown(rows))):
