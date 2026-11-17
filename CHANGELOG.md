@@ -23,8 +23,13 @@ the joint-space or wrist-detour fallback.
   distance (`collision_evidence`). Candidates beyond the nearest two were never checked but were counted under
   `self_collision_path` in `candidate_rejections` (so a hop could show 22 self-collisions); they are counted as
   `not_screened`. Both are fields of results the model reads; no sentence is changed.
-- Tests: `test_v0445.py`. Simulator check on the no-model bench (`first_moves`, `line_motion`): see the next entry or
-  COORDINATION.md; not done at the time of this commit.
+- Tests: `test_v0445.py`.
+- Simulator check, no model (added after the tag): `push_T/calibration-3701d683` and `calibration-42c3a29f`, layout 36,
+  plans `first_moves` and `line_motion`, both arms, 64 moves each. No move stalled. The eight first moves that hit
+  link3/link5 in v0.4.1 end exactly as in the baseline `push_T/calibration-ffebe4dd` (v0.4.21). The deliberately
+  unreachable move is still stopped by the link3/link5 guard (hull overlap 0.04 to 0.07 mm at the next hop) and the arm
+  did not stall on the way there (4 cases). That is the only move of the bench that runs along this pair: a small sample.
+  The bench runs have no motion timeline, so no review video could be made; their frames are kept.
 
 ## v0.4.44 — 2026-11-17 (scene read tools renamed; a second reading of the result without arms-home)
 
