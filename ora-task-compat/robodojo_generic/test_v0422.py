@@ -118,15 +118,21 @@ def test_task_time_limit_follows_the_chosen_rule():
     assert multiple['applied_ticks'] == 1200 and multiple['rule'] == 'multiple' and multiple['deviation_from_original_episode_length']
 
 
-def test_model_runs_get_four_times_the_original_budget_unless_told_otherwise():
-    """User 2026-11-13: the original budget was set for one-action-per-tick policies; model runs default to 4x, host modes keep it."""
+def test_model_runs_have_no_simulated_time_limit_unless_told_otherwise():
+    """User 2026-11-16: the total time limit of a task run is the model's own running time; simulated time is not part of it.
+    (v0.4.22 to v0.4.41, user 2026-11-13: model runs defaulted to 4x the original budget.) Host modes keep the original budget."""
     import limits
-    assert limits.MODEL_RUN_DEFAULT_FACTOR == 4.0
+    assert limits.MODEL_RUN_DEFAULT == 'none' and limits.MODEL_RUN_DEFAULT_FACTOR == 4.0
     source = (HERE / 'launch_formal.py').read_text()
-    assert "'%gx'%_limits.MODEL_RUN_DEFAULT_FACTOR if args.mode in _limits.POLICY_MODEL_MODES and args.native_step_limit_scale==1.0 else 'robodojo'" in source
+    assert "(_limits.MODEL_RUN_DEFAULT if args.mode in _limits.POLICY_MODEL_MODES and args.native_step_limit_scale==1.0 else 'robodojo')" in source
     assert "p.add_argument('--task-time-limit',default=None" in source
-    told = limits.sentence(session(task_time_limit={'rule': 'multiple', 'factor': 4.0}))
-    assert 'Task budget: 1200 ticks (48 s of robot motion), set for this run; the original RoboDojo limit for this task (300 ticks) is not applied.' in told
+    assert "p.add_argument('--policy-time-limit-s',type=int,default=3600" in source
+    assert "p.add_argument('--policy-time-counts',choices=('model','wall'),default='model'" in source
+    told = limits.sentence(session(task_time_limit={'rule': 'none'}))
+    assert 'Task budget: none (the original RoboDojo limit for this task, 300 ticks, is not applied in this run).' in told
+    assert 'When the budget is used up' not in told
+    earlier = limits.sentence(session(task_time_limit={'rule': 'multiple', 'factor': 4.0}))
+    assert 'Task budget: 1200 ticks (48 s of robot motion), set for this run; the original RoboDojo limit for this task (300 ticks) is not applied.' in earlier
 
 
 def test_the_model_is_told_which_limits_apply(clean):

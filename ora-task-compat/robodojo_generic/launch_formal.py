@@ -59,7 +59,7 @@ def main():
     p.add_argument('--base-offset',default=None,help='B601 cell layout: "inward,forward,up" metres added to both robot bases (inward = toward the table centre line, forward = +y away from the robot side edge, up = pedestal height). Default: the robot profile value, else the upstream ARX placement')
     p.add_argument('--scene-truth-todos',action='store_true',help='oracle runs: also offer scene_truth_todos (scene USD, every mesh, physics properties, layout, asset metadata and the task definition source in the policy workspace)')
     p.add_argument('--no-program-tool',action='store_true',help='v0.4: do not offer run_program')
-    p.add_argument('--task-time-limit',default=None,help="simulated robot-motion time the task may use: 'robodojo' = the task's original limit (its own number of 0.04 s ticks), '<N>x' = N times that limit, a number of seconds, or 'none'. Default: 4x in the modes that call a policy model (formal, smoke), robodojo in the host modes. The model is told which applies; the private readout records whether the task was done within the original limit")
+    p.add_argument('--task-time-limit',default=None,help="simulated robot-motion time the task may use: 'robodojo' = the task's original limit (its own number of 0.04 s ticks), '<N>x' = N times that limit, a number of seconds, or 'none'. Default from v0.4.42: none in the modes that call a policy model (formal, smoke) - the time limit of such a run is the model's own time, --policy-time-limit-s, and simulated time is not limited (user 2026-11-16; v0.4.22 to v0.4.41 used 4x); robodojo in the host modes. The model is told which applies; the private readout records whether the task was done within the original limit")
     p.add_argument('--self-check-report',action='store_true',help='report format with three more fields per round (target, target_state, previous_step_check: whether the criterion the model itself wrote last round was met). This is the default since v0.4.30 (user 2026-11-15); the flag is kept so that earlier command lines still work')
     p.add_argument('--no-self-check-report',action='store_true',help='the seven-field report of v0.4.26 and earlier (and the default of v0.4.27-v0.4.29); use it to pair a run with one of those')
     p.add_argument('--no-experience-records',action='store_true',help='do not write the experience records of this task run (one record per round in eight parts, host file under experience-records/; written after the run from its own records, never shown to the model)')
@@ -167,7 +167,7 @@ def main():
     config['native_step_limit_scale']=float(args.native_step_limit_scale)
     import limits as _limits
     given=args.task_time_limit is not None
-    limit=str(args.task_time_limit).strip().lower() if given else ('%gx'%_limits.MODEL_RUN_DEFAULT_FACTOR if args.mode in _limits.POLICY_MODEL_MODES and args.native_step_limit_scale==1.0 else 'robodojo')
+    limit=str(args.task_time_limit).strip().lower() if given else (_limits.MODEL_RUN_DEFAULT if args.mode in _limits.POLICY_MODEL_MODES and args.native_step_limit_scale==1.0 else 'robodojo')
     if limit in ('robodojo','none'):config['task_time_limit']={'rule':limit}
     elif limit.endswith('x'):
         factor=float(limit[:-1])

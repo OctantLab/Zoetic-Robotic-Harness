@@ -1,5 +1,23 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.42 — 2026-11-16 (the time limit of a model run is the model's own time; simulated time is not limited by default)
+
+User 2026-11-16: "对于一个任务的计时，总时长限制是模型的总运行时间，模拟、仿真的时间不算在限制里面。" This replaces the
+default of 2026-11-13 (4x the original tick budget in model runs). Not used by any model run yet.
+
+- 调度 (M01) `launch_formal.py`, `limits.py`: in the modes that call a policy model (formal, smoke) `--task-time-limit`
+  now defaults to `none` (`limits.MODEL_RUN_DEFAULT`); v0.4.22-v0.4.41 defaulted to `4x`. The total time limit of such a
+  run is `--policy-time-limit-s` (default 3600 s), which since v0.4.29 counts only the time the host waits for the
+  model's replies (`--policy-time-counts model`). Host modes (no model) keep the original RoboDojo budget.
+- What the model reads: the existing sentence for `none` ("Task budget: none (the original RoboDojo limit for this task,
+  N ticks, is not applied in this run).") - the same sentence the `--run-all-rounds` runs of batch space3-r2 got. No new
+  wording. The thinking time is still not shown to the model.
+- Unchanged: simulated time and ticks are still recorded; the private readout still records whether the task was done
+  within the original limit; the deadline of one action, `run_program` limits and the 40-round limit stay.
+  `--run-all-rounds` still removes the thinking-time limit as well.
+- To pair a run with v0.4.22-v0.4.41 runs that used the old default, give `--task-time-limit 4x`.
+- Test: `test_v0422.py::test_model_runs_have_no_simulated_time_limit_unless_told_otherwise` replaces the 4x pin.
+
 ## v0.4.41 — 2026-11-16 (comparison table reads runs with a request whose usage is unknown)
 
 - 记录与检查 (M13) `tools/comparison_table.py`: a run in which one request returned no usage has `'unknown'` token totals

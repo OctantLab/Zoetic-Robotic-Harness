@@ -14,8 +14,10 @@ Nothing here is a scoring or completion condition.
 TICK_S = .04
 NO_LIMIT_TICKS = 2_000_000      # 'none': about 22 hours of simulated motion; the round and wall-time limits end a run long before
 POLICY_MODEL_MODES = ('formal', 'smoke')     # launcher modes in which a policy model is called (v0.4.23, Codex review R7)
-MODEL_RUN_DEFAULT_FACTOR = 4.0  # user 2026-11-13: task runs with a policy model get 4x the original budget unless told otherwise;
-                                # the private readout still records whether the task was done within the original limit
+MODEL_RUN_DEFAULT_FACTOR = 4.0  # the default of v0.4.22 to v0.4.41 (user 2026-11-13); give --task-time-limit 4x to pair a run with those versions
+MODEL_RUN_DEFAULT = 'none'      # user 2026-11-16: the total time limit of a task run is the model's own running time
+                                # (--policy-time-limit-s); simulated time is not part of the limit. The private readout still
+                                # records whether the task was done within the original limit
 
 
 def resolve(config, original_ticks):
