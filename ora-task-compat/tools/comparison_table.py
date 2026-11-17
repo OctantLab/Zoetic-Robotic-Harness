@@ -93,6 +93,10 @@ def row(run):
     measure = spatial_measure.measure(run)['summary'] if (run/'private-physics.jsonl.gz').is_file() else None
     reward = evaluation.get('original_reward'); reward = reward[0] if isinstance(reward, list) and reward else reward
     tokens = ledger.get('tokens') or {}
+    # v0.4.41: a run with a request whose usage never came back has 'unknown' totals in the ledger and the sum of the
+    # known requests beside it; the table then carries that sum as a lower bound (it raised on such runs before).
+    lower = tokens.get('known_sum') if isinstance(tokens.get('known_sum'), dict) else None
+    count = lambda key: tokens.get(key) if isinstance(tokens.get(key), (int, float)) else (lower or {}).get(key)
     return {'task': config.get('task'), 'layout_id': config.get('layout_id'), 'run': run.name, 'group': group(config),
             'harness_release': config.get('harness_release') or report.get('harness_release'), 'finished': bool(report),
             'switches': {'depth_camera': config.get('depth_camera', True), 'privileged_scene_info': bool(config.get('privileged_scene_info')),
@@ -114,8 +118,9 @@ def row(run):
                                  'met_within_original_tick_limit': evaluation.get('met_within_original_tick_limit'),
                                  'control_ticks_used': evaluation.get('private_steps_at_end')},
             'cost': {'termination': report.get('termination'), 'rounds': rounds, 'model_calls': report.get('model_calls'),
-                     'requests': ledger.get('requests'), 'commands': ledger.get('commands'), 'input_tokens': tokens.get('input_tokens'),
-                     'cached_input_tokens': tokens.get('cached_input_tokens'), 'output_tokens': tokens.get('output_tokens'),
+                     'requests': ledger.get('requests'), 'commands': ledger.get('commands'), 'input_tokens': count('input_tokens'),
+                     'cached_input_tokens': count('cached_input_tokens'), 'output_tokens': count('output_tokens'),
+                     'tokens_are_lower_bound': bool(lower) and not isinstance(tokens.get('input_tokens'), (int, float)), 'requests_without_usage': tokens.get('rows_without_numbers') if lower else 0,
                      'model_seconds': report.get('elapsed_model_s'), 'wall_seconds': report.get('elapsed_wall_s')},
             'tools': {'calls': names, 'status': status, 'depth_tools': None if names is None else sum(names.get(n, 0) for n in DEPTH_TOOLS),
                       'scene_truth': None if names is None else names.get('scene_truth', 0)},
@@ -141,7 +146,7 @@ def markdown(rows):
                  'not known' if s['object_conditions_not_held'] is None else (', '.join(s['object_conditions_not_held']) or 'none'),
                  _n(s['arms_home_not_held']), _n(s['reward'], 1), _n(s['met_within_original_tick_limit']),
                  f"{_n(s['control_ticks_used'])} / {_n(s['original_tick_limit'])}", c['rounds'], _n(c['requests']),
-                 _n(None if c['input_tokens'] is None else c['input_tokens']/1e6, 2), _n(c['model_seconds']), _n(t['depth_tools']), _n(t['scene_truth']),
+                 ('>=' if c.get('tokens_are_lower_bound') else '') + _n(None if c['input_tokens'] is None else c['input_tokens']/1e6, 2), _n(c['model_seconds']), _n(t['depth_tools']), _n(t['scene_truth']),
                  _n(m.get('closes')), _n(m.get('closes_after_which_an_object_rose')), _n(None if first is None else first*1000., 1),
                  ' '.join(f'{k}:{v}' for k, v in sorted(r['self_check_first_word'].items())) or '-']
         lines.append('| ' + ' | '.join(str(x) for x in cells) + ' |')

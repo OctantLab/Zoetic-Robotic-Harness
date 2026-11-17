@@ -1,5 +1,12 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.41 — 2026-11-16 (comparison table reads runs with a request whose usage is unknown)
+
+- 记录与检查 (M13) `tools/comparison_table.py`: a run in which one request returned no usage has `'unknown'` token totals
+  in its ledger; the table tool divided that string and raised. It now takes the ledger's sum of the known requests,
+  marks it as a lower bound (`tokens_are_lower_bound`, `requests_without_usage`; `>=` in the markdown). Found on batch
+  space3-r2 (`fill_egg_holder/formal-2e41dce0`, `formal-094497f9`).
+
 ## v0.4.40 — 2026-11-16 (spatial guidance added; required reading removed; scene read text reworded)
 
 User decisions 2026-11-16. Not used by any model run yet.
