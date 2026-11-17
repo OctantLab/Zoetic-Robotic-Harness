@@ -70,7 +70,7 @@ MOVED_MM = 5.0
 
 TOOL_ZH = {
     "move_pose": "移动到指定位姿", "move_to": "移动到指定位置", "set_gripper": "夹爪开合", "rotate_wrist": "转动手腕",
-    "wait_ticks": "原地等待", "wait": "原地等待", "scene_truth": "读取场景真值", "reach_map": "查询能否够到",
+    "wait_ticks": "原地等待", "wait": "原地等待", "scene_truth": "直接读取仿真器里的物体位姿", "scene_read": "直接读取仿真器里的物体位姿", "scene_read_all": "导出仿真器里的完整场景", "scene_truth_todos": "导出仿真器里的完整场景", "reach_map": "查询能否够到",
     "geometry_query": "从图像量位置", "action_query": "查询动作结果", "observe": "重新拍照观察",
     "finish_episode": "宣告结束", "report_issue": "报告问题", "vision_ground": "按文字找物体（SAM3）",
     "vision_segment": "按点分割物体（SAM3）", "grasp_plan": "生成抓取方案（抓取模型）", "grasp_execute": "执行抓取方案",
@@ -618,7 +618,7 @@ def args_text(name, a):
             return s
         if name == "action_query":
             return "动作 …" + str(a.get("action_id", ""))[-6:]
-        if name == "scene_truth" and isinstance(a.get("labels"), list):
+        if name in ("scene_truth", "scene_read") and isinstance(a.get("labels"), list):
             return "只问这些物体：" + "、".join(clip(x, 40) for x in a["labels"][:12]) + ("…" if len(a["labels"]) > 12 else "")
         if name == "finish_episode":
             return f"宣告：{a.get('declaration')}。理由：{clip(a.get('reason'), 600)}"
@@ -642,8 +642,8 @@ def result_text(name, res):
         why = tr.get("reason") or tr.get("message") or tr.get("code") or ""
         return "被拒绝，没有执行" + (f"：{clip(why, 160)}" if why else ""), True
     try:
-        if name == "scene_truth":
-            return f"返回了 {len(res.get('objects') or [])} 个物体的真实位置", False
+        if name in ("scene_truth", "scene_read"):
+            return f"返回了 {len(res.get('objects') or [])} 个物体在仿真器里的位姿", False
         if name == "reach_map":
             pts = res.get("points") or []
             ok = sum(1 for p in pts if isinstance(p, dict) and p.get("admitted"))
@@ -935,6 +935,18 @@ def build_header(run: Path, rounds, actions, notes):
         rw_txt += "；原版终局条件：" + ("满足" if fc else "未满足")
     if ev.get("error"):
         rw_txt += f"；评估报错：{clip(ev['error'], 100)}"
+    # v0.4.44（用户 2026-11-17）：宿主的第二种读法，和原版评分并列，不替代它；模型看不到
+    sentence = ev.get("task_sentence_readout") if isinstance(ev.get("task_sentence_readout"), dict) else None
+    if sentence is None:
+        sentence_txt = "没有记录（这次任务运行早于 harness-v0.4.44）"
+    else:
+        held = sentence.get("held")
+        sentence_txt = {True: "完成", False: "未完成"}.get(held, "不确定")
+        missing = sentence.get("conditions_not_held") or []
+        if missing:
+            sentence_txt += "；没满足：" + "、".join(clip(x, 60) for x in missing[:6]) + ("…" if len(missing) > 6 else "")
+        if held is None and sentence.get("not_known_because"):
+            sentence_txt += "；原因：" + clip("；".join(str(x) for x in sentence["not_known_because"]), 160)
     toks = [r["tok"]["total"] for r in rounds if r.get("tok")]
     partial = sum(1 for r in rounds if r.get("tok") and r["tok"].get("partial"))
     with_call = [r for r in rounds if r.get("hasCall")]
@@ -952,7 +964,7 @@ def build_header(run: Path, rounds, actions, notes):
     head = [["种子", seed_txt], ["机器人", robot_txt], ["模型", model_txt], ["感知设置", percep]]
     if tool_bits:
         head.append(["工具与框架", "，".join(tool_bits)])
-    head += [["结束原因", term_txt], ["轮次", rounds_txt], ["原版奖励（非官方）", rw_txt]]
+    head += [["结束原因", term_txt], ["轮次", rounds_txt], ["原版奖励（非官方）", rw_txt], ["不算手臂回原位（宿主判定）", sentence_txt]]
     if cost:
         head.append(["开销", "；".join(cost)])
     return {"task": str(task), "runId": run.name, "instruction": ins.get("instruction"), "head": head, "declared": declared,

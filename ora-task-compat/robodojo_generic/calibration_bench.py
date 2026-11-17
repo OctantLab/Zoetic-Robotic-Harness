@@ -799,10 +799,10 @@ class Bench:
 
     def plan_truth_todos(self, arms):
         """scene_truth_todos export check: files written, mesh sizes of the gauge blocks against their known dimensions, resting height against the table."""
-        t0 = time.monotonic(); r = self.call('scene_truth_todos', {}, inner=True); first = time.monotonic() - t0
-        t0 = time.monotonic(); r2 = self.call('scene_truth_todos', {}, inner=True); second = time.monotonic() - t0
+        t0 = time.monotonic(); r = self.call('scene_read_all', {}, inner=True); first = time.monotonic() - t0
+        t0 = time.monotonic(); r2 = self.call('scene_read_all', {}, inner=True); second = time.monotonic() - t0
         if r.get('bench_exception'): return {'error': r['bench_exception']}
-        folder = self.t.publisher.public/'task'/'scene_truth_todos'
+        folder = self.t.publisher.public/'task'/'scene_read_all'
         files = sorted(str(p.relative_to(folder)) + f' ({p.stat().st_size} B)' for p in folder.rglob('*') if p.is_file())
         rows = []
         for o in r.get('objects', []):

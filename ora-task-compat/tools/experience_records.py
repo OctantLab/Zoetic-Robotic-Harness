@@ -67,7 +67,7 @@ ALLOWED = ('config.json', 'task-instruction.json', 'public/history/', 'public/ob
 KIND = {'grasp_and_verify': '夹取', 'surface_pinch': '夹取', 'carry_to': '搬运', 'place_and_release': '放下', 'observe': '观察',
         'move_pose': '移动', 'move_to': '移动', 'rotate_wrist': '转手腕', 'rotate_pitch': '转手腕', 'set_gripper': '开合夹爪',
         'recover_pose': '回到之前或原位', 'wait_ticks': '等待', 'end_turn': '结束回合', 'finish_episode': '声明结束',
-        'mark_point': '量图', 'geometry_query': '量图', 'align_plan': '量图', 'compute': '计算', 'scene_truth': '查空间坐标',
+        'mark_point': '量图', 'geometry_query': '量图', 'align_plan': '量图', 'compute': '计算', 'scene_truth': '查空间坐标', 'scene_read': '查空间坐标',
         'vision_ground': '找物体', 'vision_segment': '找物体', 'grasp_plan': '抓取规划', 'grasp_execute': '夹取', 'reach_map': '查够得着范围'}
 BRIEF = ('execution_status', 'failure_code', 'failure_stage', 'reached', 'grip_state', 'lift_requested_m', 'lift_achieved_m', 'finger_sum_m',
          'holding_estimate', 'gripper_opened', 'released', 'retreated', 'remaining_m', 'error_xyz_m', 'within_tolerance', 'tolerance_m',

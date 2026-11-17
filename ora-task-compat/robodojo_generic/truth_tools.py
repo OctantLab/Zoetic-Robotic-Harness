@@ -1,20 +1,29 @@
-"""Privileged scene-truth tool (user-requested oracle experiment, 2026-11-06).
+"""Scene read tools: the model reads the simulator directly (user request 2026-11-06).
 
-Exposes live Isaac Sim ground truth to the policy: every scene object's pose,
-asset geometry/functional metadata (with functional points transformed to
-world), layout records, articulation joint states, table and robot bases.
-Original task reward/success is NOT exposed. Enabled only by the
-`privileged_scene_info` config flag; ordinary runs keep the isolation rules.
+Coordinates-open mode (`privileged_scene_info`): every scene object's pose, asset
+geometry/functional metadata (with functional points transformed to world), layout
+records, articulation joint states, table and robot bases. Full-information
+feasibility test (`scene_truth_todos` on top): the scene files, meshes, physics
+properties and the task definition source as well. The live reward / success state
+is NOT exposed. Sensor-only runs do not get these tools.
+
+Names (user 2026-11-17, harness-v0.4.44): the model sees the tools as `scene_read` and
+`scene_read_all` and the export folder as /task/scene_read_all/. Until v0.4.43 they
+were `scene_truth`, `scene_truth_todos` and /task/scene_truth_todos/. Function names,
+config keys and launch switches keep their old spelling.
 """
 import json
 import numpy as np
 from scipy.spatial.transform import Rotation
 
 MAX_META_CHARS = 6000
+TOOL = 'scene_read'             # the name the model sees; 'scene_truth' until v0.4.43
+TOOL_ALL = 'scene_read_all'     # 'scene_truth_todos' until v0.4.43
+OLD_NAMES = {'scene_truth': TOOL, 'scene_truth_todos': TOOL_ALL}     # for readers of older task runs
 
 
 def definitions(definition):
-    return [definition('scene_truth', 'Reads the simulator directly. For every scene object it returns the current pose '
+    return [definition(TOOL, 'Reads the simulator directly. For every scene object it returns the current pose '
                        '(position in metres, quaternion wxyz, episode frame), bounding boxes (corner points and extents), the layout record, '
                        'and joint names and positions for articulated objects; it also returns the table surface height and the robot base poses. '
                        'Where the asset defines marked points, they are returned in local and world coordinates. Which points an asset defines '
@@ -95,7 +104,7 @@ def require_truth_access(session, host_bench=False):
     """v0.4.9 runtime guard: scene truth is read only in a truth run (`privileged_scene_info`) or by a host bench that has
     no policy model (calibration, device benches). Anything else is a leak of hidden scene state and stops the caller."""
     if session.config.get('privileged_scene_info') or host_bench: return
-    raise SceneTruthNotAllowed('scene_truth called in a run without privileged_scene_info (not a truth run, not a host bench)')
+    raise SceneTruthNotAllowed('scene read called in a run without privileged_scene_info (not a coordinates-open run, not a host bench)')
 
 
 def scene_truth(session, args, *, host_bench=False):
@@ -172,21 +181,21 @@ def scene_truth(session, args, *, host_bench=False):
 # policy's workspace; the tool returns an index plus measured sizes. Live reward / success state
 # is still not reported.
 # ---------------------------------------------------------------------------------------------
-TODOS_DIR = 'scene_truth_todos'
+TODOS_DIR = TOOL_ALL            # /task/scene_read_all/ ; 'scene_truth_todos' until v0.4.43
 TODOS_MAX_GROUP_VERTICES = 4_000_000
 TODOS_MAX_USDA_BYTES = 256 << 20
 
 
 def todos_definitions(definition):
-    return [definition('scene_truth_todos', 'PRIVILEGED SIMULATOR TRUTH, COMPLETE (oracle experiment). Everything scene_truth returns, plus '
-                       'the actual geometry and scene description, written as files under /task/scene_truth_todos/ that your CLI can read: '
+    return [definition(TOOL_ALL, f'The complete simulator description of the scene. Everything {TOOL} returns, plus '
+                       f'the actual geometry and scene description, written as files under /task/{TODOS_DIR}/ that your CLI can read: '
                        'scene.usda (the whole flattened simulator stage) and objects/<label>.usda (each object subtree); '
                        'meshes/<label>.npz for every scene object, the table, room and robot (keys: vertices_m float32 N x 3 in the '
                        'object root frame with scale applied, faces int32 M x 3, mesh_index per face, plus meshes/<label>.json naming each '
                        'mesh, whether it is a collider, its collision approximation and analytic shapes); per object the measured mesh '
                        'bounding box (object frame and world), lowest and highest world z, mass, centre of mass, friction and restitution '
                        'of bound physics materials, contact offsets and joints; the layout record file, the full asset metadata and the '
-                       'task definition source (which contains the original success conditions). Asset metadata sizes in scene_truth can '
+                       f'task definition source (which contains the original success conditions). Asset metadata sizes in {TOOL} can '
                        'differ from the real mesh: prefer the measured mesh values. Static files are written once; poses are refreshed on '
                        'every call. The live reward / success state is not reported. Does not advance physics.',
                        {'labels': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional subset of object labels for the returned summary; files always cover everything.'},
@@ -465,7 +474,7 @@ def scene_truth_todos(session, public_root, args, task_source_root=None):
             origin = [float(x) for x in np.asarray(_arr(env.scene_manager.env_origins[0]), float)[:3]]
         except Exception: origin = [0., 0., 0.]
         static['env_origin_stage_m'] = origin
-        static['frames'] = ('object poses in scene_truth and below are episode-local (stage position minus env_origin_stage_m), metres, quaternion wxyz. '
+        static['frames'] = (f'object poses in {TOOL} and below are episode-local (stage position minus env_origin_stage_m), metres, quaternion wxyz. '
                             'Mesh files are in each object root frame: world_point = R(orientation_wxyz) @ vertex + position_m.')
         marker.write_text(json.dumps(static, indent=1, default=str))
     # live part: poses and world extents from the measured meshes
@@ -484,10 +493,10 @@ def scene_truth_todos(session, public_root, args, task_source_root=None):
         except Exception:
             pass
         objects.append({**row, 'actual_geometry': extra})
-    return {'source': 'privileged simulator ground truth, complete (oracle experiment)', 'frame': base['frame'], 'frames': static.get('frames'),
+    return {'source': 'simulator direct read, complete', 'frame': base['frame'], 'frames': static.get('frames'),
             'table': base['table'], 'robots': {**base['robots'], 'geometry': static.get('robots')}, 'objects': objects,
             'static_scene': static.get('static_groups'), 'files': static.get('files'), 'export_errors': static.get('errors'),
             'directory': f'/task/{TODOS_DIR}/', 'env_origin_stage_m': static.get('env_origin_stage_m'),
-            'how_to_read': 'numpy.load("/task/scene_truth_todos/meshes/<label>.npz") gives vertices_m, faces, mesh_index; the .json beside it names each mesh and says '
+            'how_to_read': f'numpy.load("/task/{TODOS_DIR}/meshes/<label>.npz") gives vertices_m, faces, mesh_index; the .json beside it names each mesh and says '
                            'which ones are colliders. .usda files are plain text.',
             'physics_advanced': False, 'task_success_reported': False}

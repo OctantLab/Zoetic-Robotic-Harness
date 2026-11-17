@@ -18,14 +18,15 @@ GROUPS = {
     'action_query': 'action_channel', 'action_cancel': 'action_channel',
     'finish_episode': 'episode', 'report_issue': 'episode',
     'reach_map': 'reach', 'surface_pinch': 'thin_object',
-    'scene_truth': 'scene_direct_read', 'scene_truth_todos': 'full_information',
+    'scene_read': 'scene_direct_read', 'scene_read_all': 'full_information',
+    'scene_truth': 'scene_direct_read', 'scene_truth_todos': 'full_information',      # the names until v0.4.43 (older task runs)
     'grasp_and_verify': 'composite', 'carry_to': 'composite', 'place_and_release': 'composite', 'pinch_and_lift': 'composite',
     'end_turn': 'task_events', 'run_program': 'program'}
 
 #: Backend capability a tool cannot work without (backend_protocol.CAPABILITIES). A tool whose capability the backend
 #: does not have is not offered.
 REQUIRES = {'mark_point': 'depth_camera', 'geometry_query': 'depth_camera', 'align_plan': 'depth_camera',
-            'scene_truth': 'scene_truth', 'scene_truth_todos': 'scene_truth', 'end_turn': 'scripted_task_events',
+            'scene_read': 'scene_truth', 'scene_read_all': 'scene_truth', 'scene_truth': 'scene_truth', 'scene_truth_todos': 'scene_truth', 'end_turn': 'scripted_task_events',
             'reach_map': 'kinematics_local', 'surface_pinch': 'kinematics_local'}
 
 

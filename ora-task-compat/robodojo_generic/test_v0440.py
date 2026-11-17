@@ -7,16 +7,16 @@ import pytest
 import spatial_guidance as sg
 
 HERE = Path(__file__).resolve().parent
-ALL = {'observe', 'mark_point', 'geometry_query', 'align_plan', 'scene_truth', 'move_pose', 'run_program'}
+ALL = {'observe', 'mark_point', 'geometry_query', 'align_plan', 'scene_read', 'move_pose', 'run_program'}
 
 
 def test_sources_follow_the_mode():
-    sensors = sg.text('pointer', True, ALL - {'scene_truth'})
-    assert 'depth.npz' in sensors and 'geometry_query' in sensors and 'scene_truth' not in sensors
-    no_depth = sg.text('pointer', False, ALL - {'scene_truth', 'mark_point', 'geometry_query', 'align_plan'})
-    assert 'epth' not in no_depth and 'mark_point' not in no_depth and 'scene_truth' not in no_depth
+    sensors = sg.text('pointer', True, ALL - {'scene_read'})
+    assert 'depth.npz' in sensors and 'geometry_query' in sensors and 'scene_read' not in sensors
+    no_depth = sg.text('pointer', False, ALL - {'scene_read', 'mark_point', 'geometry_query', 'align_plan'})
+    assert 'epth' not in no_depth and 'mark_point' not in no_depth and 'scene_read' not in no_depth
     open_ = sg.text('first', True, ALL)
-    assert 'the tool `scene_truth`' in open_ and 'depth.npz' in open_
+    assert 'the tool `scene_read`' in open_ and 'depth.npz' in open_
     # only depth tools that are offered are named
     assert 'align_plan' not in sg.text('pointer', True, {'mark_point'}) and 'the tool `mark_point` returns' in sg.text('pointer', True, {'mark_point'})
 

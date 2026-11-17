@@ -1,5 +1,41 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.44 — 2026-11-17 (scene read tools renamed; a second reading of the result without arms-home)
+
+User decisions 2026-11-17. Not used by any model run yet.
+
+- 观测与工具 (M05) `truth_tools.py`, `formal_cli.py`, `PRIVILEGED_MANUAL.txt`, `composite_tools.py`, `spatial_guidance.py`,
+  `tool_registry.py` (user: "请帮我改了"): the model now sees the two scene read tools as `scene_read` (was `scene_truth`)
+  and `scene_read_all` (was `scene_truth_todos`), and the export folder as `/task/scene_read_all/`. The description of
+  `scene_read_all` starts "The complete simulator description of the scene. Everything scene_read returns, plus ..."
+  (was "PRIVILEGED SIMULATOR TRUTH, COMPLETE (oracle experiment). Everything scene_truth returns, plus ..."); its result
+  says `source: simulator direct read, complete` (was "privileged simulator ground truth, complete (oracle experiment)").
+  The rest of both descriptions, the manual paragraph and the note of the full-information mode are unchanged apart from
+  the names. Launch switches (`--privileged-scene-info`, `--scene-truth-todos`), config keys, function names and the
+  backend capability `scene_truth` keep their spelling. Renaming `scene_truth_todos` as well goes one step beyond the
+  wording of the request (it asked for new wording there); it is in for one consistent name and is one constant to undo.
+- **Comparing runs**: the tool list of coordinates-open and full-information runs differs between v0.4.43 and v0.4.44
+  (names, one description). Say so when such runs are compared across this version. Sensor-only runs are not affected.
+- 记录与检查 (M13, M14) `tools/comparison_table.py`, `tools/experience_extract.py`, `tools/experience_records.py`,
+  `tools/run_replay.py`: readers of task runs take the old and the new names (the table column is `scene_read` and counts
+  both). The replay page no longer says "场景真值".
+- 调度 (M01) full-information feasibility test (`--scene-truth-todos`): the user confirmed that in this mode the model is
+  given the original success conditions (they are in the task definition source the tool exports, in both text modes).
+  This settles the conflict between the 2026-11-12 definition of the mode and the 2026-11-13 rule "no scoring conditions
+  to the model": the rule holds in the two other modes. No code change.
+- 记录与检查 (M11) `backend_isaac_scoring.py` (user: "好的"): `OfflineEvaluation.without_arms_home()` reads every
+  original condition still listed at the end once more on the final state with `all_robot_back_to_origin` left out, and
+  writes it as `task_sentence_readout` (held True / False / None, the conditions not held, counters, why it is not
+  known). It runs after the original reward and score were read, with the listener off: the original result and the
+  rows of `explained` do not change (tested with the original RewardManager). Limits written into the result: all
+  remaining sequential groups are read on the final state (the manager goes through them in order); triggered groups
+  still listed are not evaluated (not known); arms-home inside an either-or cannot be left out (not known).
+- 记录与检查 (M14) `tools/comparison_table.py`, `tools/run_replay.py`: the table has `task_sentence` and the column
+  "done without arms home" beside the original reward; the replay page has the row "不算手臂回原位（宿主判定）". For a
+  file written before v0.4.44 the table derives it from the last result of each condition and says so in `basis`.
+  The model is shown neither reading.
+- Tests: `test_v0444.py`; the tool-list pin of the full-information set (`b601_direct`) and the class-text pin follow.
+
 ## v0.4.43 — 2026-11-17 (two points of the Codex re-review of v0.4.42: cross-clause excuse in the position check, triggered counters)
 
 Codex report `collab/handouts/20261117-codex-v0.4.42-八项修复与最新运行复查.md`. Both points were reproduced on main before the

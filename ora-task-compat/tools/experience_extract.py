@@ -60,7 +60,7 @@ CATEGORIES = {
     'general_planning': {'zh': '通用规划', 'sources': 'all_runs', 'built': False, 'level': 'plan', 'proposed': '2026-11-14, not confirmed by the user'}}
 MODE_GROUPS = {'sensor_only': ('sensor_only',), 'direct_read': ('sim_direct_read', 'sim_direct_read_plus_source')}
 # Tools only a simulator-direct-read run is offered; a sensor-only run never gets a card about them.
-DIRECT_READ_TOOLS = ('scene_truth', 'scene_truth_todos')
+DIRECT_READ_TOOLS = ('scene_read', 'scene_read_all', 'scene_truth', 'scene_truth_todos')      # the last two: the names until v0.4.43
 # Release in which a tool's result changed its meaning; calls recorded before it do not feed that tool's card.
 #   carry_to           0.4.22  reached = measured end point within accept_error_m; error_xyz_m added
 #   place_and_release  0.4.22  gripper_opened (measured) replaces released
@@ -68,7 +68,7 @@ TOOL_CHANGED = {'carry_to': '0.4.22', 'place_and_release': '0.4.22'}
 DIRECT_READ = ('sim_direct_read', 'sim_direct_read_plus_source')
 MODEL_DRIVEN = ('formal', 'smoke')
 MOVES = ('move_pose', 'move_to', 'rotate_wrist', 'rotate_pitch', 'recover_pose', 'carry_to')
-LOOK = ('reach_map', 'observe', 'geometry_query', 'scene_truth', 'align_plan')
+LOOK = ('reach_map', 'observe', 'geometry_query', 'scene_read', 'scene_truth', 'align_plan')
 ROBOT_ZH = {'b601': 'B601', 'arx_x5': 'ARX X5'}
 
 

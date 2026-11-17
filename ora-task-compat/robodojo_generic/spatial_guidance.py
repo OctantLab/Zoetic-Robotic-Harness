@@ -4,7 +4,7 @@
 ``--spatial-guidance pointer``  only says where spatial information is in this run.
 
 Both end with the same list of sources. The list is made from what this run really offers: no depth line when the
-depth camera is off, no scene_truth line outside the coordinates-open mode, and only the depth tools that are offered.
+depth camera is off, no scene_read line outside the coordinates-open mode, and only the depth tools that are offered.
 The wording is the user's (2026-11-16); the paths are those of the policy workspace. The host records what the model
 read as in every run and does not act on it. The switch is its own comparison axis, so the text is sent with --clean too.
 """
@@ -35,8 +35,8 @@ def sources(depth, offered):
         line = 'Depth (metres, per pixel): `depth.npz` (key `depth`) next to each camera\'s image'
         if tools: line += '; the tool%s %s return%s 3D points from it' % ('' if len(tools) == 1 else 's', _names(tools), 's' if len(tools) == 1 else '')
         lines.append(line + '.')
-    if 'scene_truth' in offered:
-        lines.append('Object poses and sizes from the simulator: the tool `scene_truth`.')
+    if 'scene_read' in offered:                 # the tool was called scene_truth until v0.4.43
+        lines.append('Object poses and sizes from the simulator: the tool `scene_read`.')
     lines.append('The robot itself: joint and gripper readings under `proprioception` in each observation\'s `packet.json`; '
                  'URDF and meshes in `/robot/design`.')
     lines.append('Results of your earlier actions: `previous_tool_results` in each prompt and `/history/round-NNNN.json` (list in `/history/index.json`).')

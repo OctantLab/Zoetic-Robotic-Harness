@@ -1,4 +1,4 @@
-This run also lets you read the simulator directly. scene_truth returns the current
+This run also lets you read the simulator directly. scene_read returns the current
 pose, bounding boxes, layout record and joint positions of every scene object, the
 table height and the robot base poses, and the marked points an asset defines, if it
 defines any. It does not report task success or reward, and it does not move

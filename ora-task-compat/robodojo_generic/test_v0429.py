@@ -126,9 +126,9 @@ def test_place_stops_when_the_reading_went_to_empty_and_names_only_tools_the_run
         fact = 'the fingers read holding when this tool started and read empty now. Nothing was opened.'
         assert refused(None) == fact + ' Locate the object (observe) before doing anything else.'
         assert refused(lists('observe', 'carry_to')) == fact + ' Locate the object (observe) before doing anything else.'
-        assert refused(lists('observe', 'scene_truth')) == fact + ' Locate the object (observe / scene_truth) before doing anything else.'
+        assert refused(lists('observe', 'scene_read')) == fact + ' Locate the object (observe / scene_read) before doing anything else.'      # scene_truth until v0.4.43
         prompt_mode.CLEAN = True; ct.guide = prompt_mode.guide
-        assert refused(lists('observe', 'scene_truth')) == fact
+        assert refused(lists('observe', 'scene_read')) == fact
     finally: prompt_mode.CLEAN = False
 
 

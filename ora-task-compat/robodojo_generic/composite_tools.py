@@ -497,8 +497,8 @@ class Composite:
             return None
 
         def lost_abort(where, drop):
-            # scene_truth is named only in runs that offer it (it was named in sensor-only runs until v0.4.28).
-            look = 'observe / scene_truth' if self.offered('scene_truth') else 'observe'
+            # scene_read is named only in runs that offer it (it was named in sensor-only runs until v0.4.28; the tool was called scene_truth until v0.4.43).
+            look = 'observe / scene_read' if self.offered('scene_read') else 'observe'
             return abort('held_object_lost:' + where, **drop,
                          advice='the fingers read holding when this tool started and read empty now. '
                                 'Nothing was opened.' + guide(f' Locate the object ({look}) before doing anything else.'))

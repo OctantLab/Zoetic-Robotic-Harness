@@ -157,7 +157,8 @@ def test_registry_keeps_order_and_withdraws_what_the_backend_cannot_do():
 #: sha256 of the tool definitions (sorted keys, indent 1) TaskTools built at harness-v0.4.27, per configuration.
 #: b601_nodepth is the one deliberate change: align_plan reads depth and is no longer offered in an RGB-only run.
 GOLDEN = {'b601_default': 'b07b2368b7ff9122', 'b601_models': '7fa7d5abe41ac222', 'b601_clean': 'ecc3677126750287',
-          'b601_direct': 'dcb20b02e3c4b5e3', 'b601_thin': '09e0fef68073ece1', 'b601_classic': 'd11b41ca4608a7ed',
+          'b601_direct': 'b2bcbb6675010ddb',      # v0.4.44: scene_read / scene_read_all (dcb20b02e3c4b5e3 with the names and wording until v0.4.43)
+          'b601_thin': '09e0fef68073ece1', 'b601_classic': 'd11b41ca4608a7ed',
           'arx_interact': '868c6e0764b4601b', 'arx_classic': 'd117af55974d7841'}
 _BASE = {'task': 'deposit_coin', 'workspace_bounds_m': {'x': [-1, 1], 'y': [-1, 1], 'z': [0, 2]}, 'model_backends': 'disabled'}
 _B601 = dict(_BASE, robot='b601', toolset='composite', line_motion=True, program_tool=True)

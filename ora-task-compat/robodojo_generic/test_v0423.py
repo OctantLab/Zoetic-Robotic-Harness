@@ -102,13 +102,13 @@ def test_without_clean_the_thin_object_texts_are_unchanged():
 def test_the_source_mode_note_loses_its_advice_in_clean_mode():
     import formal_cli
     normal = formal_cli.todos_note()
-    assert normal.startswith('scene_truth_todos gives you the complete simulator description of the scene: call it once early. It writes')
+    assert normal.startswith('scene_read_all gives you the complete simulator description of the scene: call it once early. It writes')
     assert normal.endswith('and the task definition to know exactly what the end state must satisfy.')
     prompt_mode.configure({'clean_prompts': True})
     try: cleaned = formal_cli.todos_note()
     finally: prompt_mode.configure({})
     assert 'call it once early' not in cleaned and 'Use the meshes' not in cleaned and 'end state must satisfy' not in cleaned
-    assert 'the measured mesh values are the real ones.' in cleaned and '/task/scene_truth_todos/' in cleaned
+    assert 'the measured mesh values are the real ones.' in cleaned and '/task/scene_read_all/' in cleaned and 'truth' not in normal      # v0.4.44: the tool and its folder are scene_read_all
 
 
 # ---- R4: the retreat counts only when the move finished and the shortfall is within the stated tolerance ----------------

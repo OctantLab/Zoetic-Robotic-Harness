@@ -126,6 +126,7 @@ class OfflineEvaluation:
             except Exception:pass
             return value
         if original_call is not None:self.reward.call_func_parser=heard
+        self.plain_call=original_call     # v0.4.44: the readout without arms-home evaluates conditions without touching self.seen
         def public_budget_only():
             if int(self.env.take_action_cnt[0])>=int(self.env.step_lim):
                 self.session._fault('native_action_budget_exhausted')
@@ -138,6 +139,73 @@ class OfflineEvaluation:
             return persist(receipt,**kwargs)
         session._persist_receipt=projected_metadata
 
+    def without_arms_home(self):
+        """v0.4.44 (user 2026-11-17: a host-side reading "by the task sentence", reported beside the original scoring).
+
+        The instruction a task gives does not ask for the arms to go back to their start pose, the original scoring of
+        most tasks does (all_robot_back_to_origin). This reads every original condition that is still listed, with that
+        one left out, once more on the final state. It runs after the original reward and score were read, through the
+        manager's own check_once with the listener taken off, so neither the original result nor the rows of `explained`
+        can change. held is True, False or None (not known). Limits, written into the result: the manager works through
+        its sequential groups in order while this reads all remaining groups on the final state; triggered groups that
+        are still listed are not evaluated; all_robot_back_to_origin inside an either-or cannot be left out. Nothing of
+        this is shown to the model."""
+        HOME='all_robot_back_to_origin';unknown=[]
+        is_home=lambda c:isinstance(c,tuple) and bool(c) and str(c[0])==HOME
+        def text(check,either=True,top=True):
+            if isinstance(check,tuple):return label(check)
+            if isinstance(check,list):
+                inner=(' or ' if either else ' and ').join(text(c,not either,False) for c in check) or '?'
+                return inner if top else f'({inner})'
+            return str(check)[:240]
+        def strip(check,either=True):
+            """(the check without the home condition, whether the home condition was in it)."""
+            if isinstance(check,tuple):return (None,True) if is_home(check) else (check,False)
+            if not isinstance(check,list):return check,False
+            kept=[];found=False
+            for member in check:
+                if is_home(member):
+                    found=True
+                    if either:unknown.append('all_robot_back_to_origin is one side of an either-or condition and cannot be left out')
+                    continue
+                inner,had=strip(member,not either) if isinstance(member,list) else (member,False)
+                found=found or had
+                if inner is not None and inner!=[]:kept.append(inner)
+            return kept,found
+        def read(group):
+            """One group = checks that must all hold. (all held, rows, the home condition was in it)."""
+            rows=[];asked=False;ok=True
+            for check in group:
+                inner,had=strip(check);asked=asked or had
+                if inner is None or inner==[]:continue
+                try:held=bool(self.reward.check_once(inner,0))
+                except Exception as exc:
+                    held=None;unknown.append(f'{text(inner)}: could not be evaluated ({repr(exc)[:120]})')
+                rows.append({'condition':text(inner),'held':held});ok=ok and held is True
+            return ok,rows,asked
+        listener=getattr(self.reward,'call_func_parser',None)
+        if self.plain_call is not None:self.reward.call_func_parser=self.plain_call
+        try:
+            parts={};not_held=[];asked=False
+            for name,key in (('check_list','sequential_groups'),('final_check_list','end_only_groups')):
+                rows=[]
+                for group in getattr(self.reward,name)[0]:
+                    ok,conditions,had=read(group);asked=asked or had
+                    rows.append({'held':ok,'conditions':conditions});not_held+=[c['condition'] for c in conditions if c['held'] is False]
+                parts[key]=rows
+            triggered=[{'when':[text(c) for c in entry[0]],'then':[text(c) for c in entry[1]],'mode':str(entry[2])} for entry in self.reward.trigger_check_list[0]]
+            if triggered:unknown.append(f'{len(triggered)} triggered group(s) still listed; they are not evaluated on the final state')
+            counters=[[q[1],q[2]] for q in self.reward.query_list[0]]+[[q[4],q[5]] for q in self.reward.trigger_query_list[0]]
+            failed=not bool(self.env.success[0])
+        finally:
+            if listener is not None:self.reward.call_func_parser=listener
+        counters_ok=all(allowed==counted for allowed,counted in counters)
+        held=False if (not_held or not counters_ok or failed) else (None if unknown else True)
+        return {'rule':'the original conditions still listed at the end, without all_robot_back_to_origin, read once more on the final state by the host; '
+                'all remaining sequential and end-only groups are read on that state (the original manager works through sequential groups in order)',
+            'left_out':HOME,'held':held,'arms_home_was_among_the_remaining_conditions':asked,'conditions_not_held':not_held,
+            **parts,'triggered_groups_not_evaluated':triggered,'counters_allowed_and_counted':counters,'counters_at_their_number':counters_ok,
+            'environment_marked_failed':failed,'not_known_because':unknown,'shown_to_the_model':False}
     def finish(self):
         if self.closed:raise RuntimeError('offline evaluation already completed')
         self.closed=True
@@ -200,12 +268,15 @@ class OfflineEvaluation:
                 native_score=[float(x) if x is not None else None for x in score]
             except Exception as exc:native_score={'unavailable':repr(exc)[:160]}
         except Exception as exc:error=repr(exc)
+        try:sentence=self.without_arms_home()
+        except Exception as exc:sentence={'held':None,'not_known_because':['could not be evaluated: '+repr(exc)[:160]]}
         limit=getattr(self.session,'original_native_step_limit',None)
         within,basis=within_original_limit(limit,self.steps,self.at_original_limit,bool(reward and reward[0]>=1.0),applied_limit(self.env))
         value={'task':self.session.config['task'],'online_private_reward_steps':self.steps,'online_reward_reads_blocked':self.blocked,
             'evaluation_phase':'after all model/execution activity','original_reward':reward,
             'original_final_task_condition':bool(reward and reward[0]>=1.0),'error':error,
             'original_conditions_still_unmet':pending,
+            'task_sentence_readout':sentence,
             # v0.4.8: tasks that register no process score always returned 0.0 here, which read like a failure.
             'original_native_score':native_score if self.score_defined is not False else None,
             'original_native_score_defined':self.score_defined,
@@ -222,7 +293,9 @@ class OfflineEvaluation:
                 'end-only conditions are not part of it. met_within_original_tick_limit is decided from the manager\'s state on the tick '
                 'the original limit was reached (state_at_original_tick_limit) and is null when that state cannot decide it; '
                 'explained keeps one row per registered condition. '
-                'environment_success_flag is the simulator\'s "not failed" flag, not task success: read original_final_task_condition',
+                'environment_success_flag is the simulator\'s "not failed" flag, not task success: read original_final_task_condition. '
+                'v0.4.44: task_sentence_readout is the host\'s second reading, the original conditions without all_robot_back_to_origin '
+                'on the final state; it is reported beside the original result and never replaces it',
             'scoring':'original RoboDojo reward manager; transitions recorded privately every tick, read once at the end',
             'not_official_benchmark':True}
         private_marker.tag(value,'offline_evaluation');save(self.session.output_root/'private-offline-evaluation.json',value)

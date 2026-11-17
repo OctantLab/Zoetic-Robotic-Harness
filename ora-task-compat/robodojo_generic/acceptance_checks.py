@@ -1,6 +1,6 @@
-"""Host-only scripted acceptance of the composite tool set and scene_truth (no LLM; harness v0.3).
+"""Host-only scripted acceptance of the composite tool set and scene_read (no LLM; harness v0.3).
 
-Uses scene_truth (privileged run) to script contact and pick-and-place, then checks each
+Uses scene_read (coordinates-open run) to script contact and pick-and-place, then checks each
 behaviour the v0.3 fixes are about. Results are host diagnostics, never shown to a policy.
 """
 import json
@@ -21,7 +21,7 @@ def helpers(run, session, publisher, tools, channel, recorder):
     def call(name, args):
         out = tools.invoke(name, args); log.append({'tool': name, 'args': args, 'result': out}); save(run/'acceptance-calls.json', log)
         return out
-    def truth(): return {o['label']: o for o in tools.invoke('scene_truth', {})['objects']}
+    def truth(): return {o['label']: o for o in tools.invoke('scene_read', {})['objects']}
     def block(label):
         b = next((b for b in recorder.blocks() if b['label'] == label), None)
         return np.array(b['position_m']) if b else None
@@ -187,7 +187,7 @@ def scenario(run, session, publisher, tools, channel, recorder):
     if tools.composite is None: raise RuntimeError('acceptance checks need the composite tool set')
     T = basic_checks(session, tools, h)
     task = session.config['task']
-    table_z = float(tools.invoke('scene_truth', {}).get('table', {}).get('height', .765))
+    table_z = float(tools.invoke('scene_read', {}).get('table', {}).get('height', .765))
     if tools.models_enabled:
         words = {'arrange_largest_number': 'yellow digit', 'play_tic_tac_toe': 'ring', 'deposit_coin': 'coin'}
         model_tools_check(tools, h, words.get(task, 'object on the table'))

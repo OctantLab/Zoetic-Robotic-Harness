@@ -54,6 +54,29 @@ def conditions(evaluation):
     return out, (None if parsed['available'] else parsed['reason']), parsed['errors'], parsed['counters_ok'], parsed.get('counters_unknown_reason')
 
 
+def task_sentence(evaluation, known, objects_not_held, objects_seen_not_held, home_not_held, counters_ok):
+    """The task without the arms-home condition: {'held': True / False / None, 'basis', 'conditions_not_held'}.
+
+    From v0.4.44 the host evaluates it on the final state (task_sentence_readout). For an older file it is derived from
+    the manager's last result of each condition: held when the original reward is 1 or only the arms-home condition is
+    missing; not held when the manager's newest result of a condition about the objects is "not held" (a condition it
+    never reached, or an older result, does not decide it); otherwise not known."""
+    readout = evaluation.get('task_sentence_readout')
+    if isinstance(readout, dict) and 'held' in readout:
+        return {'held': readout.get('held'), 'basis': 'evaluated by the host on the final state, all_robot_back_to_origin left out',
+                'conditions_not_held': readout.get('conditions_not_held'), 'not_known_because': readout.get('not_known_because') or []}
+    basis = 'derived from the last result of each original condition (file written before v0.4.44)'
+    reward = evaluation.get('original_reward'); reward = reward[0] if isinstance(reward, list) and reward else reward
+    if isinstance(reward, (int, float)) and reward >= 1: return {'held': True, 'basis': basis, 'conditions_not_held': [], 'not_known_because': []}
+    if not known: return {'held': None, 'basis': basis, 'conditions_not_held': None, 'not_known_because': ['the conditions left at the end are not known']}
+    if objects_seen_not_held or counters_ok is False: return {'held': False, 'basis': basis, 'conditions_not_held': objects_not_held, 'not_known_because': []}
+    if objects_not_held: return {'held': None, 'basis': basis, 'conditions_not_held': objects_not_held,
+                                 'not_known_because': ['the conditions about the objects were not reached by the manager on its last tick, or their result is older']}
+    if home_not_held and counters_ok is True: return {'held': True, 'basis': basis, 'conditions_not_held': [], 'not_known_because': []}
+    return {'held': None, 'basis': basis, 'conditions_not_held': objects_not_held,
+            'not_known_because': ['the file does not say whether every counter stood at its number' if counters_ok is None else 'reward 0 with no condition listed as not held']}
+
+
 def self_checks(run):
     """What the model wrote in previous_step_check, by its first word (the field is free text after that word)."""
     counts = collections.Counter(); rounds = 0
@@ -90,6 +113,8 @@ def row(run):
     objects_not_held = [c['condition'] for c in deciding if c not in home and c['held_at_last_evaluation'] is not True]
     known = unknown is None and not unreadable
     names, status = tool_calls(run); rounds, checks = self_checks(run)
+    objects_seen_not_held = [c['condition'] for c in deciding if c not in home and c['held_at_last_evaluation'] is False and not c['stale']]
+    sentence = task_sentence(evaluation, known, objects_not_held, objects_seen_not_held, home_not_held, counters_ok)
     measure = spatial_measure.measure(run)['summary'] if (run/'private-physics.jsonl.gz').is_file() else None
     reward = evaluation.get('original_reward'); reward = reward[0] if isinstance(reward, list) and reward else reward
     tokens = ledger.get('tokens') or {}
@@ -118,13 +143,16 @@ def row(run):
                                  'original_tick_limit': evaluation.get('original_tick_limit'), 'applied_tick_limit': evaluation.get('applied_tick_limit'),
                                  'met_within_original_tick_limit': evaluation.get('met_within_original_tick_limit'),
                                  'control_ticks_used': evaluation.get('private_steps_at_end')},
+            # v0.4.44 (user 2026-11-17): the host's second reading, beside the original scoring and never instead of it
+            'task_sentence': sentence,
             'cost': {'termination': report.get('termination'), 'rounds': rounds, 'model_calls': report.get('model_calls'),
                      'requests': ledger.get('requests'), 'commands': ledger.get('commands'), 'input_tokens': count('input_tokens'),
                      'cached_input_tokens': count('cached_input_tokens'), 'output_tokens': count('output_tokens'),
                      'tokens_are_lower_bound': bool(lower) and not isinstance(tokens.get('input_tokens'), (int, float)), 'requests_without_usage': tokens.get('rows_without_numbers') if lower else 0,
                      'model_seconds': report.get('elapsed_model_s'), 'wall_seconds': report.get('elapsed_wall_s')},
             'tools': {'calls': names, 'status': status, 'depth_tools': None if names is None else sum(names.get(n, 0) for n in DEPTH_TOOLS),
-                      'scene_truth': None if names is None else names.get('scene_truth', 0)},
+                      # the tool is scene_read from v0.4.44 and was scene_truth before; both are counted here
+                      'scene_read': None if names is None else names.get('scene_read', 0) + names.get('scene_truth', 0)},
             'self_check_first_word': checks, 'spatial_measure': measure}
 
 
@@ -136,8 +164,8 @@ def _n(value, digits=0):
 
 
 def markdown(rows):
-    head = ['task', 'layout', 'group', 'run', 'object conditions not held', 'arms home missing', 'original reward', 'within original limit',
-            'ticks used / original limit', 'rounds', 'requests', 'input tokens (M)', 'model s', 'depth tools', 'scene_truth',
+    head = ['task', 'layout', 'group', 'run', 'object conditions not held', 'arms home missing', 'original reward', 'done without arms home', 'within original limit',
+            'ticks used / original limit', 'rounds', 'requests', 'input tokens (M)', 'model s', 'depth tools', 'scene_read',
             'closes', 'closes with a lift', 'first close: horizontal mm', 'self check']
     lines = ['| ' + ' | '.join(head) + ' |', '|' + '---|'*len(head)]
     for r in sorted(rows, key=lambda r: (str(r['task']), r['group'], r['run'])):
@@ -145,9 +173,9 @@ def markdown(rows):
         first = m.get('closing_horizontal_m_first')
         cells = [r['task'], r['layout_id'], r['group'], r['run'],
                  'not known' if s['object_conditions_not_held'] is None else (', '.join(s['object_conditions_not_held']) or 'none'),
-                 _n(s['arms_home_not_held']), _n(s['reward'], 1), _n(s['met_within_original_tick_limit']),
+                 _n(s['arms_home_not_held']), _n(s['reward'], 1), 'not known' if r['task_sentence']['held'] is None else _n(r['task_sentence']['held']), _n(s['met_within_original_tick_limit']),
                  f"{_n(s['control_ticks_used'])} / {_n(s['original_tick_limit'])}", c['rounds'], _n(c['requests']),
-                 ('>=' if c.get('tokens_are_lower_bound') else '') + _n(None if c['input_tokens'] is None else c['input_tokens']/1e6, 2), _n(c['model_seconds']), _n(t['depth_tools']), _n(t['scene_truth']),
+                 ('>=' if c.get('tokens_are_lower_bound') else '') + _n(None if c['input_tokens'] is None else c['input_tokens']/1e6, 2), _n(c['model_seconds']), _n(t['depth_tools']), _n(t['scene_read']),
                  _n(m.get('closes')), _n(m.get('closes_after_which_an_object_rose')), _n(None if first is None else first*1000., 1),
                  ' '.join(f'{k}:{v}' for k, v in sorted(r['self_check_first_word'].items())) or '-']
         lines.append('| ' + ' | '.join(str(x) for x in cells) + ' |')
@@ -158,6 +186,7 @@ def write(runs, out):
     rows = [row(run) for run in runs]; out = Path(out); out.mkdir(parents=True, exist_ok=True)
     data = {'schema': SCHEMA, 'host_only': True, 'rows': rows,
             'reading_notes': ['"arms home missing" is the original condition all_robot_back_to_origin; it is listed apart from the conditions about the objects',
+                              '"done without arms home" (task_sentence) is the host\'s second reading: the original conditions without all_robot_back_to_origin. It stands beside the original reward and does not replace it; the model is not shown either',
                               'a run in which every condition held has no condition listed at the end',
                               '"not known" / null: the evaluation file is missing or a part of it could not be read; it does not mean nothing was left',
                               'a lone condition holds at 1 or more, a member of an either-or above 0, as in the original manager; counters are listed apart',
