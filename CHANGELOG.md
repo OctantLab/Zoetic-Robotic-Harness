@@ -1,5 +1,19 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.49 — 2026-11-17 (the interface self-test could not see a move that reached)
+
+Found by the first strict self-test with a model (`push_T/smoke-875a9575`, v0.4.48, gpt-6.2-astra, no admission
+waiver): the start was admitted on the two new proofs and all tools were called, but the run was written as not passed
+(`a_move_returned_with_success_and_its_own_result_says_reached` false) although its `move_pose` had reached
+(`action-results/action-773dcee6…json`: `execution_status: reached`).
+
+- 调度 (M03) `round_rules.py` (`execution_status`): the check added in v0.4.46 read the status at the top level and
+  under `result`. A tool that goes through the action channel in a task run returns it under
+  `action_result` -> `result`. All three shapes are read now. The v0.4.46 tests had used made-up rows; `test_v0449.py`
+  (3) uses the keys of the real result. No strict self-test could have passed on v0.4.46 to v0.4.48.
+- Fingerprinted source changed: the proofs made on v0.4.48 (`push_T/qualification-feec69ea`, `push_T/models-afb4738e`)
+  are stale and were made again on this version.
+
 ## v0.4.48 — 2026-11-17 (policy model gpt-6.2-astra)
 
 User 2026-11-17: "用新的模型 gpt-astra-6.2" for the requalification and the strict short interface check. The name the

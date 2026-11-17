@@ -92,10 +92,18 @@ SMOKE_REQUIRED = ('observe', 'compute', 'finish_episode'); SMOKE_MOVES = ('move_
 
 
 def execution_status(value):
-    """execution_status of a tool result, wherever the tool put it (top level, or under 'result' as the action channel does)."""
+    """execution_status of a tool result, wherever the tool put it.
+
+    Three shapes exist: at the top level; under 'result'; and, for every tool that goes through the action channel in a
+    task run, under 'action_result' -> 'result' ({'tool_result': {'status': 'submitted', ...}, 'action_result': {'state':
+    'completed', 'result': {'execution_status': 'reached', ...}}, 'observation_id': ...}). v0.4.46 read the first two
+    only, so the interface self-test could not see that a move had reached its target: the strict self-test
+    push_T/smoke-875a9575 (v0.4.48) ended as not passed although its move_pose had reached. v0.4.49 reads all three."""
     if not isinstance(value, dict): return None
-    inner = value.get('result') if isinstance(value.get('result'), dict) else {}
-    return value.get('execution_status') or inner.get('execution_status')
+    action = value.get('action_result') if isinstance(value.get('action_result'), dict) else {}
+    for holder in (value, value.get('result'), action.get('result'), action):
+        if isinstance(holder, dict) and holder.get('execution_status'): return holder['execution_status']
+    return None
 
 
 def smoke_checks(tool_checks, finish_written, reason):
