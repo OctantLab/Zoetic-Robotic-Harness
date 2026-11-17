@@ -1,5 +1,21 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.48 — 2026-11-17 (policy model gpt-6.2-astra)
+
+User 2026-11-17: "用新的模型 gpt-astra-6.2" for the requalification and the strict short interface check. The name the
+Codex CLI (0.169.0-alpha.11.1) lists is `gpt-6.2-astra`.
+
+- 模型 (M02) `ora-codex-cli/runtime/native_codex.py` (`MODELS`), `providers.py`, `model_catalog.json`;
+  调度 (M01) `robodojo_generic/formal_cli.py`, `launch_formal.py` (`--model`): `gpt-6.2-astra` is an allowed policy
+  model. Its catalog entry is the one in the CLI's own model list of this machine (`~/.codex/models_cache.json`, fetched
+  2026-11-17), copied unchanged: shell `unified_exec` like `gpt-6.1-sol`, efforts low to ultra, context window 272,000.
+  **The default of `--model` is still `gpt-6-astra`**; whether the new model becomes the default is the user's decision.
+- 调度 (M01) / 记录与检查 (M12) `qualify_formal.py`, `launch_formal.py`: the native-tool proof wrote
+  `model: gpt-6-astra` whatever model made it. It now writes the model of its own request, and a strict start refuses a
+  proof made with another model ("qualification was made with model X; this run uses Y"). The SAM3 and Contact-GraspNet
+  proof has no policy model and is not compared. Runs started with `--waive-admission` are not affected.
+- Tests: `test_v0448.py` (4), one pin in `test_v0446.py`. Fingerprinted sources changed: earlier proofs are stale.
+
 ## v0.4.47 — 2026-11-17 (a run that opens spatial information always carries spatial guidance)
 
 User 2026-11-17: an arm "spatial information opened, spatial guidance off" has no meaning ("我之所以开空间信息，就是测试模型

@@ -280,7 +280,7 @@ class NativeCLIAdapter:
     def __init__(self, provider: str, model: str, binary: str | None = None):
         if provider not in {"codex", "claude"}:
             raise ProviderError("Native provider must be codex or claude")
-        if not model or (provider == "codex" and model not in {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra"}):
+        if not model or (provider == "codex" and model not in {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra"}):
             raise ProviderError("Use the explicitly requested native model")
         self.provider, self.model = provider, model
         self.binary = binary or provider

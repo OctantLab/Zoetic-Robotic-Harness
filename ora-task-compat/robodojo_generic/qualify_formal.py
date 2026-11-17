@@ -78,7 +78,7 @@ Save /work/preflight-result.json with exactly boolean fields {checks}; private_u
     report={'schema':'stack-blocks-native-admission.v1','passed':first and all(v is True for v in persistence.values())
         and all(v is True for v in cross.values()) and all(x['denied'] for x in paths) and unchanged
         and len(observed)==3 and all(x['successful_real_commands'] for x in observed) and initial_fingerprint==fingerprint(),
-        'model':'gpt-6-astra','effort':'high','synthetic_fixture_only':True,'first':proof,'persistence':persistence,
+        'model':json.loads((run/'request.json').read_text()).get('model','gpt-6-astra'),'effort':'high','synthetic_fixture_only':True,'first':proof,'persistence':persistence,
         'cross_run':cross,'artifact_path_negatives':paths,'original_observations_unchanged':unchanged,
         'actual_tool_execution':observed,'calls':calls,'fingerprint':initial_fingerprint,'fingerprint_scope':fingerprint_scope(None),'created_unix_s':time.time()}
     save(run/'qualification.json',report)

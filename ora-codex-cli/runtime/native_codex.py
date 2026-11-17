@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 
 from providers import ImageInput, ModelResult, ProviderError, canonical, parse_output
 
-MODELS = {'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra'}
+MODELS = {'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6.2-astra'}   # gpt-6.2-astra: user 2026-11-17 (v0.4.48)
 # Second provider line (user instruction 2026-11-10): DeepSeek's OpenAI-compatible /responses endpoint, driven by the
 # same sandboxed Codex CLI through the same audited gateway. Only the host-side transport and credential differ.
 DEEPSEEK_MODELS = {'deepseek-flash', 'deepseek-v4-pro'}

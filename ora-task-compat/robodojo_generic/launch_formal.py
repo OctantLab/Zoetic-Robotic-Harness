@@ -34,7 +34,7 @@ def main():
     p.add_argument('--task',required=True)
     p.add_argument('--parallel',action='store_true',help='own per-run GPU lease; model loads still serialized across runs')
     p.add_argument('--waive-admission',action='store_true',help='user-authorized start without current proofs; recorded in the run')
-    p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','deepseek-flash','deepseek-v4-pro'),default='gpt-6-astra',help='policy CLI model (effort stays high). deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
+    p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-astra','deepseek-flash','deepseek-v4-pro'),default='gpt-6-astra',help='policy CLI model (effort stays high). gpt-6.2-astra from v0.4.48 (user 2026-11-17). deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
     p.add_argument('--toolset',choices=('classic','composite'),default=None,help='composite (v0.3 default): grasp_and_verify / place_and_release / end_turn, idempotent gripper, reach_map cache, bounded IK retry, tick-based action deadline. classic: the v0.2 tool surface')
     p.add_argument('--harness',choices=('v1','v2'),default=None,help='deprecated alias: v1=classic, v2=composite')
     p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=False,help='give the original tasks\' procedural conventions (return home, turn/press protocol); off by default since v0.4.21, kept only to reproduce v0.3.0-v0.4.20 runs')
@@ -102,7 +102,10 @@ def main():
             covered,why=proof_covers(q,args.robot)
             if q.get('passed') is not True or not covered:raise ValueError(what+(': '+why if why else ': the proof did not pass'))
         if not args.qualification:raise ValueError('current native qualification required')
-        admitted(json.loads(args.qualification.read_text()),'qualification missing/invalidated by source or binary changes')
+        proof=json.loads(args.qualification.read_text())
+        admitted(proof,'qualification missing/invalidated by source or binary changes')
+        # v0.4.48: the native-tool proof is made with one model; it admits runs of that model only
+        if proof.get('model')!=args.model:raise ValueError('qualification was made with model %s; this run uses %s'%(proof.get('model'),args.model))
     if args.mode=='formal' and not waived:
         if not args.mechanism:raise ValueError('current mechanism acceptance required')
         admitted(json.loads(args.mechanism.read_text()),'mechanism acceptance missing/stale')
