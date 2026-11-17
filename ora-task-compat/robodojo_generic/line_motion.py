@@ -74,15 +74,28 @@ def _block(solved, reference, hop_limit):
     rows = solved.get('candidates') or []
     counts = {}
     for row in rows:
-        counts[row.get('rejection') or 'admitted'] = counts.get(row.get('rejection') or 'admitted', 0) + 1
+        # v0.4.45: a candidate beyond the nearest SCREENED_CANDIDATES was never checked. Until v0.4.44 it was counted under
+        # self_collision_path, which made a hop look like many self-collisions (for example 22) when two were found.
+        name = 'not_screened' if (row.get('path_clearance') or {}).get('not_screened') else (row.get('rejection') or 'admitted')
+        counts[name] = counts.get(name, 0) + 1
     out['candidate_rejections'] = counts
     for row in rows:
         clearance = row.get('path_clearance')
         if clearance and clearance.get('status') != 'clear' and not clearance.get('not_screened'):
-            out['collision_pair'] = clearance.get('limiting_pair') or (clearance.get('inter_arm') or {}).get('limiting_links')
-            out['min_clearance_m'] = clearance.get('min_clearance_m', (clearance.get('inter_arm') or {}).get('min_clearance_m'))
+            out['collision_pair'], out['min_clearance_m'] = collision_evidence(clearance)
             break
     return out
+
+
+def collision_evidence(clearance):
+    """(the two bodies, their smallest distance) of one refused path. v0.4.45: when the path was refused for the other arm
+    the pair and distance of the arm-versus-arm screen are reported. Until v0.4.44 the same-arm pair (link3/link5) and its
+    positive distance were reported for such a refusal, because the same-arm part of the evidence was read first."""
+    between = clearance.get('inter_arm') or {}
+    if clearance.get('status') == 'inter_arm_collision' or (between.get('status') == 'inter_arm_collision' and clearance.get('status') != 'self_collision'):
+        return between.get('limiting_links') or clearance.get('limiting_links'), between.get('min_clearance_m', clearance.get('min_clearance_m'))
+    return (clearance.get('limiting_pair') or between.get('limiting_links'),
+            clearance.get('min_clearance_m', between.get('min_clearance_m')))
 
 
 SCREENED_CANDIDATES = 2  # per hop: the nearest IK solutions only; farther ones are other arm configurations

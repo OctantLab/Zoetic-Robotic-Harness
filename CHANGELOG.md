@@ -1,5 +1,31 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.45 — 2026-11-17 (forearm-wrist self-collision guard refuses at touch, not 0.5 mm before; two reporting fixes)
+
+User 2026-11-17: "这个太保守了，请放宽条件，如果真的碰撞，模型也会知晓的". Checked first on the nine model runs of batch
+space3-r2 (read-only, by a subagent): 44 planner refusals, 38 same-arm and 6 arm-versus-arm. All 38 same-arm ones name
+link3/link5 (forearm against wrist); the sphere model caused none. 29 of the 38 were hulls still 0 to 0.5 mm apart, 9
+were overlapping by 0.03 to 1.57 mm. In 21 further moves the straight line was refused and the target was reached by
+the joint-space or wrist-detour fallback.
+
+- 仿真与机器人 (M08) `ora-b601-pickup/self_collision_guard.py`, `kinematics_adapter.py`: `ELBOW_HULL_ALLOWANCE_M` 0 (was
+  -0.0005): the link3/link5 hull guard refuses when the hulls touch. The fallback without hpp-fcl keeps its 0.5 mm.
+  The rule for a start already resting on the contact (it must leave it) is unchanged.
+  **What is given up, said plainly**: the 0.5 mm came from v0.4.1/v0.4.2, where every line move planned through a hull
+  distance of 0 to -0.6 mm stalled at about -0.3 mm with 700 to 1900 N on this pair, and joint tracking is worth about
+  0.35 mm here. A move admitted at a gap near 0 can therefore press the pair together. The model then reads
+  `controller_stalled` (and the joint efforts in the observation); no body pair is named in a stall.
+- Not changed: the arm-versus-arm screen (5 mm between the arms' spheres, which themselves stand 5 to 8 mm outside the
+  meshes; 6 refusals in the nine runs). Its number is written into two messages the model reads; left for the user.
+  Not built: a mode that does not refuse at all and only warns.
+- 动作 (M06) `robodojo_generic/line_motion.py`: an arm-versus-arm refusal reported the same-arm pair (`link3`, `link5`)
+  and its positive distance as `collision_pair` / `min_clearance_m`; it now reports the two arms' links and their
+  distance (`collision_evidence`). Candidates beyond the nearest two were never checked but were counted under
+  `self_collision_path` in `candidate_rejections` (so a hop could show 22 self-collisions); they are counted as
+  `not_screened`. Both are fields of results the model reads; no sentence is changed.
+- Tests: `test_v0445.py`. Simulator check on the no-model bench (`first_moves`, `line_motion`): see the next entry or
+  COORDINATION.md; not done at the time of this commit.
+
 ## v0.4.44 — 2026-11-17 (scene read tools renamed; a second reading of the result without arms-home)
 
 User decisions 2026-11-17. Not used by any model run yet.

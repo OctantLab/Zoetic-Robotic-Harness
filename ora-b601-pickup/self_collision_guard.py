@@ -26,7 +26,16 @@ CLEARANCE_CAP_M = .03
 #: manufacturer hulls. Those were states pressed into contact: in the v0.4.1/0.4.2 batches every line move planned through
 #: 0 ... -0.6 mm stalled physically at about -0.3 mm with 700-1900 N on the link3/link5 pair (20+ stalls in 18 runs).
 #: The gap depends on joint4 and joint5 only; streamed tracking is within about 0.02 rad, worth roughly 0.35 mm here.
-ELBOW_HULL_ALLOWANCE_M = -.0005
+#: v0.4.3 to v0.4.44 therefore refused below a positive gap of 0.5 mm (-.0005).
+#: v0.4.45 (user 2026-11-17: "这个太保守了，请放宽条件，如果真的碰撞，模型也会知晓的"): the margin is taken away; the screen
+#: refuses when the two hulls touch (distance below 0). In the nine model runs of batch space3-r2 all 38 same-arm refusals
+#: were this pair and 29 of them were hulls still 0 to 0.5 mm apart. What is given up: with tracking worth about 0.35 mm
+#: a move admitted at a gap near 0 can press the pair together; the model then gets controller_stalled (no pair is named
+#: there). ELBOW_HULL_MARGIN_BEFORE_V0445_M keeps the old value for the record and for the bench.
+ELBOW_HULL_ALLOWANCE_M = 0.
+ELBOW_HULL_MARGIN_BEFORE_V0445_M = -.0005
+#: The face-axis fallback (hpp-fcl not importable) under-estimates the gap by up to 1.5 mm; it keeps its 0.5 mm margin.
+FALLBACK_MARGIN_M = .0005
 #: v0.4.5: a start that is already inside the model boundary (arm resting against itself after a stall) may only leave it:
 #: no sample deeper than the start by more than this, clear again within ESCAPE_RAD of joint travel, and clear from there on.
 #: v0.4.0-0.4.4 accepted any path that stayed within 1 mm of the boundary, which let the arm slide along the contact
@@ -132,9 +141,9 @@ class B601SelfCollisionModel(SphereSelfCollisionModel):
     def clearance(self, joints):
         gap, pair = self._sphere_clearance(joints)
         narrow = self._mesh_gap(tuple(float(v) for v in joints))
-        # v0.4.3: 0.5 mm planning margin on the exact hull distance (see ELBOW_HULL_ALLOWANCE_M).
+        # v0.4.45: no planning margin on the exact hull distance (see ELBOW_HULL_ALLOWANCE_M; 0.5 mm in v0.4.3 to v0.4.44).
         # The face-axis fallback keeps its 0.5 mm margin.
-        if getattr(self, '_b601_exact_hulls', None) is None: narrow -= .0005
+        if getattr(self, '_b601_exact_hulls', None) is None: narrow -= FALLBACK_MARGIN_M
         else: narrow += ELBOW_HULL_ALLOWANCE_M
         return (narrow, ('link3', 'link5')) if narrow < gap else (gap, pair)
 
@@ -165,7 +174,7 @@ from ora.environment.controllers.joint_path_clearance import InterArmSphereScree
 
 def _hull_clearance(self, joints):
     gap = self._mesh_gap(tuple(float(v) for v in joints))
-    return gap + ELBOW_HULL_ALLOWANCE_M if getattr(self, '_b601_exact_hulls', None) is not None else gap - .0005
+    return gap + ELBOW_HULL_ALLOWANCE_M if getattr(self, '_b601_exact_hulls', None) is not None else gap - FALLBACK_MARGIN_M
 
 
 def _leaves_contact(self, start, end, step=.02):

@@ -46,5 +46,6 @@ def bind_collision_screens(session):
         inter_arm_screen._b601_pruned=True;_ik.inter_arm_screen=inter_arm_screen
     return {'finger_geometry':'CuRobo frozen-open lock_joints matched by path screen',
             'locked_joints':dict(k.get('lock_joints',{})),
-            'additional_self_screen':'link3/link5 source collision convex-hull face-axis guard, 0.5mm margin',
-            'claim_boundary':'robot spheres plus conservative source mesh guard; not a scene or contact certificate'}
+            'additional_self_screen':'link3/link5 source collision convex-hull guard; refuses when the hulls touch (no margin from v0.4.45; 0.5 mm in v0.4.3 to v0.4.44)',
+            'elbow_hull_allowance_m':__import__('self_collision_guard').ELBOW_HULL_ALLOWANCE_M,
+            'claim_boundary':'robot spheres plus source mesh hull guard; not a scene or contact certificate'}
