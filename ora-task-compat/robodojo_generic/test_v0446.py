@@ -352,7 +352,8 @@ def test_a_call_the_program_result_does_not_list_has_no_model_line(tmp_path):
     import experience_records as er
     run = _program_run(tmp_path); path = run/'public/history/round-0000.json'; data = json.loads(path.read_text())
     data['tool_results'][0]['result']['calls'] = [{'tool': 'grasp_and_verify', 'grip_state': 'holding'}]       # the result lists the last call only
-    path.write_text(json.dumps(data)); records, _ = er.build(run, keep_coordinates=True)
+    temporary = path.with_name(path.name + '.test-tmp'); temporary.write_text(json.dumps(data)); os.replace(temporary, path)     # not rewritten in place (item 14)
+    records, _ = er.build(run, keep_coordinates=True)
     inside = [c for c in records[0]['execution']['calls'] if c['level'] == 'in_program']
     assert inside[0]['model_received'] is None and inside[1]['model_received'] == {'grip_state': 'holding'}
 
