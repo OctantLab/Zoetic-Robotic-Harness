@@ -49,7 +49,7 @@ def everything():
 # ---- clean mode -----------------------------------------------------------------------------------------------------
 #: sha256[:16] of the texts at harness-v0.4.21 that this version must not change when clean mode is off.
 UNCHANGED_AT_V0421 = {('b601', 'POLICY_MANUAL.txt', 'composite'): None, ('b601', 'MODEL_POLICY_MANUAL.txt', 'composite'): None,
-                      ('arx_x5', 'POLICY_MANUAL.txt', 'classic'): None, ('b601', 'PRIVILEGED_MANUAL.txt', 'composite'): None,
+                      ('arx_x5', 'POLICY_MANUAL.txt', 'classic'): None,   # PRIVILEGED_MANUAL.txt was reworded in v0.4.40 (user 2026-11-16)
                       ('b601', 'REACH_MANUAL.txt', 'composite'): None}
 
 

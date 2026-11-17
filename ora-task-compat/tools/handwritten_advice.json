@@ -445,7 +445,7 @@
   {
    "file": "PRIVILEGED_MANUAL.txt",
    "where": "",
-   "text": "You may use it as much as you like instead of estimating geometry from RGB-D. Physical contact, grasp retention and placement still have to be achieved and verified by actions.",
+   "text": "It can be called as often as you like. A position it does not return has to be worked out another way. Contact, holding and placement are established by actions and what you observe afterwards.",
    "clean": "",
    "delivery": "system",
    "when": "privileged_scene_info",
@@ -454,7 +454,8 @@
    "author": "harness authors (Claude sessions; before the 2026-11-09 baseline not recorded)",
    "items": [
     "hw-06"
-   ]
+   ],
+   "reworded": "2026-11-16 (user-approved rewording of the scene read text; first_seen is that of the earlier wording)"
   },
   {
    "file": "REACH_MANUAL.txt",

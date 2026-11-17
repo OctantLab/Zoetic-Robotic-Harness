@@ -1,5 +1,30 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.40 — 2026-11-16 (spatial guidance added; required reading removed; scene read text reworded)
+
+User decisions 2026-11-16. Not used by any model run yet.
+
+- 调度 (M01) `launch_formal.py`, 模型 (M02) `formal_cli.py`, new `spatial_guidance.py`: start option **spatial guidance**
+  `--spatial-guidance first|pointer` (default off). It adds one paragraph to the opening text and nothing else: no call is
+  held, no tool is added. `first` asks the model to start every analysis from the spatial facts and to say in its report
+  which values it used and where they came from; `pointer` only says where positions, sizes, geometry and coordinates are.
+  The source list follows the run: no depth line with `--no-depth`, the `scene_truth` line only with
+  `--privileged-scene-info`, only the depth tools that are offered. The wording is the user's; paths are those of the
+  policy workspace. Sent with `--clean` too (it is its own comparison axis).
+- **Removed: required reading** (`--require-read depth|scene`, v0.4.36-v0.4.39; `required_read.py` deleted, wiring taken out
+  of `formal_tools.py`, `formal_worker.py`, `formal_cli.py`, `launch_formal.py`). In batch space3-r2 it never held a call:
+  the model read once at the end of each reply and moved inside `run_program`, which the rule did not cover. Runs of
+  v0.4.36-v0.4.39 keep ", depth/scene reading required" in their group name (`tools/comparison_table.py`).
+- 观测与工具 (M05) `truth_tools.py`, `PRIVILEGED_MANUAL.txt`: the `scene_truth` description, the manual paragraph and the
+  `source` field of its result no longer say "privileged / truth / oracle / ground truth" and no longer promise "handles,
+  slots"; they say that an asset may define no marked points and that a container may have none for its compartments
+  (found on `fill_egg_holder`). Tool name and returned data are unchanged. `scene_truth_todos` text is unchanged.
+- 记录与检查 (M13) `tools/comparison_table.py`: group name and switches carry `spatial_guidance`.
+  `tools/handwritten_advice.json`: the passage of item hw-06 follows the new manual wording.
+- Tests: `test_v0440.py`; `test_v0436.py` keeps the two tests that still apply; `test_v0422.py` no longer pins
+  `PRIVILEGED_MANUAL.txt` to its v0.4.21 text. Pair runs of v0.4.39 and earlier in the coordinates-open mode with care:
+  the scene read text differs.
+
 ## v0.4.39 — 2026-11-16 (model runs ended on an error while writing their report since v0.4.35)
 
 - 调度 (M03), `formal_worker.py`: the dict of closing functions added in v0.4.35 was named `late`, the name the round loop

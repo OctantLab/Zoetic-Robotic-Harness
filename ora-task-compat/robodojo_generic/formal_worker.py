@@ -163,8 +163,6 @@ def main():
                     # v0.4.29: no further round can start after this one (time limit reached during the reply, or the last round).
                     last_round=late or turn==39
                     if composite is not None:composite.interrupt_round=None
-                    # v0.4.36 (--require-read): whether the moving calls of this reply are run is read once, here, before any of them
-                    read_gate=getattr(tools,'read_gate',None);may_move=read_gate.fresh if read_gate is not None else True
                     for tool_call in output['tool_calls']:
                         name,arguments,problem=tool_entry(tool_call)
                         if problem:
@@ -180,10 +178,6 @@ def main():
                         if why:
                             value={'skipped':True,'reason':why,'physics_advanced':False}
                             feedback.append({'name':name,'arguments':arguments,'result':value});tool_checks.append({'name':name,'returned':False,'skipped':True})
-                            continue
-                        held=read_gate.refusal(name,may_move) if read_gate is not None else None
-                        if held:
-                            feedback.append({'name':name,'arguments':arguments,'result':held});tool_checks.append({'name':name,'returned':False,'skipped':True,'required_read':read_gate.kind})
                             continue
                         try:
                             # Malformed model JSON is a refused call, not a run fault.
@@ -220,7 +214,6 @@ def main():
                 and any(v['public'].get('result',{}).get('execution_status')=='reached' for v in channel.states.values())),
                 task_success_not_inferred_from_model_declaration=True)
             report['tool_checks']=tool_checks
-            if getattr(tools,'read_gate',None) is not None:report['required_read']=tools.read_gate.summary()
             if args.mode=='smoke' and tools.models_enabled:
                 successful={v['name'] for v in tool_checks if v.get('returned') and v.get('success')}
                 report['model_tools_passed']=all(n in successful for n in ('vision_ground','vision_segment','grasp_plan'))

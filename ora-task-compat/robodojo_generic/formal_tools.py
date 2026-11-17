@@ -116,7 +116,6 @@ class TaskTools:
         # an RGB-only run: align_plan reads depth and was still offered there until v0.4.27 although the manual said it was not.
         self.withdrawn=registry.withdraw_unavailable(session.backend.has)
         self._definitions=registry.definitions()
-        import required_read;self.read_gate=required_read.for_tools(self)   # v0.4.36: --require-read (None when off)
         save(run/'robot-profile.json',{'profile':dict(self.profile),'ora_descriptor_check':self.profile.verify_against_ora(),'toolset':self.toolset})
         save(run/'tool-definitions.json',self._definitions)
         save(run/'tool-registry.json',{'offered':registry.table(),'withdrawn_for_missing_capability':self.withdrawn})
@@ -153,11 +152,8 @@ class TaskTools:
         the exception) to private-tool-calls.jsonl: the complete tool record the run ledger reads (host only)."""
         import time
         t0=time.monotonic();c0=self.session.backend.physics_step();status='ok';began=time.time();outcome=None
-        gate=getattr(self,'read_gate',None)
-        if gate is not None:gate.started(name)
         try:
             outcome=self._invoke_policy(name,arguments)
-            if gate is not None:gate.finished(name,outcome)
             return outcome
         except BaseException as exc:
             status=type(exc).__name__;outcome={'raised':status,'code':str(getattr(exc,'code','')),'message':str(exc)[:500]};raise

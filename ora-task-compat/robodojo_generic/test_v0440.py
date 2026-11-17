@@ -44,7 +44,7 @@ def test_switch_reaches_config_text_and_group_name():
     assert 'spatial_guidance.for_tools(tools)' in cli
     sys.path.insert(0, str(HERE.parent/'tools'))
     import comparison_table as ct
-    assert ct.group({'privileged_scene_info': True, 'require_read': 'scene', 'spatial_guidance': 'first'}) == 'coordinates open, scene reading required, spatial guidance: first'
+    assert ct.group({'privileged_scene_info': True, 'spatial_guidance': 'first'}) == 'coordinates open, spatial guidance: first'
     assert ct.group({'depth_camera': False, 'spatial_guidance': 'pointer'}) == 'depth off, spatial guidance: pointer'
     assert ct.group({'depth_camera': False}) == 'depth off'
 
@@ -55,3 +55,21 @@ def test_off_by_default_changes_nothing():
         session = S()
         def definitions(self): return []
     assert sg.for_tools(T()) is None
+
+
+def test_required_reading_is_gone():
+    assert not (HERE/'required_read.py').exists()
+    for name in ('launch_formal.py', 'formal_cli.py', 'formal_worker.py', 'formal_tools.py'):
+        text = (HERE/name).read_text()
+        assert 'require_read' not in text and 'read_gate' not in text and '--require-read' not in text
+
+
+def test_scene_read_wording():
+    import truth_tools
+    d = truth_tools.definitions(lambda name, description, properties: {'name': name, 'description': description})[0]['description']
+    manual = (HERE/'PRIVILEGED_MANUAL.txt').read_text(); src = (HERE/'truth_tools.py').read_text()
+    for t in (d, manual):
+        for word in ('PRIVILEGED', 'ORACLE', 'oracle', 'ground-truth', 'ground truth', 'handles', 'slots'):
+            assert word not in t
+    assert 'none for its separate compartments' in d and 'Mesh shapes are not returned' in d
+    assert "'source': 'simulator direct read'" in src

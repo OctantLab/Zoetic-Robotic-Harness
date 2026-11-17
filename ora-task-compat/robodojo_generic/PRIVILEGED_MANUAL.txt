@@ -1,7 +1,7 @@
-ORACLE EXPERIMENT: this run additionally gives you privileged simulator truth.
-scene_truth returns the live ground-truth pose, size, functional points (handles,
-slots, support points; world coordinates), layout records, articulation joint
-positions, table height and robot base poses of every scene object. It does not
-report task success or reward, and it does not move anything.[[guide]] You may use it as
-much as you like instead of estimating geometry from RGB-D. Physical contact,
-grasp retention and placement still have to be achieved and verified by actions.[[/guide]]
+This run also lets you read the simulator directly. scene_truth returns the current
+pose, bounding boxes, layout record and joint positions of every scene object, the
+table height and the robot base poses, and the marked points an asset defines, if it
+defines any. It does not report task success or reward, and it does not move
+anything.[[guide]] It can be called as often as you like. A position it does not return has
+to be worked out another way. Contact, holding and placement are established by
+actions and what you observe afterwards.[[/guide]]

@@ -31,7 +31,7 @@ def _json(path, default=None):
 def group(config):
     """Plain name of the information a run gave its model, from the switches in config.json."""
     models = config.get('model_backends') not in (None, 'disabled')
-    # v0.4.36: --require-read is part of the group name (a run with the rule is not the same group as one without)
+    # --require-read existed in v0.4.36-v0.4.39 only (removed in v0.4.40); runs of those versions keep it in their group name
     forced = {'depth': ', depth reading required', 'scene': ', scene reading required'}.get(config.get('require_read'), '')
     # v0.4.40: --spatial-guidance is part of the group name too
     forced += {'first': ', spatial guidance: first', 'pointer': ', spatial guidance: pointer'}.get(config.get('spatial_guidance'), '')

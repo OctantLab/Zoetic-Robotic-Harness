@@ -14,11 +14,12 @@ MAX_META_CHARS = 6000
 
 
 def definitions(definition):
-    return [definition('scene_truth', 'PRIVILEGED SIMULATOR TRUTH (oracle experiment). Returns the live ground-truth pose '
-                       '(position m, quaternion wxyz, episode frame), asset geometry (bounding-box extents, physical size), '
-                       'functional points (handles, slots, support points; local and world coordinates), layout records, '
-                       'articulation joint positions, table surface height and robot base poses for every scene object. '
-                       'Does not report task success or reward. Does not advance physics.',
+    return [definition('scene_truth', 'Reads the simulator directly. For every scene object it returns the current pose '
+                       '(position in metres, quaternion wxyz, episode frame), bounding boxes (corner points and extents), the layout record, '
+                       'and joint names and positions for articulated objects; it also returns the table surface height and the robot base poses. '
+                       'Where the asset defines marked points, they are returned in local and world coordinates. Which points an asset defines '
+                       'varies: some objects have none, and a container may have one point for the whole object and none for its separate '
+                       'compartments. Mesh shapes are not returned. Does not report task success or reward. Does not advance physics.',
                        {'labels': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional subset of object labels; default all.'}})]
 
 
@@ -158,7 +159,7 @@ def scene_truth(session, args, *, host_bench=False):
         try: robots[arm] = {'base_pose_xyz_wxyz': _arr(robot.entity_origin_pose)}
         except Exception: pass
     table = getattr(lm, 'table_info', [{}])[0]
-    return {'source': 'privileged simulator ground truth (oracle experiment)', 'frame': 'episode-local, metres',
+    return {'source': 'simulator direct read', 'frame': 'episode-local, metres',
             'table': {k: (float(v) if isinstance(v, (int, float)) else v) for k, v in table.items()} if isinstance(table, dict) else str(table),
             'robots': robots, 'objects': objects, 'physics_advanced': False, 'task_success_reported': False}
 
