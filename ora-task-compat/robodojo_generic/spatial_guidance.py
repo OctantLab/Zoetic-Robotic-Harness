@@ -9,6 +9,9 @@ The wording is the user's (2026-11-16); the paths are those of the policy worksp
 read as in every run and does not act on it. The switch is its own comparison axis, so the text is sent with --clean too.
 """
 LEVELS = ('first', 'pointer')
+#: v0.4.47 (user 2026-11-17): a task run with a model that opens spatial information (--privileged-scene-info, and so the
+#: full-information feasibility test too) always carries spatial guidance. With no level named the launcher takes this one.
+OPEN_COORDINATES_DEFAULT = 'first'
 DEPTH_TOOLS = ('mark_point', 'geometry_query', 'align_plan')
 
 FIRST = ('Spatial information first. Every time you read an observation or analyse the situation, start from the spatial facts '
@@ -46,6 +49,17 @@ def sources(depth, offered):
 def text(level, depth, offered):
     if level not in LEVELS: raise ValueError('spatial guidance level must be one of %s' % (LEVELS,))
     return (FIRST if level == 'first' else POINTER) + '\n' + '\n'.join('* ' + l for l in sources(depth, offered))
+
+
+def level_for_launch(asked, open_coordinates, with_model=True):
+    """(level, set_by) for one launch. asked: the level named on the command line or None; open_coordinates: the run
+    offers scene_read; with_model: a mode that calls the model. A named level always stands. set_by is 'command_line',
+    'default_with_open_coordinates' or None (guidance off: sensors-only runs that name no level, and checks without a model)."""
+    if asked:
+        if asked not in LEVELS: raise ValueError('spatial guidance level must be one of %s' % (LEVELS,))
+        return asked, 'command_line'
+    if open_coordinates and with_model: return OPEN_COORDINATES_DEFAULT, 'default_with_open_coordinates'
+    return None, None
 
 
 def for_tools(tools):

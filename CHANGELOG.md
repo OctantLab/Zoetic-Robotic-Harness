@@ -1,5 +1,22 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.47 — 2026-11-17 (a run that opens spatial information always carries spatial guidance)
+
+User 2026-11-17: an arm "spatial information opened, spatial guidance off" has no meaning ("我之所以开空间信息，就是测试模型
+在有空间信息的情况下能有多少提升和进步"); asked what "automatically take level first" means, answered "好的，这样很好".
+
+- 调度 (M01) `launch_formal.py`, 观测与工具 (M05) `spatial_guidance.py` (`level_for_launch`, `OPEN_COORDINATES_DEFAULT`):
+  a task run with a model (`--mode smoke|formal`) started with `--privileged-scene-info` (coordinates-open mode; the
+  full-information feasibility test needs the same switch) and no `--spatial-guidance` now gets level `first`. A named
+  level stands (`--spatial-guidance pointer`). Sensors-only runs are unchanged (off unless named); checks without a model
+  are unchanged. `config.json` gains `spatial_guidance_set_by`: `command_line` or `default_with_open_coordinates`.
+- The paragraph the model reads is the one of v0.4.40 (the user's wording), unchanged. Nothing is held and no tool is
+  added: the host still does not make the model call `scene_read`; the comparison table lists how often it did.
+- There is no switch that turns the guidance off in a coordinates-open run. Coordinates-open task runs of v0.4.40 to
+  v0.4.46 started without `--spatial-guidance` had none; the nine runs of batch space3-r2 (v0.4.38/v0.4.39) had none
+  either. Name this when such runs are put next to later ones.
+- Tests: `test_v0447.py` (6), one pin in `test_v0440.py`. No task run with a model was made on this version.
+
 ## v0.4.46 — 2026-11-17 (the fourteen findings of the Codex review of v0.4.45)
 
 Codex review of main d902c30 (`collab/handouts/20261117-codex-Zoetic-v0.4.45-项目复查与架构.md`): 2 findings that block a

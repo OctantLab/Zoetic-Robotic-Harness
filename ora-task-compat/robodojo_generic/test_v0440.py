@@ -40,7 +40,7 @@ def test_the_text_holds_no_rule_and_no_scoring_word():
 def test_switch_reaches_config_text_and_group_name():
     launch = (HERE/'launch_formal.py').read_text(); cli = (HERE/'formal_cli.py').read_text()
     assert "'--spatial-guidance',choices=('first','pointer'),default=None" in launch
-    assert "if args.spatial_guidance:config['spatial_guidance']=args.spatial_guidance" in launch
+    assert "spatial_guidance.level_for_launch(args.spatial_guidance,bool(args.privileged_scene_info),args.mode in ('smoke','formal'))" in launch   # v0.4.47
     assert 'spatial_guidance.for_tools(tools)' in cli
     sys.path.insert(0, str(HERE.parent/'tools'))
     import comparison_table as ct

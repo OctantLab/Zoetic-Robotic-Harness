@@ -74,7 +74,7 @@ def main():
     p.add_argument('--thin-object-tools',action='store_true',help='add generic reach_map and surface_pinch tools')
     p.add_argument('--model-backends',choices=('disabled','isolated'),default='isolated')
     p.add_argument('--run-all-rounds',action='store_true',help='v0.4.37: the task run ends only on the round limit or on the model declaring finish_episode: task time limit none, no thinking-time limit, and a reply without tool calls is followed by the next round')
-    p.add_argument('--spatial-guidance',choices=('first','pointer'),default=None,help='spatial guidance (default off): one paragraph in the opening text and nothing else. first = start every analysis from the spatial facts and say which values were used; pointer = only say where positions, sizes, geometry and coordinates are in this run. The source list follows the mode (no depth line with --no-depth, scene_truth only with --privileged-scene-info). Nothing is held and no tool is added (spatial_guidance.py)')
+    p.add_argument('--spatial-guidance',choices=('first','pointer'),default=None,help='spatial guidance: one paragraph in the opening text and nothing else. Default: off in sensors-only runs; first in runs with a model that open spatial information (--privileged-scene-info), from v0.4.47. first = start every analysis from the spatial facts and say which values were used; pointer = only say where positions, sizes, geometry and coordinates are in this run. The source list follows the mode (no depth line with --no-depth, scene_truth only with --privileged-scene-info). Nothing is held and no tool is added (spatial_guidance.py)')
     p.add_argument('--layout-id',type=int,default=21)
     p.add_argument('--seed-selection',type=Path)
     p.add_argument('--qualification',type=Path)
@@ -151,7 +151,10 @@ def main():
     config['table_plane']=workstation.for_config(config)
     if args.no_depth and args.model_backends!='disabled':raise ValueError('--no-depth needs --model-backends disabled (SAM3 and the grasp model read depth)')
     config['depth_camera']=not args.no_depth
-    if args.spatial_guidance:config['spatial_guidance']=args.spatial_guidance
+    # v0.4.47 (user 2026-11-17): a run with a model that opens spatial information always carries spatial guidance; level first unless one is named
+    import spatial_guidance
+    level,set_by=spatial_guidance.level_for_launch(args.spatial_guidance,bool(args.privileged_scene_info),args.mode in ('smoke','formal'))
+    if level:config['spatial_guidance']=level;config['spatial_guidance_set_by']=set_by
     config['refined_finger_spheres']=bool(profile['refined_finger_spheres']) and not args.coarse_finger_spheres
     config['refined_link_spheres']=bool(profile.get('refined_link_spheres')) and not args.coarse_link_spheres
     # v0.4: straight-line streamed single-arm moves (line_motion.py); robot profile opts in.
