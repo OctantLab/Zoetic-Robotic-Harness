@@ -1,6 +1,8 @@
 """Per-round ledger of one finished task run (check-list item C-0, module M13). Host only; read-only on the run's records.
 
-Usage: run_ledger.py <run directory> [--out DIR] [--check-only]
+Usage: run_ledger.py <run directory> [--out DIR] [--check-only] [--summary-from-calls]
+Exit: 0 built and every check true; 2 built, a check is false; 3 not built: the audit stream is not in the run folder
+(a slimmed run), nothing written and an existing ledger kept.
 
 A task run already records everything the model received and produced, but in four places: the hash-chained audit of each
 CLI call (private-cli-audit/<session>/), the round history (public/history/round-*.json), the call records (calls/NNN.json)
@@ -20,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -354,8 +357,82 @@ def information_mode(config):
     return 'sensor_only'
 
 
+class SourceMissing(RuntimeError):
+    """The audit stream a ledger is built from is not in the run folder any more (v0.4.46); nothing was written."""
+
+
+def audit_source(run, calls=None):
+    """Whether the per-request audit stream of every recorded model call is still in the run folder.
+
+    v0.4.46 (Codex review 2026-11-17, item 02): a run slimmed to the lean tier keeps calls/NNN.json but not
+    private-cli-audit/. Building its ledger again then found no request at all and wrote that over the existing ledger:
+    the five old ledgers among the 44 slimmed task runs (11, 6, 41, 151 and 211 requests) would each have become 0
+    requests, and the command still left with 0."""
+    run = Path(run); calls = sorted((run / 'calls').glob('*.json')) if calls is None else calls
+    wanted = [str(s) for s in ((load(p, {}) or {}).get('message', {}).get('audit_session') for p in calls) if s]
+    gone = [s for s in wanted if not (run / 'private-cli-audit' / s / 'events.jsonl').is_file()]
+    slim = load(run / 'slim-record.json', {}) or {}
+    if isinstance(slim, list):                     # one entry per slimming pass; the last one says where the run stands
+        slim = next((entry for entry in reversed(slim) if isinstance(entry, dict)), {})
+    packed = (run / 'private-cli-audit.tar.zst').is_file()
+    return {'complete': not gone, 'model_calls': len(wanted), 'calls_without_audit_stream': len(gone),
+            'state': 'present' if not gone else ('packed' if packed else 'removed'),
+            'how_to_restore': 'zstd -dc --long=27 private-cli-audit.tar.zst | tar -xf -   (in the run folder)' if gone and packed else None,
+            'slim_tier': slim.get('tier'), 'existing_ledger': (run / 'ledger' / 'index.json').is_file()}
+
+
+def summary_from_call_records(run):
+    """What can still be said about a run whose audit stream is gone, from calls/NNN.json alone. The per-request detail
+    (what was sent, what came back, commands, outputs) cannot be recovered and is written as unknown, never as 0."""
+    run = Path(run); rows = []
+    for path in sorted((run / 'calls').glob('*.json')):
+        message = (load(path, {}) or {}).get('message', {}); usage = message.get('usage') or {}
+        attempted = usage.get('requests_attempted')
+        rows.append({'round': int(path.stem) if path.stem.isdigit() else path.stem, 'audit_session': message.get('audit_session'),
+                     'requests': attempted if isinstance(attempted, int) else 'unknown', 'tokens': tokens(usage.get('known_totals')),
+                     'elapsed_seconds': (message.get('call_timing') or {}).get('elapsed_seconds', 'unknown')})
+    known = [r['requests'] for r in rows if isinstance(r['requests'], int)]
+    return {'schema': 'zoetic.ledger.recovered-summary.v1', 'run': run.name,
+            'source': 'calls/NNN.json only (the usage each returned model call reported); the audit stream is not in the run folder',
+            'covers': 'model calls that returned and were recorded; a call that never returned has no file here',
+            'rounds': rows, 'totals': {'rounds': len(rows), 'requests': sum(known) if len(known) == len(rows) else 'unknown',
+                                       'requests_known_sum': sum(known), 'rounds_without_request_count': len(rows) - len(known),
+                                       'tokens': add_tokens([r['tokens'] for r in rows])},
+            'request_detail': 'unknown: not recoverable (what was sent, what came back, commands and their outputs)',
+            'audit_source': audit_source(run), 'generated_unix_s': time.time()}
+
+
 def build(run, out=None, write=True):
-    run = Path(run); out = Path(out) if out else run / 'ledger'
+    """Build the ledger. With write=True it is first written into a folder beside the target and put in place only when
+    complete (v0.4.46), so a build that stops half-way cannot leave a mixed or shortened ledger; a run whose audit stream
+    is gone raises SourceMissing before anything is touched."""
+    run = Path(run); final = Path(out) if out else run / 'ledger'
+    source = audit_source(run)
+    if not source['complete']:
+        raise SourceMissing(f"{run.name}: the audit stream of {source['calls_without_audit_stream']} of {source['model_calls']} model calls is not in the run folder "
+                            f"({source['state']}{'; slimmed to tier ' + str(source['slim_tier']) if source['slim_tier'] else ''}). Nothing was written"
+                            + ('; the existing ledger is kept as it is' if (final / 'index.json').is_file() else '')
+                            + ('. Restore with: ' + source['how_to_restore'] if source['how_to_restore'] else '. Counts that can still be read: run_ledger.py <run> --summary-from-calls'))
+    out = final.with_name(final.name + f'.building-{os.getpid()}') if write else final
+    if write and out.exists(): shutil.rmtree(out)
+    try:
+        index = _build(run, out, write)
+    except BaseException:
+        if write: shutil.rmtree(out, ignore_errors=True)
+        raise
+    if write:
+        # put in place: the previous ledger (if any) is moved aside first and removed only after the new one is there
+        aside = final.with_name(final.name + f'.replaced-{os.getpid()}')
+        if final.exists(): os.replace(final, aside)
+        try: os.replace(out, final)
+        except BaseException:
+            if aside.exists() and not final.exists(): os.replace(aside, final)
+            raise
+        shutil.rmtree(aside, ignore_errors=True)
+    return index
+
+
+def _build(run, out, write):
     config = load(run / 'config.json', {}); request = load(run / 'request.json', {})
     observation_images = {}
     for path in sorted((run / 'public/observations').glob('*/*/rgb.jpg')):
@@ -396,6 +473,13 @@ def build(run, out=None, write=True):
         usage = load(folder / 'token_usage.json', {})
         unmatched.append({'audit_session': folder.name, 'call': load(folder / 'call_timing.json'),
                           'requests_attempted': usage.get('requests_attempted', 'unknown'), 'tokens': tokens(usage.get('known_totals'))})
+    lost = [u['requests_attempted'] for u in unmatched]
+    returned_requests = sum(r['requests'] for r in rounds)
+    whole = {'model_calls': len(rounds) + len(unmatched), 'model_calls_without_a_round': len(unmatched),
+             'requests': returned_requests + sum(lost) if all(isinstance(n, int) for n in lost) else 'unknown',
+             'requests_known_sum': returned_requests + sum(n for n in lost if isinstance(n, int)),
+             'tokens': add_tokens([r['tokens'] for r in rounds] + [u['tokens'] for u in unmatched]),
+             'note': 'rounds that returned plus model calls that never became a round; a number the provider did not return stays unknown (known_sum beside it)'}
     index = {'schema': 'zoetic.ledger.run.v1', 'run': run.name, 'task': config.get('task'), 'robot': config.get('robot') or request.get('robot'),
         'layout_id': config.get('layout_id'), 'mode': request.get('mode'), 'model': request.get('model') or config.get('policy_model'),
         'reasoning_effort': request.get('effort'), 'harness_release': config.get('harness_release'), 'harness_commit': config.get('harness_commit'),
@@ -411,7 +495,13 @@ def build(run, out=None, write=True):
                    'requests_without_response': sum(r['requests_without_response']['count'] for r in rounds),
                    'seconds_waited_on_requests_without_response': 'unknown' if any(r['requests_without_response']['waited_s'] == 'unknown' for r in rounds)
                        else round(sum(r['requests_without_response']['waited_s'] for r in rounds), 3),
-                   'tokens_of_calls_without_a_round': add_tokens([u['tokens'] for u in unmatched]) if unmatched else None},
+                   'tokens_of_calls_without_a_round': add_tokens([u['tokens'] for u in unmatched]) if unmatched else None,
+                   # v0.4.46 (Codex review 2026-11-17, item 03): everything above counts the rounds that returned. A model call
+                   # that never became a round (the CLI process failed) still sent requests and used tokens:
+                   # sweep_blocks/formal-04027fb9 had 4 such requests, so the run cost 81 requests and 10,548,238 input tokens
+                   # while the totals above (and the comparison table) said 77 and 9,549,044. Both are now written.
+                   'scope_of_the_fields_above': 'rounds that returned a reply',
+                   'whole_task_run': whole},
         'checks': {'all_round_checks_passed': all(r['checks_passed'] for r in rounds),
                    'every_host_tool_call_placed_in_a_round': tool_log['unplaced'] == 0 and tool_log['rows'] == sum(r['host_tool_log']['calls'] for r in rounds),
                    'every_top_level_tool_found_in_host_log': executed == sum(r['host_tool_log']['top'] for r in rounds),
@@ -433,9 +523,22 @@ if __name__ == '__main__':
     arguments = [a for a in sys.argv[1:] if not a.startswith('--')]
     out = sys.argv[sys.argv.index('--out') + 1] if '--out' in sys.argv else None
     if out in arguments: arguments.remove(out)
-    result = build(arguments[0], out, write='--check-only' not in sys.argv)
-    print(json.dumps({'run': result['run'], 'model': result['model'], 'information_mode': result['information_mode'],
+    if '--summary-from-calls' in sys.argv:
+        # counts that survive the lean tier; written beside an existing ledger as its own file, never as index.json
+        summary = summary_from_call_records(arguments[0])
+        if '--check-only' not in sys.argv:
+            target = (Path(out) if out else Path(arguments[0]) / 'ledger') / 'recovered-summary.json'
+            put(target, json.dumps(summary, indent=1, ensure_ascii=False))
+        print(json.dumps({k: summary[k] for k in ('run', 'source', 'totals', 'request_detail', 'audit_source')}, ensure_ascii=False)); sys.exit(0)
+    try: result = build(arguments[0], out, write='--check-only' not in sys.argv)
+    except SourceMissing as problem:
+        print(json.dumps({'written': False, 'error': str(problem), 'audit_source': audit_source(arguments[0])}, ensure_ascii=False)); sys.exit(3)
+    # exit 2 when a check of the built ledger is false (it used to be 0 whatever the checks said); the ledger is written
+    # all the same, because a failed check is a fact about the task run (for example a request without a response)
+    failed = sorted(name for name, good in result['checks'].items() if not good)
+    print(json.dumps({'checks_failed': failed, 'run': result['run'], 'model': result['model'], 'information_mode': result['information_mode'],
                       'totals': result['totals'], 'checks': result['checks'], 'long_texts': result['long_texts'],
                       'reasoning': {'readable': sum(r['reasoning']['with_readable_text'] for r in result['rounds']),
                                     'encrypted_only': sum(r['reasoning']['encrypted_only'] for r in result['rounds'])},
                       'rounds_with_failed_checks': [r['round'] for r in result['rounds'] if not r['checks_passed']]}, ensure_ascii=False))
+    sys.exit(2 if failed else 0)

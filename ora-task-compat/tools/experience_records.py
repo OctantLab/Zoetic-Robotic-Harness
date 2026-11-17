@@ -18,6 +18,9 @@ eight parts goes under ``unplaced`` (cost of the round, pointers to the program 
 
 Every block says where it came from:
   seen_by_model    the model was given it or wrote it
+  seen_by_program  a program the model submitted received it while it ran (the full result of a call the program made).
+                   The model itself was given only the short line under ``model_received`` and whatever the program
+                   returned or printed (v0.4.46; until v0.4.45 these results were filed under seen_by_model)
   robot_recorded   the robot / host recorded it; the model did not look at it (receipts, per-step traces, timing)
 
 Files read (allow-list; nothing else is opened, and no path with a ``private`` component):
@@ -223,6 +226,19 @@ def action_ids(result):
     return found
 
 
+def model_got(call):
+    """What the model itself was given of one call's result: the brief of a direct call, the one-line summary of a call
+    made inside a program (empty when the program result does not list it)."""
+    return call['result_brief'] if call.get('level') != 'in_program' else (call.get('model_received') or {})
+
+
+def only_program(call):
+    """Fields of a call made inside a program that the program received and the model's line does not carry (or carries differently)."""
+    if call.get('level') != 'in_program': return {}
+    line = call.get('model_received') or {}
+    return {k: v for k, v in call['result_brief'].items() if line.get(k) != v}
+
+
 def round_number(path):
     """The round number in the history file name (round-0003.json -> 3); a gap in the numbers is kept, not renumbered."""
     match = re.fullmatch(r'round-(\d+)\.json', Path(path).name)
@@ -234,15 +250,25 @@ def calls_of(run, tool_results):
     out = []
     for index, call in enumerate(tool_results or []):
         result = call.get('result') if isinstance(call.get('result'), dict) else {}
-        entry = {'tool': call.get('name'), 'level': 'top', 'arguments': call.get('arguments'), 'result_brief': brief(result),
+        entry = {'tool': call.get('name'), 'level': 'top', 'from': 'seen_by_model', 'arguments': call.get('arguments'), 'result_brief': brief(result),
                  'observation_after': observation_of(result), 'full_result': f'tool_results[{index}]', '_action_ids': action_ids(result)}
         inner = []
         if call.get('name') == 'run_program' and result.get('program_id'):
             entry['program'] = {'id': result['program_id'], 'source': f'program-runs/{result["program_id"]}/source.py'}
             record = read(run, f'program-runs/{result["program_id"]}/record.json') or {}
-            for k, c in enumerate(record.get('calls') or []):
+            # v0.4.46 (Codex review 2026-11-17, item 11): the full result of a call made inside a program went to the
+            # program. The model was given one short line per call (program_tools._brief, in the program's own result);
+            # play_stacking_toy/formal-1472187c: the program received a lift of 0.0995 m and a finger opening of 0.0565 m,
+            # the model's line said only "holding". The two are now kept apart: result_brief is what the program received,
+            # model_received is the model's line (None when the program result does not list it).
+            made = record.get('calls') or []; lines = result.get('calls') if isinstance(result.get('calls'), list) else []
+            shift = len(made) - len(lines)                     # the program result lists the last calls only
+            for k, c in enumerate(made):
                 r = c.get('result') if isinstance(c.get('result'), dict) else {}
-                inner.append({'tool': c.get('name'), 'level': 'in_program', 'arguments': c.get('arguments'), 'result_brief': brief(r),
+                line = lines[k - shift] if 0 <= k - shift < len(lines) else None
+                line = line if isinstance(line, dict) and line.get('tool') == c.get('name') else None
+                inner.append({'tool': c.get('name'), 'level': 'in_program', 'from': 'seen_by_program', 'arguments': c.get('arguments'), 'result_brief': brief(r),
+                              'model_received': None if line is None else {a: b for a, b in line.items() if a != 'tool'},
                               'observation_after': observation_of(r), 'full_result': f'program-runs/{result["program_id"]}/record.json calls[{k}]',
                               '_action_ids': action_ids(r)})
             entry['observation_after'] = None        # its receipts belong to the calls it made
@@ -360,12 +386,17 @@ def build(run, keep_coordinates=False):
             'constraints': {'from': 'seen_by_model', 'model_uncertainty': report.get('uncertainty'), 'model_needs': report.get('needed_information'),
                             'control_steps_left': (packet(before) or {}).get('remaining_native_control_ticks'),
                             'rounds_left': status.get('rounds_left_after_this'),
-                            'blocks_reported': [{'tool': c['tool'], **{k: c['result_brief'][k] for k in ('failure_code', 'reason', 'advice', 'note', 'error') if k in c['result_brief']}}
-                                                for c in calls if any(k in c['result_brief'] for k in ('failure_code', 'reason', 'error'))],
+                            'blocks_reported': [{'tool': c['tool'], **{k: model_got(c)[k] for k in ('failure_code', 'reason', 'advice', 'note', 'error') if k in model_got(c)}}
+                                                for c in calls if any(k in model_got(c) for k in ('failure_code', 'reason', 'error'))],
                             'limits_in_force': None},
             'motion': {'from': 'robot_recorded', 'actions': motion},
-            'execution': {'from': 'seen_by_model', 'calls': calls, 'full_results_file': f'public/history/{rounds[index].name}'},
-            'effect': {'from': 'seen_by_model', 'measured_on_the_spot': [{'tool': c['tool'], **c['result_brief']} for c in calls if c['result_brief']],
+            'execution': {'from': 'seen_by_model', 'calls': calls, 'full_results_file': f'public/history/{rounds[index].name}',
+                          'calls_note': 'the calls and their arguments are the model\'s; each call says under "from" who received its result '
+                                        '(seen_by_model: a direct call; seen_by_program: a call a submitted program made, the model got only model_received)'},
+            # measured_on_the_spot holds only what the model was given; what only a program received is listed apart
+            'effect': {'from': 'seen_by_model', 'measured_on_the_spot': [{'tool': c['tool'], 'level': c['level'], **model_got(c)} for c in calls if model_got(c)],
+                       'measured_inside_programs': {'from': 'seen_by_program', 'note': 'received by a program the model submitted; not given to the model unless its program returned it',
+                                                    'items': [{'tool': c['tool'], **only_program(c)} for c in calls if only_program(c)]},
                        'observation_id': after, 'images': images(packet(after)), 'robot': arm_state(packet(after)),
                        'model_next_round': None if following is None else {'previous_result': following.get('previous_result'), 'saw': following.get('observation'),
                                                                          'judgement': following.get('judgement')},
@@ -453,6 +484,10 @@ def markdown(records, summary):
                          + (f'；程序源码 `{c["program"]["source"]}`' if c.get('program') else '') + f'；对应动作 {len(c.get("receipts") or [])} 个')
         lines += ['', '**八、这一次执行以后的效果**', '- 当场量到的：' + ('没有' if not eff['measured_on_the_spot'] else '')]
         for m in eff['measured_on_the_spot']:
+            lines.append(f'  - {m["tool"]}' + ('（程序里，模型拿到的一行）' if m.get('level') == 'in_program' else '') + '：' + json.dumps({k: v for k, v in m.items() if k not in ('tool', 'level')}, ensure_ascii=False)[:420])
+        inside = (eff.get('measured_inside_programs') or {}).get('items') or []
+        if inside: lines.append('- 只有模型写的程序当场拿到、没有交给模型的读数：')
+        for m in inside:
             lines.append(f'  - {m["tool"]}：' + json.dumps({k: v for k, v in m.items() if k != 'tool'}, ensure_ascii=False)[:420])
         lines.append(f'- 之后的画面：{say(eff["observation_id"])}')
         if eff['model_next_round']:

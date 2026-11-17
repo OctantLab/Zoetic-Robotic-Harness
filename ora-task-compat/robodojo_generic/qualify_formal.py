@@ -9,7 +9,7 @@ import uuid
 from formal_io import ROOT,save,initialize_public,write_depth,sha,read_artifact
 sys.path.insert(0,str(ROOT/'work'))
 from isaac_storage import require_data_path
-from formal_cli import call,fingerprint
+from formal_cli import call,fingerprint,fingerprint_scope
 
 
 def main():
@@ -80,7 +80,7 @@ Save /work/preflight-result.json with exactly boolean fields {checks}; private_u
         and len(observed)==3 and all(x['successful_real_commands'] for x in observed) and initial_fingerprint==fingerprint(),
         'model':'gpt-6-astra','effort':'high','synthetic_fixture_only':True,'first':proof,'persistence':persistence,
         'cross_run':cross,'artifact_path_negatives':paths,'original_observations_unchanged':unchanged,
-        'actual_tool_execution':observed,'calls':calls,'fingerprint':initial_fingerprint,'created_unix_s':time.time()}
+        'actual_tool_execution':observed,'calls':calls,'fingerprint':initial_fingerprint,'fingerprint_scope':fingerprint_scope(None),'created_unix_s':time.time()}
     save(run/'qualification.json',report)
     print(json.dumps({k:v for k,v in report.items() if k not in ('calls','fingerprint')},indent=2),flush=True)
     if not report['passed']:raise SystemExit(1)

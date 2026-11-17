@@ -28,6 +28,19 @@ def _json(path, default=None):
     except (OSError, ValueError): return default
 
 
+def information(config):
+    """The independent settings that decide what a run gave its model (v0.4.46); group() derives its name from them.
+
+    Codex review 2026-11-17, item 12: depth off can be combined with each of the three information modes. The name was
+    decided by depth first, so all three were called "depth off", and the exported switches left out the full-information
+    switch, which made a coordinates-open row and a full-information row identical."""
+    mode = 'full_information' if config.get('scene_truth_todos') else ('coordinates_open' if config.get('privileged_scene_info') else 'sensors_only')
+    return {'mode': mode, 'depth': config.get('depth_camera') is not False,
+            'sam3_and_contact_graspnet': config.get('model_backends') not in (None, 'disabled'),
+            'spatial_guidance': config.get('spatial_guidance'), 'require_read': config.get('require_read'),
+            'no_task_hints': bool(config.get('clean_prompts')), 'single_run_memory': bool(config.get('single_run_memory_hindsight'))}
+
+
 def group(config):
     """Plain name of the information a run gave its model, from the switches in config.json."""
     models = config.get('model_backends') not in (None, 'disabled')
@@ -35,7 +48,10 @@ def group(config):
     forced = {'depth': ', depth reading required', 'scene': ', scene reading required'}.get(config.get('require_read'), '')
     # v0.4.40: --spatial-guidance is part of the group name too
     forced += {'first': ', spatial guidance: first', 'pointer': ', spatial guidance: pointer'}.get(config.get('spatial_guidance'), '')
-    if config.get('depth_camera') is False: return 'depth off' + forced
+    # v0.4.46: the information mode comes first, depth off is added to it. A sensors-only run with depth off was called
+    # "depth off" until v0.4.45 and is "sensors only, depth off" now.
+    if config.get('depth_camera') is False:
+        return {'full_information': 'full information', 'coordinates_open': 'coordinates open', 'sensors_only': 'sensors only'}[information(config)['mode']] + ', depth off' + forced
     if config.get('scene_truth_todos'): return 'full information' + forced
     if config.get('privileged_scene_info'): return ('coordinates open + SAM3/Contact-GraspNet' if models else 'coordinates open') + forced
     return ('sensors only + SAM3/Contact-GraspNet' if models else 'sensors only, no perception models') + forced
@@ -117,14 +133,23 @@ def row(run):
     sentence = task_sentence(evaluation, known, objects_not_held, objects_seen_not_held, home_not_held, counters_ok)
     measure = spatial_measure.measure(run)['summary'] if (run/'private-physics.jsonl.gz').is_file() else None
     reward = evaluation.get('original_reward'); reward = reward[0] if isinstance(reward, list) and reward else reward
-    tokens = ledger.get('tokens') or {}
+    # v0.4.46 (Codex review 2026-11-17, item 03): the cost of a task run includes model calls that never became a round.
+    # A ledger written from v0.4.46 carries that as whole_task_run; for an older ledger the numbers of the returned
+    # rounds are used and the row says so (cost.scope).
+    whole = ledger.get('whole_task_run') if isinstance(ledger.get('whole_task_run'), dict) else None
+    apart = ledger.get('tokens_of_calls_without_a_round')
+    scope = 'whole task run' if whole else ('rounds that returned only: this ledger was written before v0.4.46 and lists model calls without a round apart' if apart else 'whole task run (no model call without a round)')
+    returned_only = {'requests': ledger.get('requests'), 'input_tokens': (ledger.get('tokens') or {}).get('input_tokens'), 'output_tokens': (ledger.get('tokens') or {}).get('output_tokens')}
+    tokens = (whole or ledger).get('tokens') or {}
     # v0.4.41: a run with a request whose usage never came back has 'unknown' totals in the ledger and the sum of the
     # known requests beside it; the table then carries that sum as a lower bound (it raised on such runs before).
     lower = tokens.get('known_sum') if isinstance(tokens.get('known_sum'), dict) else None
     count = lambda key: tokens.get(key) if isinstance(tokens.get(key), (int, float)) else (lower or {}).get(key)
     return {'task': config.get('task'), 'layout_id': config.get('layout_id'), 'run': run.name, 'group': group(config),
             'harness_release': config.get('harness_release') or report.get('harness_release'), 'finished': bool(report),
+            'information': information(config),
             'switches': {'depth_camera': config.get('depth_camera', True), 'privileged_scene_info': bool(config.get('privileged_scene_info')),
+                         'scene_truth_todos': bool(config.get('scene_truth_todos')), 'clean_prompts': bool(config.get('clean_prompts')),
                          'model_backends': config.get('model_backends'), 'require_read': config.get('require_read'), 'spatial_guidance': config.get('spatial_guidance'), 'single_run_memory_hindsight': bool(config.get('single_run_memory_hindsight'))},
             'original_scoring': {'reward': reward, 'final_task_condition': evaluation.get('original_final_task_condition'),
                                  # v0.4.35: None (not known) when the evaluation is missing or a part of it could not be read;
@@ -146,7 +171,9 @@ def row(run):
             # v0.4.44 (user 2026-11-17): the host's second reading, beside the original scoring and never instead of it
             'task_sentence': sentence,
             'cost': {'termination': report.get('termination'), 'rounds': rounds, 'model_calls': report.get('model_calls'),
-                     'requests': ledger.get('requests'), 'commands': ledger.get('commands'), 'input_tokens': count('input_tokens'),
+                     'requests': (whole.get('requests') if isinstance(whole.get('requests'), int) else whole.get('requests_known_sum')) if whole else ledger.get('requests'),
+                     'scope': scope, 'returned_rounds_only': returned_only, 'model_calls_without_a_round': (whole or {}).get('model_calls_without_a_round', None if not apart else 'listed apart in the ledger'),
+                     'commands': ledger.get('commands'), 'input_tokens': count('input_tokens'),
                      'cached_input_tokens': count('cached_input_tokens'), 'output_tokens': count('output_tokens'),
                      'tokens_are_lower_bound': bool(lower) and not isinstance(tokens.get('input_tokens'), (int, float)), 'requests_without_usage': tokens.get('rows_without_numbers') if lower else 0,
                      'model_seconds': report.get('elapsed_model_s'), 'wall_seconds': report.get('elapsed_wall_s')},

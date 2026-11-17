@@ -12,7 +12,7 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--run',type=__import__('pathlib').Path,required=True);parser.add_argument('--mode');args=parser.parse_args()
     from isaac_storage import require_data_path
     from gpu_lease import assert_owned
-    from formal_cli import fingerprint
+    from formal_cli import fingerprint,fingerprint_scope
     r=require_data_path(args.run);bind_process_paths(r/'runtime');assert_owned(r)
     initial=fingerprint()
     image=np.full((480,640,3),32,dtype=np.uint8);image[160:320,220:420]=[220,45,32]
@@ -37,7 +37,7 @@ def main():
     boundaries=[json.loads(p.read_text()) for p in (r/'model-requests').glob('*/output/boundary.json')]
     oblique_count=sum(abs(float(c['approach_world'][2]))<.999 for c in candidates if 'grasp_center_xyz_m' in c)
     passed=oblique_count>0 and bool(mask[240,320]) and bool(compiled) and bool(grounded) and len(boundaries)==3 and all(b['passed'] and all(b['checks'].values()) for b in boundaries) and initial==fingerprint()
-    save(r/'qualification.json',{'passed':passed,'fingerprint':initial,'boundaries':boundaries,'real_sam3_called':True,'real_contact_graspnet_called':True,'grasp_candidate_count':len(candidates),'compiled_candidate_count':len(compiled),'oblique_candidate_count':oblique_count,'compiler_rejected':rejected,'scope':'synthetic model, B601 candidate compilation and per-request OS boundary only; no task success claim','sources':{str(HERE/n):sha(HERE/n) for n in ('model_backends.py','model_worker.py')},'created_unix':time.time()});print('MODELS_OK',len(candidates),len(compiled),flush=True)
+    save(r/'qualification.json',{'passed':passed,'fingerprint':initial,'fingerprint_scope':fingerprint_scope(None),'boundaries':boundaries,'real_sam3_called':True,'real_contact_graspnet_called':True,'grasp_candidate_count':len(candidates),'compiled_candidate_count':len(compiled),'oblique_candidate_count':oblique_count,'compiler_rejected':rejected,'scope':'synthetic model, B601 candidate compilation and per-request OS boundary only; no task success claim','sources':{str(HERE/n):sha(HERE/n) for n in ('model_backends.py','model_worker.py')},'created_unix':time.time()});print('MODELS_OK',len(candidates),len(compiled),flush=True)
     if not passed:raise SystemExit(1)
 
 

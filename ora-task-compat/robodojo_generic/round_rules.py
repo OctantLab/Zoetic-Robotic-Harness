@@ -86,3 +86,31 @@ def skip_reason(name, interrupt, last_round):
     why = 'not executed: ' + interrupt
     if name == 'finish_episode': why += '; this finish_episode was written before that result was known and was not accepted'
     return why + prompt_mode.guide('; re-plan from the measured state')
+
+
+SMOKE_REQUIRED = ('observe', 'compute', 'finish_episode'); SMOKE_MOVES = ('move_pose', 'move_to')
+
+
+def execution_status(value):
+    """execution_status of a tool result, wherever the tool put it (top level, or under 'result' as the action channel does)."""
+    if not isinstance(value, dict): return None
+    inner = value.get('result') if isinstance(value.get('result'), dict) else {}
+    return value.get('execution_status') or inner.get('execution_status')
+
+
+def smoke_checks(tool_checks, finish_written, reason):
+    """What the interface self-test (--mode smoke) requires of the tools, one named check each (v0.4.46).
+
+    Codex review 2026-11-17, item 04: until v0.4.45 the test looked at the names of the tools that had been *called*, and at
+    whether any action at all had reached its target. A compute that returned success false or raised, and a
+    finish_episode that failed without writing the declaration, still passed. Each required tool must now have returned
+    with success, a move tool must have returned with success and its own result must say "reached", the declaration file
+    must exist, and the run must have stopped because of it."""
+    good = [c for c in tool_checks if c.get('returned') and c.get('success')]
+    names = {c.get('name') for c in good}
+    checks = {name + '_returned_with_success': name in names for name in SMOKE_REQUIRED}
+    checks['a_move_returned_with_success_and_its_own_result_says_reached'] = any(
+        c.get('name') in SMOKE_MOVES and c.get('execution_status') == 'reached' for c in good)
+    checks['finish_declaration_written'] = bool(finish_written)
+    checks['stopped_because_of_the_declaration'] = reason == 'policy_declaration'
+    return checks

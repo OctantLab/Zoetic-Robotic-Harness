@@ -35,6 +35,38 @@ def fingerprint(robot=None):
     return {str(p):sha(p) for p in sorted(set(paths))}
 
 
+FINGERPRINT_FORMAT=2
+
+
+def fingerprint_scope(robot=None):
+    """What a stored fingerprint covers, written beside it in every proof and report (v0.4.46)."""
+    return {'format':FINGERPRINT_FORMAT,'robot':robot or 'all','files':len(fingerprint(robot))}
+
+
+def proof_covers(proof,robot):
+    """(True, None) when the admission proof ``proof`` is valid for a launch with ``robot``; otherwise (False, reason).
+
+    v0.4.46 (Codex review 2026-11-17, item 01): the proofs of qualify_formal and qualify_models carry the fingerprint of
+    every robot (885 files on this machine), the launcher compared it for equality with the fingerprint of the selected
+    robot (B601 882, ARX X5 852). The two could never be equal, so both strict entries refused their own proofs; it went
+    unnoticed because the recent task runs all had the admission waived. A proof is valid for a robot when
+    - every file of that robot's fingerprint is in the proof with the same hash, and
+    - what else the proof lists belongs to the all-robot set (another robot's asset bundle; its hash is not compared,
+      so editing another robot's assets does not invalidate this robot's proof), and
+    - the proof does not say it was made for a different single robot."""
+    held=proof.get('fingerprint') if isinstance(proof,dict) else None
+    if not isinstance(held,dict) or not held:return False,'the proof carries no fingerprint'
+    stated=(proof.get('fingerprint_scope') or {}).get('robot')
+    if stated not in (None,'all',robot):return False,f'the proof was made for robot {stated}; this launch is for {robot}'
+    wanted=fingerprint(robot)
+    missing=sorted(p for p in wanted if p not in held);changed=sorted(p for p,h in wanted.items() if p in held and held[p]!=h)
+    if missing:return False,f'{len(missing)} file(s) of robot {robot} are not in the proof (first: {missing[0]})'
+    if changed:return False,f'{len(changed)} file(s) changed since the proof was made (first: {changed[0]})'
+    foreign=sorted(set(held)-set(wanted)-set(fingerprint(None)))
+    if foreign:return False,f'the proof lists {len(foreign)} file(s) that are no longer part of the checked set (first: {foreign[0]})'
+    return True,None
+
+
 CLI_RSS_LIMIT=8*1024**3
 CLI_HOST_MIN_AVAILABLE=4*1024**3
 

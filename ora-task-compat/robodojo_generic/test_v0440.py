@@ -45,8 +45,8 @@ def test_switch_reaches_config_text_and_group_name():
     sys.path.insert(0, str(HERE.parent/'tools'))
     import comparison_table as ct
     assert ct.group({'privileged_scene_info': True, 'spatial_guidance': 'first'}) == 'coordinates open, spatial guidance: first'
-    assert ct.group({'depth_camera': False, 'spatial_guidance': 'pointer'}) == 'depth off, spatial guidance: pointer'
-    assert ct.group({'depth_camera': False}) == 'depth off'
+    assert ct.group({'depth_camera': False, 'spatial_guidance': 'pointer'}) == 'sensors only, depth off, spatial guidance: pointer'   # v0.4.46: the mode comes first
+    assert ct.group({'depth_camera': False}) == 'sensors only, depth off'
 
 
 def test_off_by_default_changes_nothing():

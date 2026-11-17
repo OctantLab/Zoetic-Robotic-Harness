@@ -183,7 +183,8 @@ def main():
                             # Malformed model JSON is a refused call, not a run fault.
                             arguments=json.loads(arguments)
                             value=tools.invoke(name,arguments)
-                            tool_checks.append({'name':name,'returned':True,'success':value.get('success') is not False})
+                            tool_checks.append({'name':name,'returned':True,'success':value.get('success') is not False,
+                                                'execution_status':round_rules.execution_status(value)})
                         except Exception as exc:
                             delta=session.backend.physics_step()-tick_before
                             save(run/'private-tool-errors'/f'{turn:03d}-{len(feedback):02d}.json',{'name':name,'error':repr(exc),'physics_delta':delta})
@@ -209,10 +210,10 @@ def main():
             report.update(closing['timing']())
             report.update(model_calls=len(calls),termination=reason,idle_waits=waits,tools_executed=executed,
                 passed=(args.mode=='formal' and bool(calls) and reason in ('policy_declaration','model_stopped','model_call_budget','new_call_time_budget','budget_after_inflight_call','native_action_budget_exhausted')) or
-                (args.mode=='smoke' and all(x in executed for x in ('observe','compute','finish_episode'))
-                and any(x in executed for x in ('move_pose','move_to'))
-                and any(v['public'].get('result',{}).get('execution_status')=='reached' for v in channel.states.values())),
+                (args.mode=='smoke' and all(round_rules.smoke_checks(tool_checks,(tools.control/'policy-finish.json').exists(),reason).values())),
                 task_success_not_inferred_from_model_declaration=True)
+            # v0.4.46 (Codex review item 04): the self-test is decided on what each required tool actually returned
+            if args.mode=='smoke':report['smoke_checks']=round_rules.smoke_checks(tool_checks,(tools.control/'policy-finish.json').exists(),reason)
             report['tool_checks']=tool_checks
             if args.mode=='smoke' and tools.models_enabled:
                 successful={v['name'] for v in tool_checks if v.get('returned') and v.get('success')}
@@ -257,16 +258,25 @@ def main():
         if private_marker.STATE['marker']:
             try:_host_backend.flush_diagnostics()
             except Exception:pass
-            report['private_marker_test']=private_marker.scan(run);save(run/'private-marker-scan.json',report['private_marker_test'])
-            if not report['private_marker_test']['passed']:report['passed']=False
+            # v0.4.46 (Codex review item 05): a scan that raises counts as not passed
+            try:report['private_marker_test']=private_marker.scan(run)
+            except BaseException:report['private_marker_test']={'passed':False,'error':traceback.format_exc()[-1500:]}
+            try:save(run/'private-marker-scan.json',report['private_marker_test'])
+            except Exception:pass
+            if not report['private_marker_test'].get('passed'):report['passed']=False
+        # v0.4.46 (Codex review 2026-11-17, item 05): harness_checks_passed and the exit code were fixed before the closing
+        # checks above. A failed private-marker check then set passed false while harness_checks_passed stayed true and the
+        # process left with 0. Both pass fields and the exit code are settled here, after every closing check.
+        report['passed']=bool(report.get('passed'));report['harness_checks_passed']=report['passed']
+        if not report['passed'] and code==0:code=2
         cfg_now=json.loads((run/'config.json').read_text())
-        report.update(fingerprint=initial_fingerprint,model_calls=len(calls),model_calls_started=len(asked),forbidden_operations=denied,
+        report.update(fingerprint=initial_fingerprint,fingerprint_scope={'format':2,'robot':robot_id or 'all','files':len(initial_fingerprint)},model_calls=len(calls),model_calls_started=len(asked),forbidden_operations=denied,
                       raw_evidence_retained=True,formal_benchmark=False,
                       harness_release=cfg_now.get('harness_release'),harness_commit=cfg_now.get('harness_commit'),
                       robot=cfg_now.get('robot'),toolset=cfg_now.get('toolset'),protocol_notes=cfg_now.get('protocol_notes'),
                       admission_waived=(run/'admission-waiver.json').exists())
         save(run/({'mechanism':'mechanism','cloth_bench':'cloth-bench','v2check':'acceptance','acceptance':'acceptance','calibration':'calibration'}.get(args.mode,'trial')+'-report.json'),report)
-        print('RESULT',json.dumps({k:v for k,v in report.items() if k not in ('fingerprint','checks','offline_evaluation')})[:2200],flush=True)
+        print('RESULT',json.dumps({k:v for k,v in report.items() if k not in ('fingerprint','fingerprint_scope','checks','offline_evaluation')})[:2200],flush=True)
         # v0.4.32 (Codex review F05): the two summaries below are written for every task run in which a model call was
         # started. Until v0.4.31 they were skipped when no call had returned (first call failed), which left such a run
         # with raw audit files and no entry saying what was attempted and what is missing.

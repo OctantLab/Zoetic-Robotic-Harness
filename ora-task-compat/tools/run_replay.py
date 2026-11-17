@@ -892,9 +892,11 @@ def build_header(run: Path, rounds, actions, notes):
     model_txt = model + ("（" + "，".join(bits) + "）" if bits else "")
     mb = cfg.get("model_backends")
     sam = {"isolated": "开", "disabled": "关"}.get(mb, f"未知（{mb}）" if mb is not None else unknown)
-    truth = cfg.get("privileged_scene_info")
-    truth_txt = "开（模型可以直接读物体的真实位置）" if truth is True else ("关" if truth is False else "关（配置里没有这一项）")
-    percep = f"SAM3 分割与抓取模型：{sam}；场景真值：{truth_txt}"
+    # v0.4.46 (Codex review 2026-11-17, item 12): the three information modes and depth are shown as separate settings
+    # (the line used to tell only whether object positions could be read).
+    mode_txt = "全信息可行性测试" if cfg.get("scene_truth_todos") else ("空间坐标开放模式（模型可以直接向仿真器查询物体位姿和尺寸）" if cfg.get("privileged_scene_info") else "仅传感器模式")
+    depth_txt = "关" if cfg.get("depth_camera") is False else "开"
+    percep = f"信息模式：{mode_txt}；深度：{depth_txt}；SAM3 和 Contact-GraspNet：{sam}"
     tool_bits = []
     hv = req.get("harness") or cfg.get("harness_version") or cfg.get("harness")
     if hv:
@@ -1935,7 +1937,7 @@ safe('页脚', function () {
     $('journalbox').appendChild(h('details', { class: 'card' }, h('summary', { text: '模型自己写的抓取日志（grasp-journal.md）' }), h('pre', { class: 'journal', tabindex: '0', text: D.journal })));
   }
   var src = D.tl.source ? '动作与视频时间的对应来自：' + D.tl.source + (D.tl.approx ? '（估算，可能有偏差）' : '（按 25 帧/秒逐帧推算）') + '。' : '';
-  $('foot').textContent = src + ' 奖励为原版 RoboDojo 奖励函数离线计算，非官方评测成绩。本页含仿真真值，仅供人工复盘，不得提供给仍在实验中的模型。生成：'
+  $('foot').textContent = src + ' 奖励为原版 RoboDojo 奖励函数离线计算，非官方评测成绩。本页含仿真器内部状态，仅供人工复盘，不得提供给仍在实验中的模型。生成：'
     + ((D.gen && D.gen.tool) || '') + ' ' + ((D.gen && D.gen.version) || '') + ' · ' + ((D.gen && D.gen.time) || '');
 });
 

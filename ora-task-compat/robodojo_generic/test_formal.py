@@ -13,6 +13,16 @@ sys.path.insert(0,str(ROOT/'work'))
 from isaac_storage import new_run
 
 
+def _session(clock,**extra):
+    """A session as the action channel reads it since the backend interface (T2): configuration, and the physics clock
+    and the robot's own readings through session.backend. v0.4.46 (Codex review 2026-11-17, item 14): the two skill tests
+    below still built the pre-interface session (_clock, _proprioception, no config) and had failed since then."""
+    from types import SimpleNamespace
+    backend=SimpleNamespace(physics_step=clock,proprioception=lambda:{'end_effectors':{}},hold=lambda arms,kind:None,guard_control=lambda stop:None)
+    return SimpleNamespace(_run_native_control=lambda **kw:0,_clock=clock,status=lambda:{'terminal':False},
+        _proprioception=lambda:{'end_effectors':{}},robots={},config={},backend=backend,is_terminal=False,**extra)
+
+
 class Boundaries(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -118,8 +128,7 @@ class Boundaries(unittest.TestCase):
     def test_committed_skill_refusal_has_queryable_terminal_and_no_dispatch(self):
         from formal_execution import ActionChannel
         from types import SimpleNamespace
-        session=SimpleNamespace(_run_native_control=lambda **kw:0,_clock=lambda:0,
-            status=lambda:{'terminal':False},_proprioception=lambda:{'end_effectors':{}},robots={})
+        session=_session(lambda:0)
         publisher=SimpleNamespace(raw=({'observation_id':'obs-unit'},self.data_root),publish=lambda:None)
         ledger=[]
         runtime=SimpleNamespace(drive_skill_stage=lambda *a,**kw:{'kind':'refusal','reason':'candidate_not_admitted'},
@@ -143,8 +152,7 @@ class Boundaries(unittest.TestCase):
         def execute(action):
             tick[0]+=1
             return {'action_id':action['action_id'],'execution_status':'reached','consumed':True}
-        session=SimpleNamespace(_run_native_control=lambda **kw:0,_clock=lambda:tick[0],execute=execute,
-            status=lambda:{'terminal':False},_proprioception=lambda:{'end_effectors':{}},robots={})
+        session=_session(lambda:tick[0],execute=execute)
         publisher=SimpleNamespace(raw=({'observation_id':'obs-unit'},self.data_root),publish=lambda:None)
         def drive(action,**kw):
             if kw['stage_index']:raise RuntimeError('injected next-stage fault')

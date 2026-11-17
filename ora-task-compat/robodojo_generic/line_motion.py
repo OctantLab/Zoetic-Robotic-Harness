@@ -259,7 +259,11 @@ def plan_detour(session, arm, target, *, static_other_arm=True, goal_joints=None
             if float(np.max(np.abs(last - first))) < 1e-6: continue
             evidence = screen(first.tolist(), last.tolist())
             if evidence.get('status') != 'clear':
-                return {'status': evidence.get('status'), 'pair': evidence.get('limiting_pair') or (evidence.get('inter_arm') or {}).get('limiting_links')}, 0.
+                # v0.4.46 (Codex review 2026-11-17, item 09): the same-arm pair was read first here too, so a route refused
+                # for the other arm (2 mm between the arms, 20 mm inside the arm) was recorded as link3/link5. The pair and
+                # the distance now come from the part of the evidence that refused it, as on the straight path (v0.4.45).
+                pair, distance = collision_evidence(evidence)
+                return {'status': evidence.get('status'), 'pair': pair, 'min_clearance_m': distance}, 0.
         heights = []
         for first, last in zip(route, route[1:]):
             n = int(max(2, math.ceil(float(np.max(np.abs(last - first))) / .1)))
@@ -375,6 +379,17 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
             'budget_exhausted': used >= budget and not reached and not state['stalled']}
 
 
+#: What the hand did between start and end, per chosen path: (machine field, sentence of the receipt).
+HAND_PATH = {
+    'requested': ('straight_segment', 'hand kept on the straight segment between start and target'),
+    'turned_180': ('straight_segment', 'hand kept on the straight segment between start and target'),
+    'joint_space': ('joint_space', 'the joints moved in a straight line in joint space; the hand did not stay on the straight segment between start and target'),
+    'wrist_detour': ('joint_space_detour', 'the joints moved by a detour with the forearm rolled aside and back; the hand did not stay on the straight segment between start and target'),
+    'wrist_detour_partial': ('joint_space_detour', 'the joints moved by a detour to a point part-way along the requested segment; the hand did not stay on that segment on the way'),
+    'joint_goal': ('joint_space', 'the joints moved to a stored joint state; the hand did not follow a straight segment'),
+}
+
+
 def jaws_open(session, arm, measured):
     """True when the jaw is at (or near) its open directive: nothing can be held, so the symmetric turn is free."""
     try:
@@ -437,7 +452,10 @@ def execute(execution, targets, interactions, original, config):
                'plan_timing': {name: p.get('timing') for name, p in plans.items() if p.get('timing')},
                'alternatives': {name: {'fraction': p.get('fraction', 0.), 'blocked': p.get('blocked')} for name, p in plans.items() if name != chosen},
                'end_joint_margin': plan.get('end_joint_margin'),
-               'note': 'hand kept on the straight segment between start and target; robot-only screen, not a scene or held-object clearance check'}
+               # v0.4.46 (Codex review 2026-11-17, item 08): this note said "hand kept on the straight segment" for every
+               # path. On the joint-space paths the hand leaves that segment (bench: up to 142 mm away on a partial detour;
+               # 27 of 996 receipts with a path field in the nine task runs of v0.4.38/v0.4.39).
+               'hand_path': HAND_PATH[chosen][0], 'note': HAND_PATH[chosen][1] + '; robot-only screen, not a scene or held-object clearance check'}
     if plan.get('detour'): summary['detour'] = plan['detour']
     if chosen == 'turned_180':
         summary['turned_180_note'] = ('jaws were open, so the gripper was turned 180 degrees about its approach axis (same jaw line); '

@@ -4,7 +4,7 @@ R03: a word of the robot's own readings excuses a length only when it describes 
      filler words in between). R05: counters registered with trigger_query are written by the host and read by the
      reader; a file that does not carry a kind of counter says "not known", never "satisfied".
 """
-import ast, copy, json, sys, types, typing
+import ast, copy, json, os, sys, types, typing
 from pathlib import Path
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
@@ -76,7 +76,11 @@ def _evaluate(tmp_path, setup, ticks):
     for values in ticks: manager.func_parser.values = values; manager.step(); env.take_action_cnt[0] += 1
     evaluation = guard.finish()
     (run/'config.json').write_text(json.dumps({'task': 't', 'layout_id': 1})); (run/'trial-report.json').write_text('{}')
-    (run/'private-offline-evaluation.json').write_text(json.dumps(evaluation))
+    # v0.4.46 (Codex review 2026-11-17, item 14): finish() has already written this file (through a temporary file and a
+    # rename). Writing a shorter text over it in place left the old tail behind on the project's data mount (fuse2fs), and
+    # four tests failed there only. The file is replaced the same way the harness writes it.
+    target = run/'private-offline-evaluation.json'; temporary = target.with_name(target.name + '.test-tmp')
+    temporary.write_text(json.dumps(evaluation)); os.replace(temporary, target)
     return evaluation, se.read(evaluation), ct.row(run)['original_scoring']
 
 

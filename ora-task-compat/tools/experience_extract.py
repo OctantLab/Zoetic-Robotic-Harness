@@ -231,17 +231,39 @@ def classify(name, result):
     return 'ok', None, {}
 
 
+def nested_outcome(call):
+    """(outcome, code) of one call a program made, from the line the model was given (program_tools._brief).
+
+    v0.4.46 (Codex review 2026-11-17, item 10): the same reading as classify() gives a direct call. Until v0.4.45 a
+    place_and_release whose line said gripper_opened false and a call refused for its arguments (success false with a
+    code) both fell through to 'ok': in the nine task runs of v0.4.38/v0.4.39 all 43 placings inside programs were counted
+    as ok although 7 lines said the gripper had not opened, and 2 refused calls were counted as ok."""
+    status = call.get('execution_status'); state = call.get('grip_state'); tool = call.get('tool')
+    if call.get('skipped'): return 'skipped', 'earlier_call_failed'
+    if call.get('refused'): return 'refused', 'refused'
+    if call.get('success') is False and call.get('code'): return 'refused', str(call['code'])
+    if call.get('error'): return 'refused', str(call.get('code') or 'refused')
+    if call.get('action_state') == 'cancelled' or status == 'cancelled': return 'cancelled', call.get('failure_code')
+    if status is not None:
+        if status in ('reached', 'completed'): return 'ok', None
+        if status in ('planner_failed', 'plan_rejected'): return 'no_motion', call.get('failure_code') or status
+        if status in ('not_reached', 'aborted'): return 'partial', call.get('failure_code') or status
+        return 'failed', call.get('failure_code') or status
+    if call.get('action_state') == 'failed': return 'failed', call.get('failure_code')
+    if state is not None: return {'holding': 'ok', 'empty': 'empty'}.get(state, 'uncertain'), state
+    if tool == 'place_and_release' or 'gripper_opened' in call or 'released' in call:
+        opened = call.get('gripper_opened', call.get('released'))
+        return ('ok' if opened else 'partial'), call.get('stop_reason')
+    if 'reached' in call: return ('ok', None) if call['reached'] else ('partial', call.get('failure_code') or 'not_reached')
+    return 'ok', None
+
+
 def nested(result):
     """Calls a submitted program made, as the model saw them summarised in the program result."""
     for index, call in enumerate((result or {}).get('calls') or [] if isinstance(result, dict) else []):
         if not isinstance(call, dict) or not call.get('tool'): continue
-        status = call.get('execution_status'); state = call.get('grip_state')
-        if status is not None: outcome = 'ok' if status in ('reached', 'completed') else 'no_motion' if status in ('planner_failed', 'plan_rejected') else 'partial'
-        elif state is not None: outcome = {'holding': 'ok', 'empty': 'empty'}.get(state, 'uncertain')
-        elif 'reached' in call: outcome = 'ok' if call['reached'] else 'partial'
-        elif call.get('skipped') or call.get('error'): outcome = 'refused'
-        else: outcome = 'ok'
-        yield index, call['tool'], outcome, call.get('failure_code') or state
+        outcome, code = nested_outcome(call)
+        yield index, call['tool'], outcome, code
 
 
 def events(info):

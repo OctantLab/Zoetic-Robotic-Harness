@@ -22,7 +22,7 @@ def _run(tmp_path, conditions, reward):
 def test_arms_home_is_listed_apart(tmp_path):
     r = ct.row(_run(tmp_path, [('is_A_in_B', 1.), ('all_robot_back_to_origin', 0.)], 0.))
     s = r['original_scoring']
-    assert r['group'] == 'depth off' and s['only_arms_home_missing'] and s['object_conditions_not_held'] == [] and s['reward'] == 0.
+    assert r['group'] == 'sensors only, depth off' and s['only_arms_home_missing'] and s['object_conditions_not_held'] == [] and s['reward'] == 0.
     assert r['tools']['depth_tools'] == 1 and r['tools']['scene_read'] == 1 and r['self_check_first_word'] == {'none': 1, 'partly': 1}
     assert r['spatial_measure'] is None and 'yes' in ct.markdown([r])
 

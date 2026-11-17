@@ -15,8 +15,10 @@ HERE = Path(__file__).resolve().parent
 #: counts triggered condition groups too, and the readout says so. v0.4.22 adds the per-condition readout (explained).
 #: v0.4.43 writes the counters registered with trigger_query (Codex review 2026-11-17, R05).
 #: v0.4.44 adds the reading without all_robot_back_to_origin (without_arms_home, task_sentence_readout).
+#: v0.4.46 (Codex review 2026-11-17, item 07): that reading no longer evaluates a movement condition a second time and reads
+#: lists in three values.
 #: The pin now guards against unintended edits.
-MOVED_CLASS_SHA256 = '94127cbd3aa2d4d777825a82ee6fd3ac2a5412775bc5042ba9798e6da0ecc2dd'
+MOVED_CLASS_SHA256 = 'b5583589a8a85960a5b50f9c82385b03c23081afd5df7ed06369ff7593a3ad6a'
 
 
 def world(groups=2, limit=5):

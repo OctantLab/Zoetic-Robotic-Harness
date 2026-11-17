@@ -149,8 +149,42 @@ class OfflineEvaluation:
         can change. held is True, False or None (not known). Limits, written into the result: the manager works through
         its sequential groups in order while this reads all remaining groups on the final state; triggered groups that
         are still listed are not evaluated; all_robot_back_to_origin inside an either-or cannot be left out. Nothing of
-        this is shown to the model."""
+        this is shown to the model.
+
+        v0.4.46 (Codex review 2026-11-17, item 07): the original movement conditions (is_moved, is_not_moved,
+        is_functional_point_moved, is_joint_position_change) compare with a pose the manager stored when it last evaluated
+        them, and store the new pose. The manager had evaluated them on the last control tick, so a second evaluation on
+        the same state saw a displacement of zero and could report "held" for an object that moved 10 mm on the last step
+        (threshold 2 mm, original reward 0). Such a condition is no longer evaluated a second time: the manager's own
+        result from the newest tick is used (self.seen), and when the manager did not evaluate it on that tick the
+        condition is written as not known. Lists are read with the manager's own either-or / all-of rules, in three
+        values (held, not held, not known). A group in which all_robot_back_to_origin is one side of an either-or is not
+        known when its other side does not hold."""
         HOME='all_robot_back_to_origin';unknown=[]
+        STORED=('is_moved','is_not_moved','is_functional_point_moved','is_joint_position_change')
+        compares_with_stored_pose=lambda c:isinstance(c,tuple) and bool(c) and (str(c[0]) in STORED or 'moved' in str(c[0]))
+        def value(condition):
+            """The manager's number for one condition, or None when it is not known."""
+            if compares_with_stored_pose(condition):
+                row=self.seen.get(id(condition))
+                if row and row.get('last_tick_evaluated')==self.steps and row.get('last_value') is not None:return row['last_value']
+                unknown.append(f'{label(condition)}: compares with a pose stored at its previous evaluation; the manager did not evaluate it on the last tick, and a second evaluation would compare the final state with itself')
+                return None
+            try:return self.reward.call_func_parser(condition,0)
+            except Exception as exc:
+                unknown.append(f'{label(condition)}: could not be evaluated ({repr(exc)[:120]})');return None
+        def holds(check,either=True):
+            """True / False / None, with the rules of the manager's check_once: a lone condition holds at 1 or more; a member
+            of an either-or counts above 0; a member of an all-of fails below 1."""
+            if isinstance(check,tuple):
+                number=value(check);return None if number is None else number>=1
+            results=[]
+            for member in check:
+                if isinstance(member,list):results.append(holds(member,not either))
+                else:
+                    number=value(member);results.append(None if number is None else (number>0 if either else number>=1))
+            if either:return True if True in results else (None if None in results else False)
+            return False if False in results else (None if None in results else True)
         is_home=lambda c:isinstance(c,tuple) and bool(c) and str(c[0])==HOME
         def text(check,either=True,top=True):
             if isinstance(check,tuple):return label(check)
@@ -159,30 +193,33 @@ class OfflineEvaluation:
                 return inner if top else f'({inner})'
             return str(check)[:240]
         def strip(check,either=True):
-            """(the check without the home condition, whether the home condition was in it)."""
-            if isinstance(check,tuple):return (None,True) if is_home(check) else (check,False)
-            if not isinstance(check,list):return check,False
-            kept=[];found=False
+            """(the check without the home condition, whether the home condition was in it, whether it was one side of an either-or)."""
+            if isinstance(check,tuple):return (None,True,False) if is_home(check) else (check,False,False)
+            if not isinstance(check,list):return check,False,False
+            kept=[];found=False;side=False
             for member in check:
                 if is_home(member):
-                    found=True
-                    if either:unknown.append('all_robot_back_to_origin is one side of an either-or condition and cannot be left out')
+                    found=True;side=side or either
                     continue
-                inner,had=strip(member,not either) if isinstance(member,list) else (member,False)
-                found=found or had
+                inner,had,inner_side=strip(member,not either) if isinstance(member,list) else (member,False,False)
+                found=found or had;side=side or inner_side
                 if inner is not None and inner!=[]:kept.append(inner)
-            return kept,found
+            return kept,found,side
         def read(group):
-            """One group = checks that must all hold. (all held, rows, the home condition was in it)."""
-            rows=[];asked=False;ok=True
+            """One group = checks that must all hold. (all held: True / False / None, rows, the home condition was in it)."""
+            rows=[];asked=False
             for check in group:
-                inner,had=strip(check);asked=asked or had
-                if inner is None or inner==[]:continue
-                try:held=bool(self.reward.check_once(inner,0))
-                except Exception as exc:
-                    held=None;unknown.append(f'{text(inner)}: could not be evaluated ({repr(exc)[:120]})')
-                rows.append({'condition':text(inner),'held':held});ok=ok and held is True
-            return ok,rows,asked
+                inner,had,side=strip(check);asked=asked or had
+                if inner is None or inner==[]:
+                    if side:rows.append({'condition':text(check),'held':None});unknown.append(f'{text(check)}: all_robot_back_to_origin is one side of an either-or with nothing else in it')
+                    continue
+                held=holds(inner)
+                if side and held is False:
+                    # the original either-or could also be met by the arms being home; without that side it cannot be said to fail
+                    held=None;unknown.append(f'{text(inner)}: all_robot_back_to_origin is the other side of this either-or and cannot be left out')
+                rows.append({'condition':text(inner),'held':held})
+            values=[r['held'] for r in rows]
+            return (False if False in values else (None if None in values else True)),rows,asked
         listener=getattr(self.reward,'call_func_parser',None)
         if self.plain_call is not None:self.reward.call_func_parser=self.plain_call
         try:
@@ -205,7 +242,10 @@ class OfflineEvaluation:
                 'all remaining sequential and end-only groups are read on that state (the original manager works through sequential groups in order)',
             'left_out':HOME,'held':held,'arms_home_was_among_the_remaining_conditions':asked,'conditions_not_held':not_held,
             **parts,'triggered_groups_not_evaluated':triggered,'counters_allowed_and_counted':counters,'counters_at_their_number':counters_ok,
-            'environment_marked_failed':failed,'not_known_because':unknown,'shown_to_the_model':False}
+            'environment_marked_failed':failed,
+            # v0.4.46: when the reading is "not held" for a definite reason, what could not be read elsewhere is listed apart
+            'not_known_because':[] if held is False else unknown,'other_parts_not_known':unknown if held is False else [],
+            'movement_conditions':'not evaluated a second time: the manager\'s own result from the last tick, or not known','shown_to_the_model':False}
     def finish(self):
         if self.closed:raise RuntimeError('offline evaluation already completed')
         self.closed=True

@@ -67,8 +67,12 @@ class ActionChannel:
         if self.active is not None:raise ValueError('another command is active')
         state={'action_id':identifier,'state':'queued','terminal':False}
         self.states[identifier]={'signature':signature,'public':state}
-        self.stop.begin(identifier);before=self.session.backend.physics_step()
-        is_skill=action['schema']==SKILL_SEQUENCE_ACTION_SCHEMA
+        # v0.4.46 (Codex review 2026-11-17, item 06): the first read of the physics clock and the schema lookup used to sit
+        # between stop.begin() and the try. When that first read raised, the action stayed "queued" with no terminal state,
+        # stop.end() was never reached, and every later action and every cancel was refused. Both now run inside the try;
+        # ``before`` is None when the clock could not be read, and the step count is then written as 'unknown'.
+        self.stop.begin(identifier);before=None
+        is_skill=False
         skill_stages=[];skill_arms=set()
         def public_stages(stages):
             return [{'stage':s['stage'],'status':s['status'],'reason':s.get('reason'),
@@ -88,6 +92,8 @@ class ActionChannel:
             finally:
                 if last:self.capture.active=None
         try:
+            before=self.session.backend.physics_step()
+            is_skill=action['schema']==SKILL_SEQUENCE_ACTION_SCHEMA
             state['state']='running';save(self.run/'action-results'/f'{identifier}.json',state)
             frame(False)
             if is_skill:
@@ -147,7 +153,7 @@ class ActionChannel:
             import traceback as _tb;trace=_tb.format_exc();unsaved=[]
             arms=sorted(skill_arms) if is_skill else list((action.get('arguments') or {}).get('targets',{}))
             try:
-                if arms and self.session.backend.physics_step()>before:self.hold_measured(arms,gripper=action.get('action')=='set_gripper')
+                if arms and (before is None or self.session.backend.physics_step()>before):self.hold_measured(arms,gripper=action.get('action')=='set_gripper')
             except Exception as hold_exc:unsaved.append('hold:'+repr(hold_exc)[:200])
             try:save(self.run/'private-action-errors'/f'{identifier}.json',{'exception':repr(exc),'action':action,'traceback':trace,'hold_problems':unsaved})
             except Exception as save_exc:unsaved.append('diagnostic:'+repr(save_exc)[:200])
@@ -155,7 +161,9 @@ class ActionChannel:
                 'detail':'Private diagnostic saved; use current measured state and fresh observation.' if not unsaved else
                          'Use current measured state and fresh observation.'})
             if unsaved:state['fault_handling_problems']=len(unsaved)
-            try:state.update(executed_physics_steps=self.session.backend.physics_step()-before,after=self.session.backend.proprioception()['end_effectors'])
+            try:state.update(executed_physics_steps='unknown' if before is None else self.session.backend.physics_step()-before)
+            except Exception:state.update(executed_physics_steps='unknown')
+            try:state.update(after=self.session.backend.proprioception()['end_effectors'])
             except Exception:pass
             if is_skill:state['stages']=public_stages(skill_stages)
         finally:

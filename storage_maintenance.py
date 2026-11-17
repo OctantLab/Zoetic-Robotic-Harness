@@ -635,23 +635,54 @@ def phase_finalize_run(args):
     print(json.dumps({k: v['totals'] for k, v in out.items()}, indent=2))
 
 
-def resolve(path, tag='2026-11-02-maintenance'):
-    """Where an old path's content lives now: frame dedup -> lossless convert -> small-file ZIP."""
+def resolve_manifests(path, tag=None):
+    """Which manifests a lookup reads, in order: (description, {'frames': [...], 'convert': [...]}).
+
+    v0.4.46 (Codex review 2026-11-17, item 13): the lookup read the batch of 2026-11-02 only and the command line could not
+    name another, so a file converted by a later finalize-run (all of them since) came back as "not there, no steps"
+    although its replacement and the conversion record existed. Order now: a batch named with --tag; otherwise the
+    manifests named in the task run's own storage-finalize.json, then every other batch, newest first."""
     import glob
-    steps = []
-    def rows(phase):
-        for f in sorted(glob.glob(str(AUDIT / tag / phase / 'manifest-*.jsonl'))):
+    phases = ('frames', 'convert')
+    if tag:
+        return f'batch {tag} (named on the command line)', {ph: sorted(glob.glob(str(AUDIT / tag / ph / 'manifest-*.jsonl'))) for ph in phases}
+    own = {ph: [] for ph in phases}; d = Path(path).parent; record = None
+    while d != d.parent:
+        if (d / 'storage-finalize.json').is_file(): record = d / 'storage-finalize.json'; break
+        d = d.parent
+    if record is not None:
+        try: data = json.loads(record.read_text())
+        except (OSError, ValueError): data = {}
+        for ph in phases:
+            name = (data.get(ph) or {}).get('manifest') if isinstance(data.get(ph), dict) else None
+            if name and os.path.exists(name): own[ph].append(name)
+    rest = {ph: [f for f in sorted(glob.glob(str(AUDIT / '*' / ph / 'manifest-*.jsonl')), key=lambda f: os.path.basename(f), reverse=True) if f not in own[ph]] for ph in phases}
+    where = (f'the archive record of the task run ({record}), then every other batch, newest first' if record is not None and any(own.values())
+             else 'every batch, newest first (no archive record of a task run above this path)')
+    return where, {ph: own[ph] + rest[ph] for ph in phases}
+
+
+def resolve(path, tag=None):
+    """Where an old path's content lives now: frame dedup -> lossless convert -> small-file ZIP."""
+    steps = []; where, manifests = resolve_manifests(path, tag); read = {'frames': 0, 'convert': 0}
+    def rows(phase, needle):
+        for f in manifests[phase]:
+            read[phase] += 1
             for line in open(f):
-                yield json.loads(line)
-    p = str(path)
-    for r in rows('frames'):
-        if r['path'] == p and r['action'] == 'removed':
-            steps.append(dict(step='identical_frame', sha256=r['sha256'], use=r['identical_to']))
+                if needle not in line: continue          # the path is in the line as text; most lines are skipped unparsed
+                try: row = json.loads(line)
+                except ValueError: continue
+                row['_manifest'] = f; yield row
+    p = str(path); quoted = lambda text: json.dumps(text, ensure_ascii=False)[1:-1]
+    for r in rows('frames', quoted(p)):
+        if r.get('path') == p and r.get('action') == 'removed':
+            steps.append(dict(step='identical_frame', sha256=r['sha256'], use=r['identical_to'], manifest=r['_manifest']))
             p = r['identical_to']
             break
-    for r in rows('convert'):
-        if r['path'] == p and r['action'] == 'converted':
-            steps.append(dict(step='lossless_convert', use=r['new_path']))
+    for r in rows('convert', quoted(p)):
+        if r.get('path') == p and r.get('action') == 'converted':
+            steps.append(dict(step='lossless_convert', use=r['new_path'], manifest=r['_manifest'],
+                              **{k: r[k] for k in ('sha256', 'new_sha256', 'pixel_sha256', 'numeric_sha256') if k in r}))
             p = r['new_path']
             break
     if not os.path.exists(p):
@@ -663,12 +694,17 @@ def resolve(path, tag='2026-11-02-maintenance'):
             rel = os.path.relpath(p, d)
             if any(m['path'] == rel for m in json.loads(idx.read_text())['members']):
                 steps.append(dict(step='packed', archive=str(d / '_packed-smallfiles.zip'), member=rel))
-    return dict(query=str(path), exists=os.path.exists(str(path)), steps=steps)
+    return dict(query=str(path), exists=os.path.exists(str(path)), steps=steps, current=p, current_exists=os.path.exists(p),
+                searched=where, manifests_read=read)
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == 'resolve':
-        print(json.dumps(resolve(sys.argv[2]), indent=2, ensure_ascii=False))
+    if len(sys.argv) >= 3 and sys.argv[1] == 'resolve':
+        # resolve <path> [--tag BATCH]; exit 1 when neither the path nor a replacement of it exists (v0.4.46)
+        named = sys.argv[sys.argv.index('--tag') + 1] if '--tag' in sys.argv[:-1] else None
+        found = resolve(sys.argv[2], named)
+        print(json.dumps(found, indent=2, ensure_ascii=False))
+        if not found['current_exists'] and not any(s['step'] == 'packed' for s in found['steps']): sys.exit(1)
         return
     ap = argparse.ArgumentParser()
     ap.add_argument('phase', choices=['caches', 'lfs', 'frames', 'convert', 'hardlink', 'pack', 'finalize-run'])

@@ -1,5 +1,71 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.46 — 2026-11-17 (the fourteen findings of the Codex review of v0.4.45)
+
+Codex review of main d902c30 (`collab/handouts/20261117-codex-Zoetic-v0.4.45-项目复查与架构.md`): 2 findings that block a
+strict start or can damage an existing ledger, 11 that change what a task run is read as, 1 about test fixtures. All
+fourteen were reproduced and are changed here. No task run with a model was made on this version.
+
+- 调度 (M01) / 记录与检查 (M12) `formal_cli.py` (`proof_covers`, `fingerprint_scope`), `launch_formal.py`,
+  `qualify_formal.py`, `qualify_models.py`, `formal_worker.py` — **01**: the admission proofs carry the fingerprint of
+  every robot (885 files here), the launcher compared it for equality with the selected robot's (B601 882, ARX X5 852),
+  so both strict entries refused their own proofs. A proof is now valid for a robot when every file of that robot's set
+  is in it with the same hash, the rest belongs to the all-robot set, and the proof does not name another single robot.
+  Proofs and reports write `fingerprint_scope` (format, robot, number of files). Checked on the real file sets: an
+  all-robot proof is accepted for both robots, an ARX X5 proof is refused for B601, a changed B601 asset refuses B601
+  and not ARX X5. Not done: a new qualification of both robots through the real entry (it calls the model).
+- 记录与检查 (M13) `tools/run_ledger.py` — **02**: building the ledger of a run whose audit stream is gone (lean tier)
+  raises `SourceMissing` before anything is written; an existing ledger is kept; the command leaves with 3. A build is
+  written into a folder beside the target and put in place only when complete. `--summary-from-calls` gives what
+  `calls/NNN.json` still say (rounds, requests, tokens) as `recovered-summary.json`, request detail "unknown". The
+  command leaves with 2 when a check of a built ledger is false (was always 0). Checked on
+  `sweep_blocks/formal-925c5f0b` (slimmed, ledger with 41 requests): exit 3, file hash unchanged, summary 4 rounds and
+  41 requests.
+- 记录与检查 (M13, M14) `tools/run_ledger.py`, `tools/comparison_table.py` — **03**: `totals.whole_task_run` adds the
+  model calls that never became a round to the rounds that returned; the comparison table uses it (`cost.scope`,
+  `cost.returned_rounds_only`). `sweep_blocks/formal-04027fb9` rebuilt into a check folder: 81 requests, 10,548,238
+  input and 44,389 output tokens (returned rounds: 77, 9,549,044, 38,176). Existing ledgers are not rewritten; a row
+  from an older ledger says its cost covers the returned rounds only.
+- 调度 (M03) `round_rules.py` (`smoke_checks`), `formal_worker.py` — **04**: the interface self-test (`--mode smoke`)
+  needs observe, compute and finish_episode each returned with success, a move returned with success whose own result
+  says reached, the declaration file written, and the run stopped by it (was: the names of the tools called, and any
+  reached action). **05**: both pass fields and the exit code are settled after the closing checks; a private-marker
+  check that fails or raises gives `harness_checks_passed` false and exit 2 (was true and 0).
+- 动作 (M06) `formal_execution.py` — **06**: the first read of the physics clock and the schema lookup are inside the
+  guarded part; when they fail the action ends as `failed` with a terminal state and the channel is free again.
+- 记录与检查 (M11) `backend_isaac_scoring.py` — **07**: the second reading (`task_sentence_readout`) no longer
+  evaluates a movement condition (`is_moved`, `is_not_moved`, `is_functional_point_moved`, `is_joint_position_change`)
+  a second time: those compare with a pose stored at their previous evaluation, which the last tick had already moved.
+  The manager's own result from the newest tick is used; a condition it did not evaluate on that tick is "not known".
+  Lists are read in three values with the manager's either-or / all-of rules. Arms-home as one side of an either-or
+  whose other side does not hold is "not known" and no longer listed as not held; `not_known_because` is empty when
+  the reading is "not held" (what could not be read is under `other_parts_not_known`). The original reward is not
+  touched. Files written by v0.4.44/v0.4.45 keep their reading; no task run with a model was made on those versions.
+- 动作 (M06, M07) `line_motion.py` — **08**: the receipt sentence follows the path taken (`HAND_PATH`, new field
+  `hand_path`). On the joint-space paths it used to say "hand kept on the straight segment between start and target";
+  it now says the hand did not stay on that segment. **This is text a model reads**; the sentences are in the report to
+  the user of 2026-11-17. **09**: a wrist detour refused for the other arm records the two arms' links and their
+  distance (`collision_evidence`), as the straight path does since v0.4.45.
+- 记录与检查 (M13) `tools/experience_extract.py` (`nested_outcome`) — **10**: a call made inside a program is read
+  like a direct call: a placing whose line says the gripper did not open is `partial`, a call refused for its
+  arguments is `refused`. On the nine task runs of v0.4.38/v0.4.39: 43 placings inside programs, 36 ok and 7 partial
+  (was 43 ok), 2 refused. `tools/experience_records.py`, `tools/experience_cards.py` — **11**: the full result of a
+  call inside a program is filed as `seen_by_program`; `model_received` holds the one line the model was given;
+  `effect.measured_on_the_spot` holds only what the model was given, `effect.measured_inside_programs` the rest. All
+  1,139 calls inside programs of the nine runs have their model line. Stored experience records are not rebuilt.
+- 记录与检查 (M14) `tools/comparison_table.py` (`information`), `tools/run_replay.py` — **12**: information mode,
+  depth and SAM3/Contact-GraspNet are separate fields; the group name puts the mode first ("sensors only, depth off",
+  "coordinates open, depth off", "full information, depth off"; a sensors-only run with depth off was "depth off").
+  `switches` carries `scene_truth_todos` and `clean_prompts`. The replay page shows mode and depth.
+- 记录与检查 (M13) `storage_maintenance.py` (`resolve`, `resolve_manifests`) — **13**: the lookup reads the manifests
+  named in the run's own `storage-finalize.json`, then every other batch, newest first; `--tag` names one batch. It
+  says what it read and leaves with 1 when neither the path nor a replacement exists. The PNG of Codex's example is
+  found as its WebP.
+- Tests — **14**: `test_v0443.py` replaces the evaluation file instead of rewriting it in place; the two skill tests
+  of `test_formal.py` build the session the action channel reads since the backend interface (they had failed since
+  then). New `test_v0446.py` (49 tests). Deliberate pin changes: class text hash in `test_backend_step7.py`, group
+  name in `test_comparison_table.py` and `test_v0440.py`, evaluator calls in `test_v0422.py`.
+
 ## v0.4.45 — 2026-11-17 (forearm-wrist self-collision guard refuses at touch, not 0.5 mm before; two reporting fixes)
 
 User 2026-11-17: "这个太保守了，请放宽条件，如果真的碰撞，模型也会知晓的". Checked first on the nine model runs of batch

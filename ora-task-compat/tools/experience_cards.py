@@ -100,7 +100,12 @@ def block(record):
              f'judgement: {sub["model_judgement"]}', f'target: {record["target_state"]["object"] or "not stated"} | state: {record["target_state"]["now"] or "not stated"}',
              f'wanted after: {record["target_state"]["wanted_after"]}', f'uncertain: {record["constraints"]["model_uncertainty"]}', 'calls:']
     for c in record['execution']['calls']:
-        lines.append(f'  - {c["tool"]} ({c["level"]}) args={clip(c["arguments"], 220)} -> {clip(c["result_brief"], 320)}')
+        # v0.4.46: a call made inside a program shows the line the model was given; what only the program received is marked as such
+        if c.get('level') == 'in_program' and 'model_received' in c:
+            lines.append(f'  - {c["tool"]} (in_program) args={clip(c["arguments"], 220)} -> model was given: {clip(c["model_received"], 200)}'
+                         f' | received by the program only, NOT given to the model: {clip({k: v for k, v in c["result_brief"].items() if (c["model_received"] or {}).get(k) != v}, 260)}')
+        else:
+            lines.append(f'  - {c["tool"]} ({c["level"]}) args={clip(c["arguments"], 220)} -> {clip(c["result_brief"], 320)}')
     if record['motion']['actions']: lines.append('motion:')
     for m in record['motion']['actions']:
         arms = '; '.join(f'{arm} moved {a["moved_m"]} m (up {a["up_m"]}, sideways {a["sideways_m"]}), fingers {a["finger_sum_start_m"]}->{a["finger_sum_end_m"]} m' for arm, a in m['per_arm'].items())

@@ -282,7 +282,9 @@ def test_the_private_readout_lists_every_remaining_condition_with_the_evaluators
     reward.step(); world['a'] = 1; reward.step(); reward.step()                       # a holds from tick 2; b and c never
     asked = len(world['asked'])
     value = guard.finish()
-    assert len(world['asked']) == asked                                               # the readout asked the evaluator nothing extra
+    # v0.4.46: the reading without arms-home (v0.4.44) now also works on this stand-in manager. It asks the four remaining
+    # conditions once more through the manager's plain call; the rows of `explained` below keep the manager's own counts.
+    assert len(world['asked']) == asked + 4
     told = value['original_conditions_still_unmet']['explained']; first, second = told['sequential_groups']
     assert first['being_checked'] is True and first['first_condition_not_met'] == {'any_of': first['conditions'][1]['any_of']}
     touch = first['conditions'][0]

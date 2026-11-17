@@ -95,19 +95,20 @@ def main():
         args.layout_id=int(selection['native_environment_seed'])
     waived=args.waive_admission and args.mode in ('smoke','formal')
     if args.mode in ('smoke','formal') and not waived:
-        from formal_cli import fingerprint as _fingerprint
-        fingerprint=lambda:_fingerprint(args.robot)
+        # v0.4.46 (Codex review item 01): proofs are checked for covering the selected robot (formal_cli.proof_covers);
+        # until v0.4.45 the all-robot fingerprint of a proof was compared for equality with the selected robot's.
+        from formal_cli import proof_covers
+        def admitted(q,what):
+            covered,why=proof_covers(q,args.robot)
+            if q.get('passed') is not True or not covered:raise ValueError(what+(': '+why if why else ': the proof did not pass'))
         if not args.qualification:raise ValueError('current native qualification required')
-        q=json.loads(args.qualification.read_text())
-        if q.get('passed') is not True or q['fingerprint']!=fingerprint():raise ValueError('qualification missing/invalidated by source or binary changes')
+        admitted(json.loads(args.qualification.read_text()),'qualification missing/invalidated by source or binary changes')
     if args.mode=='formal' and not waived:
         if not args.mechanism:raise ValueError('current mechanism acceptance required')
-        q=json.loads(args.mechanism.read_text())
-        if q.get('passed') is not True or q['fingerprint']!=fingerprint():raise ValueError('mechanism acceptance missing/stale')
+        admitted(json.loads(args.mechanism.read_text()),'mechanism acceptance missing/stale')
     if args.model_backends=='isolated' and args.mode in ('smoke','formal') and not waived:
         if not args.models_proof:raise ValueError('current model/boundary proof required')
-        q=json.loads(args.models_proof.read_text())
-        if q.get('passed') is not True or q['fingerprint']!=fingerprint():raise ValueError('model proof missing/stale')
+        admitted(json.loads(args.models_proof.read_text()),'model proof missing/stale')
     layout=ROOT/f'ora-runtime/robodojo-runtime/assets/Assets/Eval_Layout/RoboDojo/arx_x5/0/{args.task}_{args.layout_id}.json'
     if args.mode not in ('qualification','models') and not layout.is_file():raise ValueError('layout unavailable')
     run=new_run(f'ora-task-compat/generic/{args.task}',args.mode)
