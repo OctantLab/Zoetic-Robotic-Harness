@@ -236,6 +236,8 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
     if tools.session.config.get('depth_camera') is False:system+='\n'+manual('NO_DEPTH_MANUAL.txt')
     if tools.session.config.get('grasp_journal'):system+='\n'+manual('GRASP_JOURNAL_MANUAL.txt')
     if getattr(tools,'read_gate',None) is not None:system+='\n'+tools.read_gate.text()   # v0.4.36: --require-read
+    if tools.session.config.get('spatial_guidance'):
+        import spatial_guidance;system+='\n'+spatial_guidance.for_tools(tools)   # v0.4.40: --spatial-guidance
     if tools.toolset=='composite':
         import composite_tools;system+='\n'+composite_tools.notes({d['name'] for d in tools.definitions()},line=bool(tools.session.config.get('line_motion')))
         if tools.session.config.get('line_motion'):
