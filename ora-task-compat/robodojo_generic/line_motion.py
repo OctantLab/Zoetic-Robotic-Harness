@@ -56,8 +56,8 @@ def flipped(pose, approach_axis=(1., 0., 0.)):
 def joint_margin(solved_or_limits, joints, names=None):
     limits = np.asarray(solved_or_limits, float); q = np.asarray(joints, float)
     margin = np.minimum(q - limits[:, 0], limits[:, 1] - q); i = int(np.argmin(margin))
-    return {'joint': (names[i] if names else f'joint{i + 1}'), 'margin_rad': round(float(margin[i]), 4),
-            'value_rad': round(float(q[i]), 4), 'limits_rad': [round(float(v), 4) for v in limits[i]]}
+    return {'joint': (names[i] if names else f'joint{i + 1}'), 'margin_rad': float(margin[i]),
+            'value_rad': float(q[i]), 'limits_rad': [float(v) for v in limits[i]]}
 
 
 def _block(solved, reference, hop_limit):
@@ -69,7 +69,7 @@ def _block(solved, reference, hop_limit):
     if q is not None:  # a valid endpoint exists but only on a different IK branch
         delta = np.asarray(q, float) - np.asarray(reference, float); i = int(np.argmax(np.abs(delta)))
         out.update(reason='joint_branch_change', joint=names[i] if names else f'joint{i + 1}',
-                   needed_joint_change_rad=round(float(delta[i]), 3), hop_limit_rad=hop_limit)
+                   needed_joint_change_rad=float(delta[i]), hop_limit_rad=hop_limit)
     if limits is not None:
         out['at_block'] = joint_margin(limits, reference, names)
     rows = solved.get('candidates') or []
@@ -175,7 +175,7 @@ def plan_line(session, arm, target, *, start_joints=None, static_other_arm=True,
             blocked = _block(solved, waypoints[-1], HOP_JOINT_LIMIT_RAD); break
         waypoints.append([float(v) for v in solved['joint_target']]); poses.append(pose); fractions.append(f)
         k += step
-    out = {'complete': blocked is None, 'fraction': round(fractions[-1], 4), 'waypoints': waypoints, 'poses': poses,
+    out = {'complete': blocked is None, 'fraction': float(fractions[-1]), 'waypoints': waypoints, 'poses': poses,
            'solves': solves, 'blocked': blocked, 'distance_m': distance, 'angle_rad': angle, 'hops': hops,
            'timing': {k: round(v, 3) if isinstance(v, float) else v for k, v in solve_hop.timing.items()}}
     if limits is not None:
@@ -199,10 +199,10 @@ def plan_joint(session, arm, target, *, static_other_arm=True):
     refused, dip = dip_refused(_options(session).table_top_z_m, heights)
     if refused:
         return {'complete': False, 'waypoints': [q0.tolist()],
-                'blocked': {'reason': 'joint_path_dips', 'dip_below_both_ends_m': round(float(dip), 3), 'limit_m': DIP_LIMIT_M,
+                'blocked': {'reason': 'joint_path_dips', 'dip_below_both_ends_m': float(dip), 'limit_m': DIP_LIMIT_M,
                             **_advice('go through an intermediate pose (for example lift first, turn the wrist there, then descend)')}}
     return {'complete': True, 'blocked': None, 'fraction': 1., 'waypoints': [q0.tolist(), q1.tolist()], 'joint_space': True,
-            'dip_below_both_ends_m': round(float(dip), 3)}
+            'dip_below_both_ends_m': float(dip)}
 
 
 SHORT_MOVE_ARRIVAL_MAX_M = .01
@@ -270,7 +270,7 @@ def plan_detour(session, arm, target, *, static_other_arm=True, goal_joints=None
             n = int(max(2, math.ceil(float(np.max(np.abs(last - first))) / .1)))
             heights += [kin.fk(arm, (first + (last - first) * i / n).tolist())[2] for i in range(n + 1)]
         dipped, dip = dip_refused(_options(session).table_top_z_m, heights)
-        return ({'status': 'joint_path_dips', 'dip_below_both_ends_m': round(float(dip), 3)} if dipped else None), dip
+        return ({'status': 'joint_path_dips', 'dip_below_both_ends_m': float(dip)} if dipped else None), dip
 
     routes = [('straight', None, None, [q0, q1])] if goal_joints is not None else []
     # Wrist (joint5) values the detour may first move to when the forearm roll cannot start where the wrist is, for example
@@ -291,7 +291,7 @@ def plan_detour(session, arm, target, *, static_other_arm=True, goal_joints=None
             return {'complete': True, 'blocked': None, 'fraction': 1., 'waypoints': [q.tolist() for q in route], 'joint_space': True,
                     'detour': None if kind == 'straight' else {'joint4_via_rad': via, 'joint5_first_rad': wrist,
                                'reason': 'forearm roll moved aside so the wrist clears the forearm, then restored'},
-                    'dip_below_both_ends_m': round(float(dip), 3)}
+                    'dip_below_both_ends_m': float(dip)}
     return {'complete': False, 'waypoints': [q0.tolist()], 'blocked': {'reason': 'no_clear_wrist_detour', 'tried': tried}}
 
 
@@ -391,14 +391,14 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line', requested=N
     execution.segments[arm].append({
         'segment': segment, 'target_pose_xyz_xyzw': [float(v) for v in final_pose], 'joint_target': dense[last].tolist(),
         'native_actions': used, 'reached': reached, 'position_error_m': distance, 'orientation_error_rad': angle,
-        'streamed_waypoints': int(last + 1), 'commanded_waypoint': int(state['idx']), 'max_tracking_lag_rad': round(state['max_lag'], 4)})
+        'streamed_waypoints': int(last + 1), 'commanded_waypoint': int(state['idx']), 'max_tracking_lag_rad': float(state['max_lag'])})
     out = {'reached': reached, 'stalled': bool(state['stalled']), 'ticks': used, 'budget': budget,
-           'stream_fraction': round(state['prog'] / max(last, 1), 3), 'position_error_m': distance, 'orientation_error_rad': angle,
+           'stream_fraction': state['prog'] / max(last, 1), 'position_error_m': distance, 'orientation_error_rad': angle,
            'budget_exhausted': used >= budget and not reached and not state['stalled']}
     if requested is not None:
         try:
             hand.append(np.asarray(after[arm]['pose_xyz_xyzw'][:3], float))
-            out['max_off_segment_m'] = round(off_segment_m(hand, requested[0], requested[1]), 4)
+            out['max_off_segment_m'] = off_segment_m(hand, requested[0], requested[1])   # v0.4.51: as measured, not rounded
         except Exception:
             out['max_off_segment_m'] = 'unknown'
     return out
@@ -419,17 +419,15 @@ HAND_PATH = {
 }
 
 
-#: Measured distance from the requested segment up to which a receipt says the hand stayed near it.
-OFF_SEGMENT_TOLERANCE_M = .01
+#: Where the measured distance of a receipt comes from (written into the receipt beside the number).
+MEASURED_SOURCE = 'measured: robot end-effector reading at the start, after every control step and at the end'
 
 
 def measured_note(measured):
-    """The measured half of the receipt sentence: how far the measured hand position was from the requested segment."""
-    if not isinstance(measured, (int, float)):return 'the hand position along the way was not measured'
-    mm = f'{measured * 1000:.1f} mm'
-    if measured <= OFF_SEGMENT_TOLERANCE_M:
-        return f'measured hand position stayed within {OFF_SEGMENT_TOLERANCE_M * 1000:.0f} mm of the requested segment (largest distance {mm})'
-    return f'measured hand position was up to {mm} from the requested segment'
+    """The measured half of the receipt sentence. v0.4.51 (user 2026-11-17): the number as measured and nothing else; v0.4.50
+    compared it with 10 mm and said "stayed within 10 mm". Whether a distance is acceptable is for the model to judge."""
+    if not isinstance(measured, (int, float)):return 'largest distance of the hand from the requested segment: not measured'
+    return f'measured largest distance of the hand from the requested segment: {measured * 1000:.3f} mm'
 
 
 def jaws_open(session, arm, measured):
@@ -516,7 +514,7 @@ def execute(execution, targets, interactions, original, config):
     ran = stream(execution, arm, plan['waypoints'], end_pose, segment='joint_line' if chosen in ('joint_space', 'wrist_detour', 'wrist_detour_partial', 'joint_goal') else 'line',
                  requested=requested)
     measured = ran.pop('max_off_segment_m', 'unknown')
-    summary.update(executed=ran, measured_max_off_segment_m=measured, off_segment_tolerance_m=OFF_SEGMENT_TOLERANCE_M,
+    summary.update(executed=ran, measured_max_off_segment_m=measured, measured_max_off_segment_source=MEASURED_SOURCE if isinstance(measured, (int, float)) else 'unknown',
                    note=HAND_PATH[chosen][1] + '; ' + measured_note(measured) + '; robot-only screen, not a scene or held-object clearance check')
     full = plan['complete'] and ran['reached']
     if full: status, stage, code = 'reached', None, None

@@ -124,12 +124,14 @@ def test_distance_is_measured_from_the_finite_requested_segment():
     assert lm.off_segment_m([[0., .003, 1.]], [0., 0., 1.], [0., 0., 1.]) == pytest.approx(.003)       # no translation asked
 
 
-def test_the_measured_sentence_claims_the_segment_only_within_the_stated_tolerance():
+def test_the_measured_sentence_gives_the_number_and_no_threshold():
+    # v0.4.51 (user 2026-11-17): the number as measured; v0.4.50 compared it with 10 mm and said "stayed within 10 mm"
     import line_motion as lm
-    assert lm.OFF_SEGMENT_TOLERANCE_M == .01
-    assert lm.measured_note(.0032) == 'measured hand position stayed within 10 mm of the requested segment (largest distance 3.2 mm)'
-    assert lm.measured_note(.014087) == 'measured hand position was up to 14.1 mm from the requested segment'
-    assert lm.measured_note('unknown') == 'the hand position along the way was not measured'
+    assert not hasattr(lm, 'OFF_SEGMENT_TOLERANCE_M')
+    assert lm.measured_note(.0032) == 'measured largest distance of the hand from the requested segment: 3.200 mm'
+    assert lm.measured_note(.014087) == 'measured largest distance of the hand from the requested segment: 14.087 mm'
+    assert lm.measured_note('unknown') == 'largest distance of the hand from the requested segment: not measured'
+    for text in (lm.measured_note(.0032), lm.measured_note(.5)): assert 'within' not in text and 'stayed' not in text
 
 
 class _Arm:
@@ -168,8 +170,9 @@ def test_a_straight_plan_whose_measured_hand_left_the_segment_does_not_say_it_ke
     done = _receipt(monkeypatch, [0., 0., 1.], [.008176, 0., 1.], [[.004, .014087, 1.], [.008176, 0., 1.]])
     line = done['extra']['line_motion']
     assert done['status'] == 'reached' and line['hand_path'] == 'straight_segment' and line['planned_path'] == 'requested'
-    assert line['measured_max_off_segment_m'] == pytest.approx(.0141, abs=1e-4) and line['off_segment_tolerance_m'] == .01
-    assert 'kept on' not in line['note'] and 'up to 14.1 mm from the requested segment' in line['note']
+    assert line['measured_max_off_segment_m'] == pytest.approx(.014087, abs=1e-6) and 'off_segment_tolerance_m' not in line
+    assert line['measured_max_off_segment_source'].startswith('measured: robot end-effector reading')
+    assert 'kept on' not in line['note'] and 'from the requested segment: 14.087 mm' in line['note']
     assert line['note'].startswith('planned as a straight segment between start and target; ')
     assert 'max_off_segment_m' not in line['executed']
 
@@ -178,5 +181,5 @@ def test_a_straight_plan_whose_measured_hand_stayed_near_the_segment_says_so_wit
     done = _receipt(monkeypatch, [0., 0., 1.], [.05, 0., 1.], [[.02, .002, 1.], [.04, .001, 1.], [.05, 0., 1.]])
     line = done['extra']['line_motion']
     assert line['measured_max_off_segment_m'] == pytest.approx(.002)
-    assert line['note'] == ('planned as a straight segment between start and target; measured hand position stayed within 10 mm of the '
-                            'requested segment (largest distance 2.0 mm); robot-only screen, not a scene or held-object clearance check')
+    assert line['note'] == ('planned as a straight segment between start and target; measured largest distance of the hand from the '
+                            'requested segment: 2.000 mm; robot-only screen, not a scene or held-object clearance check')
