@@ -166,6 +166,14 @@ def arms_of(arguments, result):
     return [result['arm']] if isinstance(result, dict) and isinstance(result.get('arm'), str) else []
 
 
+def steps_sum(values):
+    """Sum of stage step counts; 'unknown' when a stage's count is 'unknown' (v0.4.50: the action channel writes that
+    when the physics clock could not be read)."""
+    values = [v or 0 for v in values]
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values): return 'unknown'
+    return sum(values)
+
+
 def classify(name, result):
     """(outcome, code, facts). Outcome is one of ok, no_motion, partial, cancelled, failed, refused, skipped, empty,
     uncertain, program_error. Facts hold only counts, ticks, fractions, joint names and finger readings."""
@@ -205,7 +213,7 @@ def classify(name, result):
         stages = result.get('stages') or []
         facts = {'finger_sum_m': result.get('finger_sum_m'), 'lift_requested_m': result.get('lift_requested_m'),
                  'lift_achieved_m': result.get('lift_achieved_m'), 'fingers_resisted': result.get('fingers_resisted'),
-                 'physics_steps': sum(s.get('physics_steps') or 0 for s in stages if isinstance(s, dict)),
+                 'physics_steps': steps_sum(s.get('physics_steps') for s in stages if isinstance(s, dict)),
                  'thresholds_m': {k: v for k, v in (result.get('thresholds_m') or {}).items() if isinstance(v, (int, float, bool))}}
         state = result['grip_state']
         return {'holding': 'ok', 'empty': 'empty'}.get(state, 'uncertain'), state, facts

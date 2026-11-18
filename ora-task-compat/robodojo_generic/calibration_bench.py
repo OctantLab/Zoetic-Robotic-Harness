@@ -870,7 +870,7 @@ class Bench:
                 for _ in range(3): self.wait(1); errs.append(float(np.linalg.norm(self.pose(arm)[:3] - target)))
                 dz = float(self.pose(arm)[2] - target[2])
                 return {'leg': label, 'interaction': interaction, 'status': s, 'error_mm_after_0_1_2_3_ticks': [round(e*1000, 3) for e in errs],
-                        'z_error_mm': round(dz*1000, 3), 'action_sim_s': round((s[2] or 0)*.004, 3), 'wall_s': round(time.monotonic() - t0, 2)}
+                        'z_error_mm': round(dz*1000, 3), 'action_sim_s': round(s[2]*.004, 3) if isinstance(s[2], (int, float)) else 'unknown', 'wall_s': round(time.monotonic() - t0, 2)}
             self.grip(arm, 'open'); self.trial(rows, lambda: leg(start, 'to_start', 'free_space', A['q']), arm)
             for interaction in ('free_space', 'precision'):
                 for d in (.02, .05, .10, .20):

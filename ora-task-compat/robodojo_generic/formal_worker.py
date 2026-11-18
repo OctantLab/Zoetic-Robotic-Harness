@@ -251,7 +251,9 @@ def main():
             except BaseException:report.setdefault('fields_after_run_error_incomplete',[]).append(part)
         try:report['source_unchanged']=fingerprint(robot_id)==initial_fingerprint
         except BaseException:report['source_unchanged']=None
-        report['harness_checks_passed']=False
+        # v0.4.50 (Codex review of v0.4.49, item 05): passed set by the run before the error (for example by the closing
+        # check before the offline evaluation failed to save) is cleared here; a run_error run is never written as passed.
+        report['passed']=False;report['harness_checks_passed']=False
         report['passed_means']='harness run checks only (started, model called, expected stop reason, sources unchanged); NOT task success - the task outcome is in offline_evaluation'
     finally:
         if recorder:recorder.close()
@@ -267,6 +269,8 @@ def main():
         # v0.4.46 (Codex review 2026-11-17, item 05): harness_checks_passed and the exit code were fixed before the closing
         # checks above. A failed private-marker check then set passed false while harness_checks_passed stayed true and the
         # process left with 0. Both pass fields and the exit code are settled here, after every closing check.
+        # v0.4.50 (item 05): only a run that reached the end of the try (code 0) without an error can be written as passed.
+        if code!=0 or report.get('error'):report['passed']=False
         report['passed']=bool(report.get('passed'));report['harness_checks_passed']=report['passed']
         if not report['passed'] and code==0:code=2
         cfg_now=json.loads((run/'config.json').read_text())

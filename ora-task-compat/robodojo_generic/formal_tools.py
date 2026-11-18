@@ -151,7 +151,16 @@ class TaskTools:
         Every call, including the ones a submitted program makes, is also written with its arguments and its result (or
         the exception) to private-tool-calls.jsonl: the complete tool record the run ledger reads (host only)."""
         import time
-        t0=time.monotonic();c0=self.session.backend.physics_step();status='ok';began=time.time();outcome=None
+        t0=time.monotonic();status='ok';began=time.time();outcome=None
+        # v0.4.50 (Codex review of v0.4.49, item 06): a physics clock that cannot be read here or below must not stop the tool
+        # or lose its record line; the simulated time of that call is then written as 'unknown'.
+        # (a session without a backend still fails loudly here: AttributeError, no silent fallback)
+        backend=self.session.backend
+        try:c0=backend.physics_step()
+        except Exception:c0=None
+        def sim_s():
+            try:return 'unknown' if c0 is None else round((backend.physics_step()-c0)*.004,3)
+            except Exception:return 'unknown'
         try:
             outcome=self._invoke_policy(name,arguments)
             return outcome
@@ -160,13 +169,13 @@ class TaskTools:
         finally:
             try:
                 with (self.run/'private-tool-timing.jsonl').open('a') as f:
-                    f.write(json.dumps({'tool':name,'status':status,'wall_s':round(time.monotonic()-t0,3),'sim_s':round((self.session.backend.physics_step()-c0)*.004,3),
+                    f.write(json.dumps({'tool':name,'status':status,'wall_s':round(time.monotonic()-t0,3),'sim_s':sim_s(),
                                         'project_s':round(time.monotonic()-self.publisher.started,3)})+'\n')
             except Exception:pass
             try:
                 with (self.run/'private-tool-calls.jsonl').open('a') as f:
                     f.write(json.dumps({'tool':name,'status':status,'arguments':arguments,'result':outcome,'started_unix_s':began,'finished_unix_s':time.time(),
-                        'wall_s':round(time.monotonic()-t0,3),'sim_s':round((self.session.backend.physics_step()-c0)*.004,3)},default=str,ensure_ascii=False)+'\n')
+                        'wall_s':round(time.monotonic()-t0,3),'sim_s':sim_s()},default=str,ensure_ascii=False)+'\n')
             except Exception:pass
 
     def _invoke_policy(self,name,arguments):

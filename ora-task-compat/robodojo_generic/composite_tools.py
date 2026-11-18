@@ -148,6 +148,16 @@ def status(out):
             'physics_steps': res.get('executed_physics_steps')}
 
 
+def moved(res):
+    """True / False when the action result says whether physics advanced; None when its step count is 'unknown' (v0.4.50,
+    Codex review of v0.4.49, item 06: the action channel writes 'unknown' when the physics clock could not be read, and
+    comparing that with 0 raised TypeError, so the model lost the failed action's id and terminal state)."""
+    steps = (res or {}).get('executed_physics_steps')
+    if steps is None: return False
+    if isinstance(steps, bool) or not isinstance(steps, (int, float)): return None
+    return steps > 0
+
+
 def planning_failure(code):
     code = str(code or '')
     return code.startswith('ik_failed') or 'branch_jump' in code or code.startswith('plan') or code.startswith('workspace') \
@@ -174,7 +184,7 @@ class Composite:
         if name in PHYSICAL: self.bump()
         if name == 'set_gripper':
             res, _ = parts(out)
-            if (res.get('executed_physics_steps') or 0) > 0 and res.get('state') == 'completed':
+            if moved(res) is True and res.get('state') == 'completed':
                 # v0.4.22 (Codex review E2): an open that did not reach its target is not remembered, so asking again is
                 # dispatched instead of answered with no_op. A close that stops on an object stays remembered as before.
                 confirmed = (res.get('result') or {}).get('execution_status') in OK
@@ -218,10 +228,10 @@ class Composite:
         res, inner = parts(out); code = inner.get('failure_code')
         if str(code or '').startswith('line_'):
             # v0.4 line executor: it already executed as much of the straight segment as could be planned and says what stopped it.
-            self.interrupt_round = (f'{name} stopped part-way along its straight path ({code})' if (res.get('executed_physics_steps') or 0) > 0
+            self.interrupt_round = (f'{name} stopped part-way along its straight path ({code})' if moved(res) is not False
                                     else f'{name} could not start along its straight path ({code}); nothing moved')
             return out
-        if not planning_failure(code) or (res.get('executed_physics_steps') or 0) > 0:
+        if not planning_failure(code) or moved(res) is not False:
             return out
         out = dict(out)
         scaled_ok, reason = self.degradable(name, args)
@@ -234,7 +244,13 @@ class Composite:
             again = self.raw(name, self.scale(name, args, f))
             r2, i2 = parts(again)
             tried.append({'fraction': f, 'execution_status': i2.get('execution_status'), 'failure_code': i2.get('failure_code')})
-            if (r2.get('executed_physics_steps') or 0) > 0:
+            if moved(r2) is None:
+                # the shorter retry failed and its step count is unknown: no further retry, its result goes to the model as it is
+                again = dict(again)
+                again['auto_degraded'] = {'original_failure': code, 'attempts': tried, 'applied_fraction': None}
+                self.interrupt_round = f'{name} failed planning ({code}); a shorter retry failed and whether it moved is unknown'
+                return again
+            if moved(r2):
                 again = dict(again)
                 again['auto_degraded'] = {'original_failure': code, 'attempts': tried, 'applied_fraction': f,
                                           'note': 'the full displacement could not be planned; this shorter displacement was executed instead'}
@@ -255,7 +271,7 @@ class Composite:
         out = self.raw('recover_pose', args); windows = 1
         while windows < RECOVER_WINDOWS:
             res, inner = parts(out)
-            if inner.get('failure_code') != 'native_action_budget_exhausted' or (res.get('executed_physics_steps') or 0) <= 0: break
+            if inner.get('failure_code') != 'native_action_budget_exhausted' or moved(res) is not True: break
             out = self.raw('recover_pose', args); windows += 1
         if detours and isinstance(out, dict): out = dict(out, wrist_detour_before_recover=detours)
         if windows > 1 and isinstance(out, dict):
