@@ -38,7 +38,8 @@ def test_a_cut_off_last_line_does_not_empty_the_ledger(tmp_path):
 def test_a_stream_that_lost_a_request_is_not_put_over_the_ledger_that_has_it(tmp_path):
     run = run_of(tmp_path); L.build(run); before = files(run / 'ledger')
     path = stream(run); lines = path.read_text().splitlines()
-    path.write_text('\n'.join(lines[:len(lines) // 2]) + '\n' + lines[len(lines) // 2][:20])     # half of the stream is gone
+    # half of the stream is gone. Written beside and renamed: the data container's mount does not shorten a file rewritten in place
+    L.put(path, '\n'.join(lines[:len(lines) // 2]) + '\n' + lines[len(lines) // 2][:20])
     with pytest.raises(L.WouldLoseRecords) as problem: L.build(run)
     assert 'existing ledger is kept' in str(problem.value) and files(run / 'ledger') == before
     assert sorted(p.name for p in run.iterdir() if p.name.startswith('ledger')) == ['ledger']
