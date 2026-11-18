@@ -693,9 +693,18 @@ def resolve(path, tag=None):
         if idx.exists():
             rel = os.path.relpath(p, d)
             if any(m['path'] == rel for m in json.loads(idx.read_text())['members']):
-                steps.append(dict(step='packed', archive=str(d / '_packed-smallfiles.zip'), member=rel))
+                # v0.4.50 (Codex review of v0.4.49): the index naming a member is not the member being there. The archive
+                # is opened and asked; a missing archive or a missing member is said, and the lookup does not succeed.
+                archive = d / '_packed-smallfiles.zip'; inside = False
+                if archive.is_file():
+                    import zipfile
+                    try:
+                        with zipfile.ZipFile(archive) as z: inside = rel in z.namelist()
+                    except Exception: inside = False
+                steps.append(dict(step='packed', archive=str(archive), member=rel, archive_exists=archive.is_file(), member_in_archive=inside))
+    readable = os.path.exists(p) or any(s['step'] == 'packed' and s.get('member_in_archive') for s in steps)
     return dict(query=str(path), exists=os.path.exists(str(path)), steps=steps, current=p, current_exists=os.path.exists(p),
-                searched=where, manifests_read=read)
+                readable=readable, searched=where, manifests_read=read)
 
 
 def main():
@@ -704,7 +713,7 @@ def main():
         named = sys.argv[sys.argv.index('--tag') + 1] if '--tag' in sys.argv[:-1] else None
         found = resolve(sys.argv[2], named)
         print(json.dumps(found, indent=2, ensure_ascii=False))
-        if not found['current_exists'] and not any(s['step'] == 'packed' for s in found['steps']): sys.exit(1)
+        if not found['readable']: sys.exit(1)
         return
     ap = argparse.ArgumentParser()
     ap.add_argument('phase', choices=['caches', 'lfs', 'frames', 'convert', 'hardlink', 'pack', 'finalize-run'])

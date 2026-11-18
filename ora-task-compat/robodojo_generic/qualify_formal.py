@@ -20,6 +20,10 @@ def main():
     save(run/'process-paths.json',bind_process_paths(run/'runtime'))
     import numpy as np
     from PIL import Image
+    # v0.4.50 (Codex review of v0.4.49, item 01): the public robot design is the one of the robot the proof was asked
+    # for. It used to be B601's whatever --robot said, so a proof asked for ARX X5 had read B601's drawings.
+    import formal_io
+    robot_design=json.loads((run/'request.json').read_text()).get('robot') or 'b601';formal_io.ROBOT=robot_design
     public=initialize_public(run)
     # These are explicitly synthetic interface fixtures, never task evidence.
     for camera in ('head','left_wrist','right_wrist'):
@@ -78,7 +82,7 @@ Save /work/preflight-result.json with exactly boolean fields {checks}; private_u
     report={'schema':'stack-blocks-native-admission.v1','passed':first and all(v is True for v in persistence.values())
         and all(v is True for v in cross.values()) and all(x['denied'] for x in paths) and unchanged
         and len(observed)==3 and all(x['successful_real_commands'] for x in observed) and initial_fingerprint==fingerprint(),
-        'model':json.loads((run/'request.json').read_text()).get('model','gpt-6-astra'),'effort':'high','synthetic_fixture_only':True,'first':proof,'persistence':persistence,
+        'model':json.loads((run/'request.json').read_text()).get('model','gpt-6-astra'),'effort':'high','robot_design':robot_design,'synthetic_fixture_only':True,'first':proof,'persistence':persistence,
         'cross_run':cross,'artifact_path_negatives':paths,'original_observations_unchanged':unchanged,
         'actual_tool_execution':observed,'calls':calls,'fingerprint':initial_fingerprint,'fingerprint_scope':fingerprint_scope(None),'created_unix_s':time.time()}
     save(run/'qualification.json',report)

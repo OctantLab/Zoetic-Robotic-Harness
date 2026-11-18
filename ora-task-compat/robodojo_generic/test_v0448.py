@@ -15,8 +15,8 @@ def test_every_allow_list_names_the_model():
     assert '"%s"' % NEW in (RUNTIME / 'providers.py').read_text()
 
 
-def test_the_default_model_is_unchanged():
-    assert "'deepseek-v4-pro'),default='gpt-6-astra'" in (HERE / 'launch_formal.py').read_text()
+def test_the_default_model_is_the_new_one_from_v0450():
+    assert "'deepseek-v4-pro'),default='gpt-6.2-astra'" in (HERE / 'launch_formal.py').read_text()   # v0.4.48 kept gpt-6-astra; user 2026-11-17
 
 
 def test_the_catalog_holds_one_entry_for_it_with_the_effort_the_harness_uses():

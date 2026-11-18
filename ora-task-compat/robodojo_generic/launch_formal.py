@@ -34,7 +34,7 @@ def main():
     p.add_argument('--task',required=True)
     p.add_argument('--parallel',action='store_true',help='own per-run GPU lease; model loads still serialized across runs')
     p.add_argument('--waive-admission',action='store_true',help='user-authorized start without current proofs; recorded in the run')
-    p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-astra','deepseek-flash','deepseek-v4-pro'),default='gpt-6-astra',help='policy CLI model (effort stays high). gpt-6.2-astra from v0.4.48 (user 2026-11-17). deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
+    p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-astra','deepseek-flash','deepseek-v4-pro'),default='gpt-6.2-astra',help='policy CLI model (effort stays high). Default gpt-6.2-astra from v0.4.50 (user 2026-11-17: "好的"); it was gpt-6-astra until v0.4.49, name it to pair with older runs. deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
     p.add_argument('--toolset',choices=('classic','composite'),default=None,help='composite (v0.3 default): grasp_and_verify / place_and_release / end_turn, idempotent gripper, reach_map cache, bounded IK retry, tick-based action deadline. classic: the v0.2 tool surface')
     p.add_argument('--harness',choices=('v1','v2'),default=None,help='deprecated alias: v1=classic, v2=composite')
     p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=False,help='give the original tasks\' procedural conventions (return home, turn/press protocol); off by default since v0.4.21, kept only to reproduce v0.3.0-v0.4.20 runs')
@@ -106,12 +106,17 @@ def main():
         admitted(proof,'qualification missing/invalidated by source or binary changes')
         # v0.4.48: the native-tool proof is made with one model; it admits runs of that model only
         if proof.get('model')!=args.model:raise ValueError('qualification was made with model %s; this run uses %s'%(proof.get('model'),args.model))
+        # v0.4.50 (Codex review of v0.4.49, item 01): the source fingerprint of a proof covers every robot, what the proof
+        # exercised does not. A proof without the field is from before v0.4.50 and read B601's design.
+        if proof.get('robot_design','b601')!=args.robot:raise ValueError('qualification read the public design of robot %s; this run uses %s (make the proof with --robot %s)'%(proof.get('robot_design','b601'),args.robot,args.robot))
     if args.mode=='formal' and not waived:
         if not args.mechanism:raise ValueError('current mechanism acceptance required')
         admitted(json.loads(args.mechanism.read_text()),'mechanism acceptance missing/stale')
     if args.model_backends=='isolated' and args.mode in ('smoke','formal') and not waived:
         if not args.models_proof:raise ValueError('current model/boundary proof required')
-        admitted(json.loads(args.models_proof.read_text()),'model proof missing/stale')
+        models=json.loads(args.models_proof.read_text())
+        admitted(models,'model proof missing/stale')
+        if models.get('grasp_candidates_compiled_for','b601')!=args.robot:raise ValueError('the SAM3 and Contact-GraspNet proof compiled grasp candidates for robot %s only; for %s this is not verified (start with --model-backends disabled, or waive admission)'%(models.get('grasp_candidates_compiled_for','b601'),args.robot))
     layout=ROOT/f'ora-runtime/robodojo-runtime/assets/Assets/Eval_Layout/RoboDojo/arx_x5/0/{args.task}_{args.layout_id}.json'
     if args.mode not in ('qualification','models') and not layout.is_file():raise ValueError('layout unavailable')
     run=new_run(f'ora-task-compat/generic/{args.task}',args.mode)

@@ -52,7 +52,7 @@ def test_a_changed_file_invalidates_the_robot_it_belongs_to_only(monkeypatch):
 
 def test_the_launcher_and_the_proof_writers_use_the_same_scope():
     launcher = (HERE/'launch_formal.py').read_text()
-    assert "q['fingerprint']!=fingerprint()" not in launcher and launcher.count('admitted(json.loads(') == 2 and "admitted(proof,'qualification" in launcher and 'proof_covers(q,args.robot)' in launcher
+    assert "q['fingerprint']!=fingerprint()" not in launcher and launcher.count('admitted(json.loads(') == 1 and "admitted(models,'model proof" in launcher and "admitted(proof,'qualification" in launcher and 'proof_covers(q,args.robot)' in launcher
     for name in ('qualify_formal.py', 'qualify_models.py'): assert "'fingerprint_scope':fingerprint_scope(None)" in (HERE/name).read_text()
     assert "fingerprint_scope={'format':2,'robot':robot_id or 'all'" in (HERE/'formal_worker.py').read_text()
 
@@ -78,7 +78,8 @@ def test_a_slimmed_run_keeps_its_ledger_and_the_command_leaves_with_3(tmp_path):
     summary = L.summary_from_call_records(run)
     assert summary['totals']['requests'] == 2 and summary['totals']['tokens']['input_tokens'] == 250 and summary['request_detail'].startswith('unknown')
     assert summary['audit_source'] == {'complete': False, 'model_calls': 1, 'calls_without_audit_stream': 1, 'state': 'removed', 'how_to_restore': None,
-                                       'slim_tier': 'lean', 'existing_ledger': True}
+                                       'slim_tier': 'lean', 'existing_ledger': True,
+                                       'model_calls_started': 'unknown', 'audit_streams_in_run_folder': 0, 'model_calls_in_existing_ledger': 1}   # three fields of v0.4.50
 
 
 def test_a_packed_audit_stream_is_named_with_the_way_to_restore_it(tmp_path):
