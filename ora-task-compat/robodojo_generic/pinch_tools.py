@@ -29,6 +29,12 @@ DONE = ('reached', 'completed')
 PRESS_MAY_CONTINUE = ('controller_stalled', 'endpoint_residual_exceeded')
 
 
+def _num(value, decimals=6):
+    """A number to the given decimals, or 'unknown'."""
+    try: return round(float(value), decimals)
+    except (TypeError, ValueError): return 'unknown'
+
+
 def stage_allows_next(name, status, code=None, complete_plan=None):
     """Whether surface_pinch goes on after a stage that ended with this execution status and failure code.
 
@@ -128,8 +134,8 @@ def reach_map(session, base_origin, args):
             'collision_certified': False,
             **({'check': 'endpoint only: a valid arm configuration exists at the pose (joint limits, the arm against itself and against the '
                          'other arm where it is now). The straight path from the current pose is checked when move_pose runs; it executes the part '
-                         'it can and reports what stopped it. joint_margin_rad is the smallest distance of any joint to its limit in that configuration; '
-                         'a margin under about 0.3 rad leaves little room to continue in that direction.'} if endpoint is not None else {})}
+                         'it can and reports what stopped it. joint_margin_rad is the smallest distance of any joint to its limit in that configuration '
+                         '(tightest_joint names that joint).'} if endpoint is not None else {})}
 
 
 def endpoint_checker(session, arm):
@@ -161,7 +167,7 @@ def endpoint_checker(session, arm):
         if solved['joint_target'] is None or solved['ik_selection']['outcome'] != 'admitted': return None
         q = np.asarray(solved['joint_target'], float); bounds = np.asarray(limits, float)
         margin = np.minimum(q - bounds[:, 0], bounds[:, 1] - q); i = int(np.argmin(margin))
-        return {'joint_margin_rad': round(float(margin[i]), 3), 'tightest_joint': solved['joint_names'][i]}
+        return {'joint_margin_rad': round(float(margin[i]), 6), 'tightest_joint': solved['joint_names'][i]}
 
     return check
 
@@ -174,14 +180,15 @@ def surface_pinch(session, base_origin, publisher, refresh, channel, args):
     if 'orientation_xyzw' in args:
         q = list(np.asarray(args['orientation_xyzw'], float) / np.linalg.norm(args['orientation_xyzw'])); chosen = 'supplied'
     else:
-        q = chosen = None
+        q = chosen = None; tested = 0
         for label, cand in families(base[:2], tip[:2]):
+            tested += 1
             low = ee_for_tip(tip, cand)
             if all(kin.solve(arm, [*p, *cand])['ik_status'] == 'Success' for p in (low, low + [0, 0, .05], low + [0, 0, lift])):
                 q, chosen = cand, label; break
         if q is None:
             return {'executed': False, 'reason': 'no orientation family IK-admitted at approach, contact and lift poses',
-                    'physics_advanced': False}
+                    'orientation_families_tested': tested, 'poses_solved_per_family': 3, 'physics_advanced': False}
     low = ee_for_tip(tip, q); stages = []
 
     def act(kind, arguments):
@@ -191,19 +198,22 @@ def surface_pinch(session, base_origin, publisher, refresh, channel, args):
         result = channel.execute(cmd); publisher.publish(result); refresh()
         return result
 
-    def move(p, interaction):
+    commanded = {}
+
+    def move(p, interaction, name=None):
+        commanded[name] = [float(v) for v in p]
         return act('move_pose', {'targets': {arm: {'position_m': [float(v) for v in p], 'orientation_xyzw': q}},
                                  'interactions': {arm: interaction}})
 
     # contact_approach admits only short local moves (one IK solve within the
     # local joint-jump bound), so the final approach is split into short steps.
     plan = [('open', lambda: act('set_gripper', {'targets': {arm: 'open'}})),
-            ('above', lambda: move(low + [0, 0, .05], 'precision')),
-            ('near', lambda: move(low + [0, 0, .015], 'precision'))]
+            ('above', lambda: move(low + [0, 0, .05], 'precision', 'above')),
+            ('near', lambda: move(low + [0, 0, .015], 'precision', 'near'))]
     for k, dz in enumerate((.008, .0)):
-        plan.append((f'press_{k}', lambda dz=dz: move(low + [0, 0, dz], 'contact_approach')))
+        plan.append((f'press_{k}', lambda dz=dz, k=k: move(low + [0, 0, dz], 'contact_approach', f'press_{k}')))
     plan += [('close', lambda: act('set_gripper', {'targets': {arm: 'close'}})),
-             ('lift', lambda: move(low + [0, 0, lift], 'free_space'))]
+             ('lift', lambda: move(low + [0, 0, lift], 'free_space', 'lift'))]
     for name, step in plan:
         result = step(); inner = result.get('result', result) if isinstance(result, dict) else {}
         status = inner.get('execution_status')
@@ -214,13 +224,31 @@ def surface_pinch(session, base_origin, publisher, refresh, channel, args):
                        'measured_pose_xyz_xyzw': after.get('pose_xyz_xyzw'),
                        'finger_qpos_m': after.get('gripper_finger_qpos'),
                        'gripper_opening_normalized': after.get('gripper')})
+        # v0.4.51 (user 2026-11-17): the numbers behind each stage status, from the robot's own readings.
+        row = stages[-1]; pose = after.get('pose_xyz_xyzw'); fingers = after.get('gripper_finger_qpos')
+        row['finger_sum_m'] = round(sum(abs(float(x)) for x in fingers), 6) if fingers is not None else 'unknown'
+        if name in commanded:
+            row['commanded_gripper_end_m'] = commanded[name]
+            error = (((inner.get('arms') or {}).get(arm) or {}).get('pose_error')) if isinstance(inner, dict) else None
+            error = error if isinstance(error, dict) else {}
+            row['position_error_m'] = _num(error.get('translation_m'))
+            row['rotation_error_deg'] = _num(np.degrees(error['orientation_rad']), 4) if isinstance(error.get('orientation_rad'), (int, float)) else 'unknown'
+            row['position_error_m_source'] = 'measured: robot end-effector reading after the stage, against the commanded pose (action receipt)'
+            row['commanded_minus_measured_xyz_m'] = ([round(c - float(v), 6) for c, v in zip(commanded[name], pose[:3])]
+                                                     if pose is not None else 'unknown')
         # A short contact step that stops early on the support (not_reached) still allows closing from where the fingers
         # actually are; it is reported as-is. v0.4.32 (Codex review F01): every other ending of a press step - cancelled,
         # failed, refused, no result - stops the sequence like it does for the other stages. Until v0.4.31 any ending of a
         # press step was let through, so a cancelled press was followed by close and lift and reported as completed.
         # v0.4.35 (R07): a press step goes on only for the codes in PRESS_MAY_CONTINUE; its own failure code stays in the stage record.
         if not _allows(stages[-1]): break
+    z = {r['stage']: (r['measured_pose_xyz_xyzw'] or [None]*3)[2] for r in stages}
+    lifted = (round(float(z['lift']) - float(z['close']), 6) if isinstance(z.get('lift'), (int, float)) and isinstance(z.get('close'), (int, float))
+              else 'unknown')
     return {'executed': True, 'orientation_family': chosen, 'orientation_xyzw': q,
+            'lift_requested_m': lift, 'lift_achieved_m': lifted,
+            'lift_achieved_m_source': 'measured: robot end-effector height after the lift stage minus after the close stage'
+                                      if lifted != 'unknown' else 'unknown: the lift or close stage did not run or reported no pose',
             'commanded_fingertip_m': tip.tolist(), 'commanded_gripper_end_m': low.tolist(), 'stages': stages,
             'completed_all_stages': completed_all(stages, len(plan)),
             **({} if len(stages) == len(plan) else {'stopped_at_stage': stages[-1]['stage'], 'stages_not_run': [n for n, _ in plan[len(stages):]]}),

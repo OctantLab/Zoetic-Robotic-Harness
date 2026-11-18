@@ -182,7 +182,9 @@ def test_line_motion_and_recover_do_not_compare_an_unknown_step_count():
     c = _composite_alone()
     c.raw = lambda name, args: _out('completed', 'unknown', {'execution_status': 'not_reached', 'failure_code': 'line_blocked'})
     c.move('move_pose', {})
-    assert c.interrupt_round == 'move_pose stopped part-way along its straight path (line_blocked)'
+    # v0.4.51: the measured error and the executed fraction follow after '; ' ('unknown' here: the fake receipt has neither)
+    assert c.interrupt_round.startswith('move_pose stopped part-way along its straight path (line_blocked); ')
+    assert c.interrupt_round.endswith('executed fraction of the streamed path unknown')
     calls = []
     def raw(name, args):
         calls.append(name); return _out('completed', 'unknown', {'failure_code': 'native_action_budget_exhausted'})

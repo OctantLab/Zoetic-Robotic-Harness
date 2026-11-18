@@ -96,10 +96,12 @@ def test_carry_to_says_whether_it_stopped_or_finished_outside_the_accepted_error
     w, t, c = make(); w.contact_z = .9021                 # the move finishes normally but ends 2.1 mm above the asked height
     r = c.carry_to({'arm': 'left', 'position_m': [.05, 0., .9], 'accept_error_m': .002})
     assert r['failed_step'] is None and r['reached'] is False and r['within_tolerance'] is False and 'stop_reason' not in r, r
-    assert c.interrupt_round == 'carry_to finished its move 2.1 mm from the target, outside the accepted 2.0 mm'
+    # v0.4.51 (user 2026-11-17): the sentence states the numbers only (was "... from the target, outside the accepted 2.0 mm")
+    assert c.interrupt_round == 'carry_to finished its move 2.100 mm from position_m (accept_error_m 2.000 mm)'
     w, t, c = make(); w.pos['left'] = [.55, 0., 1.0]
     r = c.carry_to({'arm': 'left', 'position_m': [.7, 0., 1.0]})
-    assert r['failed_step'] is not None and c.interrupt_round == 'carry_to stopped before its target'
+    # v0.4.51: the measured distance follows after '; ' (the experience tools read up to the first ';')
+    assert r['failed_step'] is not None and c.interrupt_round.startswith('carry_to stopped before its target; measured end point ')
 
 
 # -- place_and_release ------------------------------------------------------------------------------------------------
@@ -140,4 +142,5 @@ def test_status_line_shows_how_the_retreat_ended_next_to_retreated_false():
                    'retreat_move_status': 'line_partial:self_collision_path', 'retreat_measured_m': .012}
     row = program_tools._brief('place_and_release', {'gripper_opened': True, 'retreated': True, 'stop_reason': 'reached_clearance',
                                                      'retreat_move_status': 'finished', 'retreat_measured_m': .06})
-    assert 'retreat_move_status' not in row and 'retreat_measured_m' not in row      # unchanged when the retreat finished
+    # v0.4.51: the measured retreat is in the line in every case; the move status only next to retreated=false, as before
+    assert 'retreat_move_status' not in row and row['retreat_measured_m'] == .06

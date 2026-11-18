@@ -1,5 +1,31 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.51 — 2026-11-17 (receipts give the numbers; the host does not pronounce on them)
+
+User 2026-11-17: "请在回执中全部报告最准确的数值，不管是实际测量还是估计的……之前什么within10mm这种东西要避免，至于根据具体的数值
+来判断是否接受、做不做继续的调整，那是模型自己判断的". Existing keys and status values stay; what is executed, retried
+or refused is unchanged. Only the robot's own readings and the host's own plan are used.
+
+- 动作 (M06, M07) `line_motion.py`: the 10 mm comparison of v0.4.50 is gone (`OFF_SEGMENT_TOLERANCE_M`,
+  `off_segment_tolerance_m`, "stayed within 10 mm"). The measured half of the note is the number
+  ("measured largest distance of the hand from the requested segment: 14.087 mm", or "... : not measured"), with
+  `measured_max_off_segment_source`. The receipt's numbers are no longer rounded (off-segment distance, stream
+  fraction, tracking lag, joint margins, planned fraction, dip).
+- 观测与工具 (M05) `composite_tools.py`, `pinch_tools.py`, `program_tools.py` (analysis sub-agent, checked and merged):
+  carry_to, grasp_and_verify, place_and_release, recover, set_gripper and surface_pinch report the measured or
+  estimated number wherever they gave a verdict alone (distance left, travelled distance, orientation change, finger
+  sums, lift requested minus achieved, computed width even when outside the valid range, measured point and finger gap
+  on every abort, the thresholds the host uses as plain numbers), each with a `_source` key (measured from which
+  reading / estimated / planned) or 'unknown'. Lengths that were rounded to 0.1 mm carry 1 µm. Sentences state numbers
+  ("carry_to finished its move X mm from position_m (accept_error_m Y mm)" instead of "... outside the accepted Y mm").
+  The reach_map remark "a margin under about 0.3 rad leaves little room ..." is removed. The one-line summary of an
+  in-program call (`_brief`) carries these numbers and, for primitive moves, each arm's position and rotation error.
+- Sentences and keys the model reads changed; the full list is in the reply to the user of 2026-11-17 and in the
+  sub-agent report kept in `collab/inbox/to-codex/20261117-claude-v0.4.51-回执只报数值.md`.
+- Left: `reached` / `not_reached` of primitive receipts come from thresholds inside ORA that are not in the receipt
+  (the errors are); align_plan / reach_map `admitted` have no margin to report (the IK call returns success or failure).
+- Tests: `test_v0451_s4.py` (21); deliberate changes in `test_v0450_s2.py`, `test_v0429.py`, `test_v0450_s1.py`.
+
 ## v0.4.50 — 2026-11-17 (the Codex review of v0.4.49: eight findings kept open, three new ones; default model)
 
 Codex review of main c90bed9 (`collab/handouts/20261117-codex-v0.4.49-十四项修复与最新实测复查.md`,

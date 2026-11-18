@@ -189,7 +189,52 @@ def _brief(name, value):
     if value.get('retreated') is False:
         for key in ('retreat_move_status', 'retreat_measured_m'):
             if value.get(key) is not None: row[key] = value[key]
+    # v0.4.51 (user 2026-11-17: receipts always carry the most accurate number): the numbers behind the statuses above.
+    for key in BRIEF_NUMBERS:
+        if value.get(key) is not None: row[key] = value[key]
+    width = value.get('object_width_estimate')
+    if isinstance(width, dict) and width.get('computed_width_m') is not None: row['computed_width_m'] = width['computed_width_m']
+    cost = value.get('recover_cost')
+    if isinstance(cost, dict):
+        row['recover_cost'] = {k: cost[k] for k in ('estimated_ticks', 'ticks_left_before', 'largest_joint_travel_rad') if k in cost}
+    arms = _arm_numbers(inner)
+    if arms: row['arms'] = arms
+    line = inner.get('line_motion')
+    if isinstance(line, dict):
+        executed = line.get('executed') if isinstance(line.get('executed'), dict) else {}
+        for key, found in (('planned_fraction', line.get('planned_fraction')), ('executed_stream_fraction', executed.get('stream_fraction')),
+                           ('measured_max_off_segment_m', line.get('measured_max_off_segment_m'))):
+            if found is not None: row[key] = found
     return row
+
+
+#: Composite and pinch result fields copied into the brief line next to their statuses (v0.4.51).
+BRIEF_NUMBERS = ('reason', 'lift_requested_m', 'lift_achieved_m', 'finger_sum_m', 'finger_excess_over_drive_target_m', 'end_m',
+                 'orientation_change_deg', 'xy_error_m', 'approach_z', 'distance_m', 'reached_z_m', 'height_above_floor_m',
+                 'stopped_above_floor_m', 'finger_gap_at_start_m', 'finger_gap_now_m', 'finger_gap_before_open_m',
+                 'finger_gap_after_open_m', 'finger_opened_by_m', 'controlled_point_now_m', 'retreat_requested_m',
+                 'retreat_measured_m', 'retreat_shortfall_m', 'completed_all_stages', 'stopped_at_stage', 'measured_finger_sum_m')
+
+
+def _arm_numbers(inner):
+    """Per targeted arm of a primitive action receipt: measured error to the commanded target, gripper error and fingers."""
+    import math
+    arms = inner.get('arms') if isinstance(inner.get('arms'), dict) else {}
+    after = inner.get('after') if isinstance(inner.get('after'), dict) else {}
+    out = {}
+    for arm, detail in arms.items():
+        if not isinstance(detail, dict) or not detail.get('targeted'): continue
+        row = {}; error = detail.get('pose_error')
+        if isinstance(error, dict):
+            row['position_error_m'] = error.get('translation_m', 'unknown')
+            rad = error.get('orientation_rad')
+            row['rotation_error_deg'] = round(math.degrees(rad), 4) if isinstance(rad, (int, float)) else 'unknown'
+        if detail.get('gripper_error') is not None or detail.get('gripper_outcome') is not None:
+            row['gripper_error_normalized'] = detail.get('gripper_error', 'unknown')
+            fingers = (after.get(arm) or {}).get('gripper_finger_qpos') if isinstance(after.get(arm), dict) else None
+            row['finger_qpos_m'] = fingers if fingers is not None else 'unknown'
+        if row: out[arm] = row
+    return out
 
 
 def run_program(tools, arguments, pump=None):
