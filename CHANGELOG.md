@@ -1,5 +1,71 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.4.50 — 2026-11-17 (the Codex review of v0.4.49: eight findings kept open, three new ones; default model)
+
+Codex review of main c90bed9 (`collab/handouts/20261117-codex-v0.4.49-十四项修复与最新实测复查.md`,
+`collab/inbox/to-claude/20261117-codex-v0.4.49-残留问题与新增回归.md`). Of the fourteen findings of the review before, six
+were closed (04, 09, 10, 12, 13, 14) and eight kept open; three more were found. All eleven are changed here. Items 05,
+06, 07, 08, 11, 03 and the comparison table were worked out by three analysis sub-agents in private copies and checked
+and merged by the main session. No task run with a model was made on this version when this was written.
+
+- 记录与检查 (M13) `tools/run_ledger.py` — **02, two more ways to lose a ledger, and the folder regression of v0.4.46.**
+  (a) `event_lines`: an audit stream whose last line was cut off was read as no events (jsonl() gives [] on one bad
+  line), so 2 requests became 0; complete lines are kept now, the bad ones counted (`audit_stream_unreadable_lines`,
+  check `every_audit_line_readable`). (b) `audit_source` also asks the calls that were started (`model-attempts.json`)
+  and the ledger already there: a run whose only call never returned and whose audit folder was archived used to be
+  rebuilt as 0 calls, exit 0; it is refused with exit 3 now. A fresh run whose first call wrote nothing still gets its
+  empty ledger. (c) `WouldLoseRecords`: a build that holds fewer model calls or requests than the existing ledger is not
+  put in place (exit 3; `--replace-smaller` says otherwise). (d) `publish`/`owned`: v0.4.46 moved the whole target
+  folder aside and removed it, with any file somebody else had put there; only `index.json`, `round-NNNN.json` and
+  `texts/` are replaced now and a failure half-way puts them back. (e) `summary_tokens`: usage that the call's own
+  summary marks incomplete (`complete_by_field`) is a lower bound, in calls outside the rounds too.
+- 记录与检查 (M13, M14) `tools/run_ledger.py` (`summary_from_call_records`), `tools/run_replay.py` (`token_cost`) —
+  **03.** The recovery summary says per field the known sum and whether it is a lower bound (five slimmed runs, six
+  calls, eight requests without input numbers). The replay page shows the whole-run total when the ledger has it and
+  says which scope it shows (sweep_blocks/formal-04027fb9 on a rebuilt ledger: 10,592,627 against 9,587,220 for the
+  returned rounds; the ledger on disk is the old one and was not rebuilt).
+- 调度 (M03) `formal_worker.py` — **05.** An error on the way out (the offline evaluation failing to save, before or
+  after it closed) left both pass fields true with exit 1 and `run_error`. The error branch clears `passed`, and only a
+  run that reached the end with code 0 and no error can be written as passed.
+- 观测与工具 (M05) `composite_tools.py` (`moved`), `formal_tools.py`; 记录与检查 (M12, M13) `calibration_bench.py`,
+  `tools/experience_extract.py` — **06.** A step count of 'unknown' (physics clock unreadable) was compared with 0 and
+  raised, so the model lost the failed action's id and state through the composite gripper tools; five places use
+  `moved()` now. A clock that cannot be read inside the tool audit no longer loses the audit line (`sim_s: unknown`);
+  a clock that cannot be read when a tool call starts no longer stops the tool before the action channel.
+  One sentence the model can read is new: "<tool> failed planning (<code>); a shorter retry failed and whether it
+  moved is unknown".
+- 记录与检查 (M11) `backend_isaac_scoring.py` (`without_arms_home`) — **07.** The second reading evaluated members the
+  original rules skip by short-circuit (and an `update_object_state` among them rewrote the stored pose a later
+  `is_lift` reads): a 40 mm lift read as not met. It follows `check_once` order now, reads no member the original would
+  skip, never evaluates a condition that writes stored state, and stops at the first group that does not hold (later
+  groups: `not_reached`). The original score is untouched. Class-text pin in `test_backend_step7.py` updated on purpose.
+- 动作 (M06, M07) `line_motion.py` (`off_segment_m`, `measured_note`, `OFF_SEGMENT_TOLERANCE_M`) — **08.** The receipt
+  said "hand kept on the straight segment" from the plan alone; on the GPU bench 16 of 67 such receipts had a measured
+  hand position more than 10 mm from the requested segment. The receipt now has `planned_path`,
+  `measured_max_off_segment_m` (from the robot's own end-effector reading on every tick, or 'unknown') and
+  `off_segment_tolerance_m`; the note says the plan and the measurement apart. **Sentences the model reads changed**
+  (listed in the reply to the user of 2026-11-17).
+- 记录与检查 (M13) `tools/experience_records.py`, `tools/experience_cards.py` — **11.** Whether the model was given a
+  value is decided from what was sent afterwards (`to_model`: sent / not_sent / not_known, with where it was found): a
+  field the program returned in its own result counts as given (35 sub-calls, 68 fields in the nine runs of
+  v0.4.38/v0.4.39), and results of a last round after which no model input was sent are labelled
+  `after_last_model_input` (11 top-level calls, 18 sub-calls). Reads `ledger/`, `public/history`, `model-attempts.json`;
+  no `private-*` file. Records already on disk were not rebuilt.
+- 记录与检查 (M14) `tools/comparison_table.py` — reads are counted when they returned with success, `scene_read` and
+  `scene_read_all` apart, refused or failed attempts apart, calls inside programs included; a `model` column, and a
+  group name carries ", model <name>" for every model other than gpt-6-astra (older group names unchanged).
+- 调度 (M01, M12) `qualify_formal.py`, `qualify_models.py`, `launch_formal.py` — **01.** The native proof reads the
+  public design of the robot it was asked for (it read B601's whatever `--robot` said) and records it (`robot_design`);
+  a strict start refuses a proof that read another robot's design. The SAM3 and Contact-GraspNet proof records
+  `grasp_candidates_compiled_for: b601`; a strict ARX X5 start with those two models on is refused as not verified.
+- 记录与检查 (M13) `storage_maintenance.py` (`resolve`) — a packed member is a find only when the archive is there and
+  holds it (`readable`, `archive_exists`, `member_in_archive`); exit 1 otherwise.
+- 调度 (M01) `launch_formal.py` — **the default of `--model` is `gpt-6.2-astra`** (user 2026-11-17: "好的"); it was
+  `gpt-6-astra` until v0.4.49; name it to pair with older runs.
+- Tests: `test_v0450_ledger.py` (9), `test_v0450_host.py` (7), `test_v0450_s1.py` (10), `test_v0450_s2.py` (11),
+  `test_v0450_s3.py` (10); deliberate changes in `test_v0446.py`, `test_v0448.py`, `test_v0422.py`,
+  `test_backend_step7.py`. Fingerprinted sources changed: the proofs of v0.4.49 are stale.
+
 ## v0.4.49 — 2026-11-17 (the interface self-test could not see a move that reached)
 
 Found by the first strict self-test with a model (`push_T/smoke-875a9575`, v0.4.48, gpt-6.2-astra, no admission

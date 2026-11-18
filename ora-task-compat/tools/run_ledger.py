@@ -450,23 +450,74 @@ def audit_source(run, calls=None):
             'slim_tier': slim.get('tier'), 'existing_ledger': (run / 'ledger' / 'index.json').is_file()}
 
 
+def _usage_by_field(usage):
+    """Per token field of one model call's usage record: the known sum, and how many requests lack the field (v0.4.50,
+    Codex review of v0.4.49, item 03b). From the per-request rows when they are there; else from known_totals with
+    complete_by_field (the count of requests without the field is then 'unknown'). A field is exact only when no request
+    lacks it; otherwise its sum is a lower bound. A number the provider did not return is never counted as 0."""
+    requests = usage.get('requests') if isinstance(usage.get('requests'), list) else None
+    totals = usage.get('known_totals') if isinstance(usage.get('known_totals'), dict) else {}
+    complete = usage.get('complete_by_field') if isinstance(usage.get('complete_by_field'), dict) else {}
+    out = {}
+    for field in TOKEN_FIELDS:
+        if requests is not None:
+            known = [r.get(field) for r in requests if isinstance(r, dict) and type(r.get(field)) is int and r[field] >= 0]
+            missing = len(requests) - len(known)
+            out[field] = {'known_sum': sum(known), 'requests_without_the_field': missing, 'lower_bound': missing > 0}
+        elif isinstance(totals.get(field), (int, float)) and complete.get(field) is True:
+            out[field] = {'known_sum': totals[field], 'requests_without_the_field': 0, 'lower_bound': False}
+        else:       # no per-request rows: complete_by_field false or absent, or no usage at all
+            out[field] = {'known_sum': totals.get(field) if isinstance(totals.get(field), (int, float)) else 0,
+                          'requests_without_the_field': 'unknown', 'lower_bound': True}
+    return out
+
+
+def _tokens_from_fields(fields):
+    """The ledger's token row: exact numbers where complete, 'unknown' with known_sum beside them otherwise (as add_tokens)."""
+    row = {f: (v['known_sum'] if not v['lower_bound'] else 'unknown') for f, v in fields.items()}
+    if any(v['lower_bound'] for v in fields.values()):
+        row['known_sum'] = {f: v['known_sum'] for f, v in fields.items()}; row['rows_without_numbers'] = 1
+    return row
+
+
+def _sum_fields(per_call):
+    """Totals per field over model calls: known sum, lower_bound, how many requests and calls lack the field."""
+    out = {}
+    for field in TOKEN_FIELDS:
+        cells = [c[field] for c in per_call]
+        missing = [c['requests_without_the_field'] for c in cells]
+        out[field] = {'known_sum': sum(c['known_sum'] for c in cells), 'lower_bound': any(c['lower_bound'] for c in cells),
+                      'requests_without_the_field': 'unknown' if any(m == 'unknown' for m in missing) else sum(missing),
+                      'calls_with_a_gap': sum(c['lower_bound'] for c in cells)}
+    return out
+
+
 def summary_from_call_records(run):
     """What can still be said about a run whose audit stream is gone, from calls/NNN.json alone. The per-request detail
-    (what was sent, what came back, commands, outputs) cannot be recovered and is written as unknown, never as 0."""
-    run = Path(run); rows = []
+    (what was sent, what came back, commands, outputs) cannot be recovered and is written as unknown, never as 0.
+    v0.4.50: a call whose usage lacks a field for some requests no longer counts its known part as exact; per field the
+    totals say the known sum and whether it is a lower bound (``tokens_by_field``), and ``tokens`` writes such a field
+    as 'unknown' with ``known_sum`` beside it."""
+    run = Path(run); rows = []; per_call = []
     for path in sorted((run / 'calls').glob('*.json')):
         message = (load(path, {}) or {}).get('message', {}); usage = message.get('usage') or {}
         attempted = usage.get('requests_attempted')
+        fields = _usage_by_field(usage); per_call.append(fields)
         rows.append({'round': int(path.stem) if path.stem.isdigit() else path.stem, 'audit_session': message.get('audit_session'),
-                     'requests': attempted if isinstance(attempted, int) else 'unknown', 'tokens': tokens(usage.get('known_totals')),
+                     'requests': attempted if isinstance(attempted, int) else 'unknown', 'tokens': _tokens_from_fields(fields),
+                     'tokens_by_field': fields,
                      'elapsed_seconds': (message.get('call_timing') or {}).get('elapsed_seconds', 'unknown')})
     known = [r['requests'] for r in rows if isinstance(r['requests'], int)]
+    by_field = _sum_fields(per_call)
     return {'schema': 'zoetic.ledger.recovered-summary.v1', 'run': run.name,
             'source': 'calls/NNN.json only (the usage each returned model call reported); the audit stream is not in the run folder',
             'covers': 'model calls that returned and were recorded; a call that never returned has no file here',
             'rounds': rows, 'totals': {'rounds': len(rows), 'requests': sum(known) if len(known) == len(rows) else 'unknown',
                                        'requests_known_sum': sum(known), 'rounds_without_request_count': len(rows) - len(known),
-                                       'tokens': add_tokens([r['tokens'] for r in rows])},
+                                       'tokens': add_tokens([r['tokens'] for r in rows]), 'tokens_by_field': by_field,
+                                       'tokens_are_lower_bound': any(v['lower_bound'] for v in by_field.values()),
+                                       'tokens_note': 'per field: known_sum is exact only when lower_bound is false; a number the provider '
+                                                      'did not return is unknown, not 0'},
             'request_detail': 'unknown: not recoverable (what was sent, what came back, commands and their outputs)',
             'audit_source': audit_source(run), 'generated_unix_s': time.time()}
 

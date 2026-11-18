@@ -3,8 +3,14 @@
 One row per task run: which switches it ran with, what the original scoring says (with "arms back at the origin"
 kept apart from the conditions about the objects), how much it cost (rounds, requests, tokens, control ticks, model
 seconds), which tools were called how often, what the model wrote about its own previous step, and the summary of
-spatial_measure.py. HOST ONLY: it reads private-offline-evaluation.json and private-tool-calls.jsonl; the output is
-never mounted for a model and is not read by the experience tools.
+spatial_measure.py. HOST ONLY: it reads private-offline-evaluation.json and private-tool-calls.jsonl (or, for runs
+before that file existed, private-tool-timing.jsonl), request.json for the policy model; the output is never mounted for
+a model and is not read by the experience tools.
+
+Spatial reads (v0.4.50, Codex review of v0.4.49): a call counts as a read only when it returned successfully (status
+"ok" in the host's tool record and no success=false / refused / skipped in its result); scene_read (scene_truth before
+v0.4.44) and scene_read_all (scene_truth_todos before) are two numbers; refused or failed attempts are a third.
+The host's tool record holds every call through the tool entry, the calls a run_program program made included.
 
 Usage: comparison_table.py <run> [<run> ...] --out DIR      # writes DIR/comparison-table.json and .md
 """
@@ -20,6 +26,9 @@ import spatial_measure
 SCHEMA = 'comparison-table.v1'
 HOME = 'all_robot_back_to_origin'
 DEPTH_TOOLS = ('mark_point', 'geometry_query', 'align_plan')
+SCENE_READ = ('scene_read', 'scene_truth')                 # the name until v0.4.43 is the second
+SCENE_READ_ALL = ('scene_read_all', 'scene_truth_todos')
+DEFAULT_MODEL = 'gpt-6-astra'                              # the policy model of runs whose request.json names none
 SELF_CHECK = ('met', 'partly', 'not_met', 'none')
 
 
@@ -41,8 +50,17 @@ def information(config):
             'no_task_hints': bool(config.get('clean_prompts')), 'single_run_memory': bool(config.get('single_run_memory_hindsight'))}
 
 
-def group(config):
-    """Plain name of the information a run gave its model, from the switches in config.json."""
+def group(config, model=None):
+    """Plain name of the information a run gave its model, from the switches in config.json.
+
+    v0.4.50: with ``model`` other than the default policy model (gpt-6-astra) the name ends in ", model <name>", so two
+    runs of the same task, layout and switches with different models are not one group; the names of default-model runs
+    are as before."""
+    suffix = f', model {model}' if model and model != DEFAULT_MODEL else ''
+    return _group(config) + suffix
+
+
+def _group(config):
     models = config.get('model_backends') not in (None, 'disabled')
     # --require-read existed in v0.4.36-v0.4.39 only (removed in v0.4.40); runs of those versions keep it in their group name
     forced = {'depth': ', depth reading required', 'scene': ', scene reading required'}.get(config.get('require_read'), '')
@@ -105,15 +123,51 @@ def self_checks(run):
     return rounds, dict(counts)
 
 
+def succeeded(row):
+    """A tool call that returned successfully: status ok and a result that is not a refusal (v0.4.50). A tool that
+    raised has the exception name as its status; scene_read refuses unknown labels with success=false."""
+    if row.get('status') != 'ok': return False
+    result = row.get('result')
+    if 'result' not in row: return True                  # private-tool-timing.jsonl: the status is all there is
+    if not isinstance(result, dict): return result is not None
+    return not (result.get('success') is False or result.get('refused') or result.get('skipped') is True or 'raised' in result)
+
+
+def _rows(run):
+    """(rows, file used): the host's complete tool record, or the timing log of runs before it existed."""
+    for name in ('private-tool-calls.jsonl', 'private-tool-timing.jsonl'):
+        path = Path(run)/name
+        if not path.is_file(): continue
+        rows = []
+        for line in path.read_text().splitlines():
+            if not line.strip(): continue
+            try: row = json.loads(line)
+            except ValueError: continue
+            if isinstance(row, dict): rows.append(row)
+        return rows, name
+    return None, None
+
+
 def tool_calls(run):
-    names = collections.Counter(); status = collections.Counter(); path = Path(run)/'private-tool-calls.jsonl'
-    if not path.is_file(): return None, None
-    for line in path.read_text().splitlines():
-        if not line.strip(): continue
-        try: row = json.loads(line)
-        except ValueError: continue
-        names[str(row.get('tool') or row.get('name'))] += 1; status[str(row.get('status'))] += 1
-    return dict(names), dict(status)
+    names, status, _ = tool_record(run)
+    return names, status
+
+
+def tool_record(run):
+    """(calls by name, calls by status, spatial reads) from the host's tool record (v0.4.50 adds the third)."""
+    rows, source = _rows(run)
+    if rows is None: return None, None, None
+    names = collections.Counter(); status = collections.Counter(); good = collections.Counter(); bad = collections.Counter()
+    for row in rows:
+        name = str(row.get('tool') or row.get('name')); names[name] += 1; status[str(row.get('status'))] += 1
+        (good if succeeded(row) else bad)[name] += 1
+    count = lambda c, tools: sum(c.get(n, 0) for n in tools)
+    reads = {'scene_read': count(good, SCENE_READ), 'scene_read_all': count(good, SCENE_READ_ALL), 'depth_tools': count(good, DEPTH_TOOLS),
+             'refused_or_failed': {'scene_read': count(bad, SCENE_READ), 'scene_read_all': count(bad, SCENE_READ_ALL), 'depth_tools': count(bad, DEPTH_TOOLS)},
+             'source': source + ('' if source == 'private-tool-calls.jsonl' else
+                                 ' (status only: a refusal the tool returned as a result, not raised, cannot be told apart and counts as a read)'),
+             'includes_calls_inside_programs': True}
+    return dict(names), dict(status), reads
 
 
 def row(run):
@@ -128,7 +182,10 @@ def row(run):
     home_not_held = [c['condition'] for c in home if c['held_at_last_evaluation'] is not True]
     objects_not_held = [c['condition'] for c in deciding if c not in home and c['held_at_last_evaluation'] is not True]
     known = unknown is None and not unreadable
-    names, status = tool_calls(run); rounds, checks = self_checks(run)
+    names, status, reads = tool_record(run); rounds, checks = self_checks(run)
+    request = _json(run/'request.json', {}) or {}
+    model = request.get('model') or config.get('policy_model') or DEFAULT_MODEL
+    model_source = 'request.json' if request.get('model') else ('config.json policy_model' if config.get('policy_model') else f'default ({DEFAULT_MODEL}): request.json names no model')
     objects_seen_not_held = [c['condition'] for c in deciding if c not in home and c['held_at_last_evaluation'] is False and not c['stale']]
     sentence = task_sentence(evaluation, known, objects_not_held, objects_seen_not_held, home_not_held, counters_ok)
     measure = spatial_measure.measure(run)['summary'] if (run/'private-physics.jsonl.gz').is_file() else None
@@ -145,7 +202,8 @@ def row(run):
     # known requests beside it; the table then carries that sum as a lower bound (it raised on such runs before).
     lower = tokens.get('known_sum') if isinstance(tokens.get('known_sum'), dict) else None
     count = lambda key: tokens.get(key) if isinstance(tokens.get(key), (int, float)) else (lower or {}).get(key)
-    return {'task': config.get('task'), 'layout_id': config.get('layout_id'), 'run': run.name, 'group': group(config),
+    return {'task': config.get('task'), 'layout_id': config.get('layout_id'), 'run': run.name, 'group': group(config, model),
+            'model': model, 'model_source': model_source,
             'harness_release': config.get('harness_release') or report.get('harness_release'), 'finished': bool(report),
             'information': information(config),
             'switches': {'depth_camera': config.get('depth_camera', True), 'privileged_scene_info': bool(config.get('privileged_scene_info')),
@@ -177,9 +235,12 @@ def row(run):
                      'cached_input_tokens': count('cached_input_tokens'), 'output_tokens': count('output_tokens'),
                      'tokens_are_lower_bound': bool(lower) and not isinstance(tokens.get('input_tokens'), (int, float)), 'requests_without_usage': tokens.get('rows_without_numbers') if lower else 0,
                      'model_seconds': report.get('elapsed_model_s'), 'wall_seconds': report.get('elapsed_wall_s')},
-            'tools': {'calls': names, 'status': status, 'depth_tools': None if names is None else sum(names.get(n, 0) for n in DEPTH_TOOLS),
-                      # the tool is scene_read from v0.4.44 and was scene_truth before; both are counted here
-                      'scene_read': None if names is None else names.get('scene_read', 0) + names.get('scene_truth', 0)},
+            # v0.4.50: reads that returned successfully only; scene_read and scene_read_all apart (each with its name before
+            # v0.4.44); refused or failed attempts in spatial_refused_or_failed. Calls made inside programs are included.
+            'tools': {'calls': names, 'status': status, 'depth_tools': None if reads is None else reads['depth_tools'],
+                      'scene_read': None if reads is None else reads['scene_read'], 'scene_read_all': None if reads is None else reads['scene_read_all'],
+                      'spatial_refused_or_failed': None if reads is None else reads['refused_or_failed'],
+                      'read_counts_source': None if reads is None else reads['source']},
             'self_check_first_word': checks, 'spatial_measure': measure}
 
 
@@ -191,18 +252,21 @@ def _n(value, digits=0):
 
 
 def markdown(rows):
-    head = ['task', 'layout', 'group', 'run', 'object conditions not held', 'arms home missing', 'original reward', 'done without arms home', 'within original limit',
-            'ticks used / original limit', 'rounds', 'requests', 'input tokens (M)', 'model s', 'depth tools', 'scene_read',
+    head = ['task', 'layout', 'group', 'model', 'run', 'object conditions not held', 'arms home missing', 'original reward', 'done without arms home', 'within original limit',
+            'ticks used / original limit', 'rounds', 'requests', 'input tokens (M)', 'cost scope', 'model s', 'depth tools', 'scene_read', 'scene_read_all', 'spatial refused/failed',
             'closes', 'closes with a lift', 'first close: horizontal mm', 'self check']
     lines = ['| ' + ' | '.join(head) + ' |', '|' + '---|'*len(head)]
     for r in sorted(rows, key=lambda r: (str(r['task']), r['group'], r['run'])):
         s, c, t, m = r['original_scoring'], r['cost'], r['tools'], r['spatial_measure'] or {}
         first = m.get('closing_horizontal_m_first')
-        cells = [r['task'], r['layout_id'], r['group'], r['run'],
+        failed = t.get('spatial_refused_or_failed')
+        cells = [r['task'], r['layout_id'], r['group'], r.get('model', DEFAULT_MODEL), r['run'],
                  'not known' if s['object_conditions_not_held'] is None else (', '.join(s['object_conditions_not_held']) or 'none'),
                  _n(s['arms_home_not_held']), _n(s['reward'], 1), 'not known' if r['task_sentence']['held'] is None else _n(r['task_sentence']['held']), _n(s['met_within_original_tick_limit']),
                  f"{_n(s['control_ticks_used'])} / {_n(s['original_tick_limit'])}", c['rounds'], _n(c['requests']),
-                 ('>=' if c.get('tokens_are_lower_bound') else '') + _n(None if c['input_tokens'] is None else c['input_tokens']/1e6, 2), _n(c['model_seconds']), _n(t['depth_tools']), _n(t['scene_read']),
+                 ('>=' if c.get('tokens_are_lower_bound') else '') + _n(None if c['input_tokens'] is None else c['input_tokens']/1e6, 2),
+                 'whole run' if c.get('scope', '').startswith('whole') else 'returned rounds', _n(c['model_seconds']), _n(t['depth_tools']), _n(t['scene_read']),
+                 _n(t.get('scene_read_all')), '-' if failed is None else str(sum(failed.values())),
                  _n(m.get('closes')), _n(m.get('closes_after_which_an_object_rose')), _n(None if first is None else first*1000., 1),
                  ' '.join(f'{k}:{v}' for k, v in sorted(r['self_check_first_word'].items())) or '-']
         lines.append('| ' + ' | '.join(str(x) for x in cells) + ' |')

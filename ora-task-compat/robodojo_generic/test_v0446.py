@@ -76,7 +76,10 @@ def test_a_slimmed_run_keeps_its_ledger_and_the_command_leaves_with_3(tmp_path):
     with pytest.raises(L.SourceMissing): L.build(run, tmp_path/'elsewhere')
     assert not (tmp_path/'elsewhere').exists()                                                  # another target is not written either
     summary = L.summary_from_call_records(run)
-    assert summary['totals']['requests'] == 2 and summary['totals']['tokens']['input_tokens'] == 250 and summary['request_detail'].startswith('unknown')
+    # v0.4.50: this fixture's usage record has known_totals only (no per-request rows, no complete_by_field), so the sum is
+    # a lower bound, not exact (test_v0450_s3.py)
+    assert summary['totals']['requests'] == 2 and summary['request_detail'].startswith('unknown')
+    assert summary['totals']['tokens_by_field']['input_tokens']['known_sum'] == 250 and summary['totals']['tokens_by_field']['input_tokens']['lower_bound'] is True
     assert summary['audit_source'] == {'complete': False, 'model_calls': 1, 'calls_without_audit_stream': 1, 'state': 'removed', 'how_to_restore': None,
                                        'slim_tier': 'lean', 'existing_ledger': True,
                                        'model_calls_started': 'unknown', 'audit_streams_in_run_folder': 0, 'model_calls_in_existing_ledger': 1}   # three fields of v0.4.50
@@ -329,6 +332,9 @@ def _program_run(tmp_path):
         {'name': 'run_program', 'arguments': {'source': 'x'}, 'result': {'program_id': 'prog1', 'termination': 'completed',
                                                                          'calls': [{'tool': 'observe'}, {'tool': 'grasp_and_verify', 'grip_state': 'holding'}]}},
         {'name': 'grasp_and_verify', 'arguments': {'arm': 'right'}, 'result': full}]}))
+    # v0.4.50: a later round, so round 0's feedback was sent to the model (results of a last round with nothing after
+    # them are no longer filed as given to the model; test_v0450_s3.py)
+    (run/'public/history/round-0001.json').write_text(json.dumps({'round': 1, 'report': {'observation': 'o2'}, 'tool_results': []}))
     return run
 
 

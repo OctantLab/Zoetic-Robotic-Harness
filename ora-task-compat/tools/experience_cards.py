@@ -99,13 +99,26 @@ def block(record):
              f'saw: {sit["model_saw"]}', f'previous step: {sit["model_on_previous_step"]}', f'next action: {sub["model_next_action"]}',
              f'judgement: {sub["model_judgement"]}', f'target: {record["target_state"]["object"] or "not stated"} | state: {record["target_state"]["now"] or "not stated"}',
              f'wanted after: {record["target_state"]["wanted_after"]}', f'uncertain: {record["constraints"]["model_uncertainty"]}', 'calls:']
+    if any('to_model' not in c for c in record['execution']['calls']):
+        lines.append('  (record written before v0.4.50: which results reached the model was not checked against what was sent)')
     for c in record['execution']['calls']:
-        # v0.4.46: a call made inside a program shows the line the model was given; what only the program received is marked as such
-        if c.get('level') == 'in_program' and 'model_received' in c:
-            lines.append(f'  - {c["tool"]} (in_program) args={clip(c["arguments"], 220)} -> model was given: {clip(c["model_received"], 200)}'
-                         f' | received by the program only, NOT given to the model: {clip({k: v for k, v in c["result_brief"].items() if (c["model_received"] or {}).get(k) != v}, 260)}')
+        # v0.4.46: a call made inside a program shows the line the model was given; what only the program received is marked as such.
+        # v0.4.50 (Codex review of v0.4.49, item 11): fields the program returned itself count as given; a round whose
+        # feedback was never sent (the run ended) says so instead of "model was given".
+        state = (c.get('to_model') or {}).get('state', 'sent')
+        args = f'  - {c["tool"]} ({c["level"]}) args={clip(c["arguments"], 220)} -> '
+        if state != 'sent':
+            what = ('produced after the model\'s last input; never sent to the model' if state == 'not_sent'
+                    else 'not known whether this was sent to the model')
+            lines.append(args + f'{what}: {clip(c["result_brief"], 320)}')
+        elif c.get('level') == 'in_program' and 'model_received' in c:
+            returned = {k: v['value'] for k, v in (c.get('returned_by_program') or {}).items()}
+            given = {**(c['model_received'] or {}), **returned}
+            lines.append(args + f'model was given: {clip(c["model_received"], 200)}'
+                         + (f' + returned by its own program: {clip(returned, 200)}' if returned else '')
+                         + f' | received by the program only, NOT given to the model: {clip({k: v for k, v in c["result_brief"].items() if given.get(k) != v}, 260)}')
         else:
-            lines.append(f'  - {c["tool"]} ({c["level"]}) args={clip(c["arguments"], 220)} -> {clip(c["result_brief"], 320)}')
+            lines.append(args + clip(c['result_brief'], 320))
     if record['motion']['actions']: lines.append('motion:')
     for m in record['motion']['actions']:
         arms = '; '.join(f'{arm} moved {a["moved_m"]} m (up {a["up_m"]}, sideways {a["sideways_m"]}), fingers {a["finger_sum_start_m"]}->{a["finger_sum_end_m"]} m' for arm, a in m['per_arm'].items())

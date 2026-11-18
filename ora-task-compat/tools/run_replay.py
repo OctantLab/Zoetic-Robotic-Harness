@@ -862,6 +862,46 @@ def attach_observations(run: Path, out_dir: Path, rounds: list, notes: list):
 
 
 # ------------------------------------------------------------------ header
+def token_cost(run: Path, returned_txt: str, returned_total):
+    """The token line of the header with its scope (v0.4.50, Codex review of v0.4.49, item 03a).
+
+    A ledger written since v0.4.46 has totals.whole_task_run: the rounds that returned plus the model calls that never
+    became a round (sweep_blocks/formal-04027fb9: two failed CLI sessions, 1,005,407 tokens that the per-round sum of
+    calls/NNN.json leaves out). The header then shows that and says so; otherwise it shows the returned rounds and says
+    that, naming the model calls it leaves out when the ledger or model-attempts.json records them."""
+    totals = (load_json(run / "ledger" / "index.json", {}) or {}).get("totals") or {}
+    whole = totals.get("whole_task_run") if isinstance(totals.get("whole_task_run"), dict) else None
+    if whole:
+        tk = whole.get("tokens") if isinstance(whole.get("tokens"), dict) else {}
+        total = num(tk.get("total_tokens"))
+        lower = total is None
+        if lower:
+            total = num((tk.get("known_sum") or {}).get("total_tokens") if isinstance(tk.get("known_sum"), dict) else None)
+        if total is not None:
+            extra = whole.get("model_calls_without_a_round") or 0
+            req = whole.get("requests") if isinstance(whole.get("requests"), int) else whole.get("requests_known_sum")
+            parts = [f"范围：整次任务运行（账本 totals.whole_task_run），{whole.get('model_calls', '?')} 次模型调用（CLI 会话）"
+                     + (f"，其中 {extra} 次没有成为一轮" if extra else "") + (f"、{req:,} 次单一请求" if isinstance(req, int) else "")]
+            if lower:
+                parts.append(f"{tk.get('rows_without_numbers', '有')} 次调用或请求的用量未知，只计入已知部分")
+            if returned_total is not None and int(total) != returned_total:
+                parts.append(f"其中已返回的轮次 {returned_total:,}")
+            return f"token 合计{'至少' if lower else ''} {int(total):,}（{'；'.join(parts)}）"
+    if returned_total is None:
+        return returned_txt
+    attempts = load_json(run / "model-attempts.json", {}) or {}
+    started, returned = attempts.get("model_calls_started"), attempts.get("model_calls_returned")
+    apart = totals.get("tokens_of_calls_without_a_round")
+    if isinstance(started, int) and isinstance(returned, int) and started > returned:
+        scope = (f"范围：只算已返回的轮次，不含没有返回的模型调用（model-attempts.json：开始 {started} 次、返回 {returned} 次）"
+                 "所用的 token；这次任务运行的账本没有整次合计")
+    elif apart:
+        scope = "范围：只算已返回的轮次；账本另列了没有成为一轮的模型调用，未计入"
+    else:
+        scope = "范围：已返回的轮次（没有记录到没有返回的模型调用）"
+    return f"{returned_txt}（{scope}）"
+
+
 def build_header(run: Path, rounds, actions, notes):
     cfg = load_json(run / "config.json", {}) or {}
     req = load_json(run / "request.json", {}) or {}
@@ -962,7 +1002,8 @@ def build_header(run: Path, rounds, actions, notes):
             gaps.append(f"{len(with_call) - len(toks)} 次调用的用量未知，未计入")
         if partial:
             gaps.append(f"{partial} 次调用的用量不完整，只计入已知部分")
-        cost.append((f"token 合计{'至少' if gaps else ''} {sum(toks):,}" + (f"（{'；'.join(gaps)}）" if gaps else "")) if toks else "token 用量未知")
+        returned_txt = (f"token 合计{'至少' if gaps else ''} {sum(toks):,}" + (f"（{'；'.join(gaps)}）" if gaps else "")) if toks else "token 用量未知"
+        cost.append(token_cost(run, returned_txt, sum(toks) if toks else None))
     head = [["种子", seed_txt], ["机器人", robot_txt], ["模型", model_txt], ["感知设置", percep]]
     if tool_bits:
         head.append(["工具与框架", "，".join(tool_bits)])

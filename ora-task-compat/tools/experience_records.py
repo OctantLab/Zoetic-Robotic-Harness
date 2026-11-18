@@ -22,10 +22,26 @@ Every block says where it came from:
                    The model itself was given only the short line under ``model_received`` and whatever the program
                    returned or printed (v0.4.46; until v0.4.45 these results were filed under seen_by_model)
   robot_recorded   the robot / host recorded it; the model did not look at it (receipts, per-step traces, timing)
+  after_last_model_input   (v0.4.50) a direct call of a round after which no model input was sent: the run ended, so the
+                   host prepared the result and no model ever received it
+  delivery_not_known       (v0.4.50) a direct call of the last round of a run that has no model-attempts.json: whether a
+                   later model input was sent cannot be told from the public record
+
+Since v0.4.50 (Codex review of v0.4.49, item 11) "the model was given it" is decided from what was sent afterwards, not
+assumed. Every call carries ``to_model`` = {state: sent | not_sent | not_known, evidence}: sent when a later model input
+exists (the next round's recorded prompt in ledger/, a next history round, or model-attempts.json naming the next round
+as started), not_sent when model-attempts.json shows no later round was started. A call made inside a program also
+carries ``model_line_prepared`` (the host's one-line summary), and ``returned_by_program``: result fields that the
+program itself put in its returned result or log, found by the same field name and the same value, with where they were
+found (the sent prompt's previous_tool_results when ledger/ has it, sha256 checked; else the history record of the
+program's return). When sent, those count as given to the model; ``model_received`` stays the one-line summary and is
+None when the round's feedback was never sent. ``effect.measured_after_last_model_input`` and
+``effect.measured_delivery_not_known`` list what the host prepared and no model received / may have received.
 
 Files read (allow-list; nothing else is opened, and no path with a ``private`` component):
   config.json, task-instruction.json, public/history/round-*.json, public/observations/<id>/packet.json,
-  receipts/action-*.json, program-runs/<id>/record.json, ledger/round-*.json (token and request counts only).
+  receipts/action-*.json, program-runs/<id>/record.json, ledger/round-*.json (token and request counts, and since v0.4.50
+  the prompt the host sent, ledger/texts/<sha256>.txt), model-attempts.json (since v0.4.50: which rounds were started).
 ``trial-report.json`` is not read: it carries the offline evaluation.
 
 Coordinates are left out (user, 2026-11-15: the experience is to guide how another model thinks about and solves a
@@ -54,6 +70,7 @@ Usage:
         writes <out>/<task>/<run>/records.jsonl and records.zh.md (the output folder must be in the Test container)
 """
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -66,7 +83,9 @@ from experience_library import COORDINATE_HINT, COORDINATES
 
 SCHEMA = 'zoetic.experience.record.v1'
 TICK_S = 0.04
-ALLOWED = ('config.json', 'task-instruction.json', 'public/history/', 'public/observations/', 'receipts/', 'program-runs/', 'ledger/')
+ALLOWED = ('config.json', 'task-instruction.json', 'public/history/', 'public/observations/', 'receipts/', 'program-runs/', 'ledger/',
+           'model-attempts.json')
+SEEN_BY_MODEL, SEEN_BY_PROGRAM, AFTER_LAST, NOT_KNOWN = 'seen_by_model', 'seen_by_program', 'after_last_model_input', 'delivery_not_known'
 KIND = {'grasp_and_verify': '夹取', 'surface_pinch': '夹取', 'carry_to': '搬运', 'place_and_release': '放下', 'observe': '观察',
         'move_pose': '移动', 'move_to': '移动', 'rotate_wrist': '转手腕', 'rotate_pitch': '转手腕', 'set_gripper': '开合夹爪',
         'recover_pose': '回到之前或原位', 'wait_ticks': '等待', 'end_turn': '结束回合', 'finish_episode': '声明结束',
@@ -226,17 +245,82 @@ def action_ids(result):
     return found
 
 
+def delivered(call):
+    """'sent' | 'not_sent' | 'not_known' (v0.4.50); a record written before v0.4.50 has no ``to_model`` and reads as sent."""
+    return (call.get('to_model') or {}).get('state', 'sent')
+
+
+def prepared(call):
+    """What the host prepared for the model from one call: the brief of a direct call; for a call inside a program, its
+    one-line summary plus the fields the program put in its own returned result or log (v0.4.50)."""
+    if call.get('level') != 'in_program': return call['result_brief']
+    line = call.get('model_line_prepared', call.get('model_received')) or {}
+    return {**line, **{k: v['value'] for k, v in (call.get('returned_by_program') or {}).items()}}
+
+
 def model_got(call):
-    """What the model itself was given of one call's result: the brief of a direct call, the one-line summary of a call
-    made inside a program (empty when the program result does not list it)."""
-    return call['result_brief'] if call.get('level') != 'in_program' else (call.get('model_received') or {})
+    """What the model itself was given of one call's result: nothing when the round's feedback was not sent (v0.4.50);
+    else the brief of a direct call, or for a call inside a program its one-line summary plus what the program returned."""
+    return prepared(call) if delivered(call) == 'sent' else {}
 
 
 def only_program(call):
-    """Fields of a call made inside a program that the program received and the model's line does not carry (or carries differently)."""
+    """Fields of a call made inside a program that the program received and neither the model's line nor the program's own
+    returned result carries (or carries differently)."""
     if call.get('level') != 'in_program': return {}
-    line = call.get('model_received') or {}
-    return {k: v for k, v in call['result_brief'].items() if line.get(k) != v}
+    given = prepared(call)
+    return {k: v for k, v in call['result_brief'].items() if given.get(k) != v}
+
+
+def walk(value, path=''):
+    """Every (path, leaf) of a JSON value."""
+    if isinstance(value, dict):
+        for k, v in value.items(): yield from walk(v, f'{path}.{k}' if path else str(k))
+    elif isinstance(value, list):
+        for n, v in enumerate(value): yield from walk(v, f'{path}[{n}]')
+    else: yield path, value
+
+
+def returned_fields(brief_fields, returned, where):
+    """Fields of ``brief_fields`` that a program's returned value (its result and log, as sent) carries under the same
+    name with the same value (v0.4.50). A number in a log line counts when it follows the field's name closely."""
+    found = {}
+    leaves = list(walk(returned))
+    for k, v in brief_fields.items():
+        if isinstance(v, (dict, list)) or v is None: continue
+        hit = next((p for p, leaf in leaves if re.split(r'[.\[]', p)[-1] == k and type(leaf) is type(v) and leaf == v), None)
+        if hit is None and not isinstance(v, str):
+            pattern = re.compile(r'\b' + re.escape(k) + r'\b.{0,9}?' + re.escape(json.dumps(v)) + r'(?![\d.])')
+            hit = next((p + ' (text)' for p, leaf in leaves if isinstance(leaf, str) and pattern.search(leaf)), None)
+        if hit is not None: found[k] = {'value': v, 'found_at': f'{where}.{hit}' if hit else where}
+    return found
+
+
+def next_input(run, number, started):
+    """Whether a model input was sent after round ``number``, and the tool results it carried when the prompt is on record."""
+    ledger = read(run, f'ledger/round-{number + 1:04d}.json')
+    prompt_ref = ((ledger or {}).get('host_input') or {}).get('prompt') or {}
+    if ledger is not None:
+        sent, where = None, f'ledger/round-{number + 1:04d}.json'
+        body = None
+        if prompt_ref.get('file') and str(prompt_ref['file']).startswith('texts/'):
+            path = public_file(Path(run) / 'ledger' / prompt_ref['file'])
+            body = path.read_bytes() if path.is_file() else None
+        elif isinstance(prompt_ref.get('text'), str): body = prompt_ref['text'].encode()
+        if body is not None and (not prompt_ref.get('sha256') or hashlib.sha256(body).hexdigest() == prompt_ref['sha256']):
+            try: sent = json.loads(body).get('previous_tool_results')
+            except (ValueError, AttributeError): sent = None
+        if isinstance(sent, list):
+            return {'state': 'sent', 'evidence': f'{where}: the prompt of round {number + 1} (sha256 checked)', 'sent': sent,
+                    'sent_where': f'{where} prompt previous_tool_results'}
+        return {'state': 'sent', 'evidence': f'{where}: round {number + 1} was asked (its prompt text is not on record)'}
+    if public_file(Path(run) / 'public' / 'history' / f'round-{number + 1:04d}.json').is_file():
+        return {'state': 'sent', 'evidence': f'public/history/round-{number + 1:04d}.json: round {number + 1} was asked'}
+    if started is None:
+        return {'state': 'not_known', 'evidence': 'no later round on record and no model-attempts.json (written since v0.4.32)'}
+    if number + 1 in started:
+        return {'state': 'sent', 'evidence': f'model-attempts.json: round {number + 1} was started (no reply on record)'}
+    return {'state': 'not_sent', 'evidence': f'model-attempts.json: no round after {number} was started; the run ended'}
 
 
 def round_number(path):
@@ -245,12 +329,17 @@ def round_number(path):
     return int(match.group(1)) if match else None
 
 
-def calls_of(run, tool_results):
-    """Tool calls of a round in execution order; a program is followed by the calls it made."""
+def calls_of(run, tool_results, delivery=None, history_file='public/history/round-?.json'):
+    """Tool calls of a round in execution order; a program is followed by the calls it made. ``delivery`` is
+    ``next_input`` of the round (v0.4.50; None reads as sent, the behaviour before)."""
+    delivery = delivery or {'state': 'sent', 'evidence': 'not checked'}
+    state = delivery['state']; to_model = {'state': state, 'evidence': delivery['evidence']}
+    sent = delivery.get('sent')
     out = []
     for index, call in enumerate(tool_results or []):
         result = call.get('result') if isinstance(call.get('result'), dict) else {}
-        entry = {'tool': call.get('name'), 'level': 'top', 'from': 'seen_by_model', 'arguments': call.get('arguments'), 'result_brief': brief(result),
+        entry = {'tool': call.get('name'), 'level': 'top', 'from': {'sent': SEEN_BY_MODEL, 'not_sent': AFTER_LAST}.get(state, NOT_KNOWN),
+                 'to_model': to_model, 'arguments': call.get('arguments'), 'result_brief': brief(result),
                  'observation_after': observation_of(result), 'full_result': f'tool_results[{index}]', '_action_ids': action_ids(result)}
         inner = []
         if call.get('name') == 'run_program' and result.get('program_id'):
@@ -261,14 +350,26 @@ def calls_of(run, tool_results):
             # play_stacking_toy/formal-1472187c: the program received a lift of 0.0995 m and a finger opening of 0.0565 m,
             # the model's line said only "holding". The two are now kept apart: result_brief is what the program received,
             # model_received is the model's line (None when the program result does not list it).
+            # v0.4.50 (Codex review of v0.4.49, item 11): what the program put in its own result or log went to the model
+            # with it (fill_egg_holder/formal-2e41dce0 round 9: lift 0.0994 m and finger opening in the next prompt's
+            # previous_tool_results[0].result.result[2]); a round whose feedback was never sent gave the model nothing.
+            sent_entry = sent[index] if isinstance(sent, list) and index < len(sent) and isinstance(sent[index], dict) else None
+            if sent_entry is not None and (sent_entry.get('result') or {}).get('program_id') == result['program_id']:
+                back = sent_entry['result']; back_where = f'{delivery["sent_where"]}[{index}].result'
+            else: back = result; back_where = f'{history_file} tool_results[{index}].result'
+            back = {k: back.get(k) for k in ('result', 'log') if isinstance(back, dict) and back.get(k) is not None}
             made = record.get('calls') or []; lines = result.get('calls') if isinstance(result.get('calls'), list) else []
             shift = len(made) - len(lines)                     # the program result lists the last calls only
             for k, c in enumerate(made):
                 r = c.get('result') if isinstance(c.get('result'), dict) else {}
                 line = lines[k - shift] if 0 <= k - shift < len(lines) else None
                 line = line if isinstance(line, dict) and line.get('tool') == c.get('name') else None
-                inner.append({'tool': c.get('name'), 'level': 'in_program', 'from': 'seen_by_program', 'arguments': c.get('arguments'), 'result_brief': brief(r),
-                              'model_received': None if line is None else {a: b for a, b in line.items() if a != 'tool'},
+                line = None if line is None else {a: b for a, b in line.items() if a != 'tool'}
+                full = brief(r)
+                extra = returned_fields({a: b for a, b in full.items() if (line or {}).get(a) != b}, back, back_where)
+                inner.append({'tool': c.get('name'), 'level': 'in_program', 'from': SEEN_BY_PROGRAM, 'arguments': c.get('arguments'), 'result_brief': full,
+                              'model_received': line if state == 'sent' else None, 'model_line_prepared': line,
+                              'returned_by_program': extra, 'to_model': to_model,
                               'observation_after': observation_of(r), 'full_result': f'program-runs/{result["program_id"]}/record.json calls[{k}]',
                               '_action_ids': action_ids(r)})
             entry['observation_after'] = None        # its receipts belong to the calls it made
@@ -308,7 +409,11 @@ def build(run, keep_coordinates=False):
     # joined by control-step count, in order, and never past a receipt that a later call names. The count is still used
     # to cross-check an ID join: a receipt that ends after the call's own observation is listed in ``tick_mismatch``.
     numbers = [round_number(p) for p in rounds]
-    per_round = [calls_of(run, item.get('tool_results')) for item in history]
+    attempts = read(run, 'model-attempts.json')
+    started = set(attempts.get('rounds_started') or []) if isinstance(attempts, dict) else None
+    per_round = [calls_of(run, item.get('tool_results'),
+                          next_input(run, numbers[n] if numbers[n] is not None else n, started), f'public/history/{rounds[n].name}')
+                 for n, item in enumerate(history)]
     by_id = {r.get('action_id'): n for n, r in enumerate(receipts) if r.get('action_id')}
     owner, order = {}, 0
     for calls in per_round:
@@ -386,17 +491,29 @@ def build(run, keep_coordinates=False):
             'constraints': {'from': 'seen_by_model', 'model_uncertainty': report.get('uncertainty'), 'model_needs': report.get('needed_information'),
                             'control_steps_left': (packet(before) or {}).get('remaining_native_control_ticks'),
                             'rounds_left': status.get('rounds_left_after_this'),
-                            'blocks_reported': [{'tool': c['tool'], **{k: model_got(c)[k] for k in ('failure_code', 'reason', 'advice', 'note', 'error') if k in model_got(c)}}
-                                                for c in calls if any(k in model_got(c) for k in ('failure_code', 'reason', 'error'))],
+                            # the host's feedback; sent_to_model False when the round's feedback was never sent (v0.4.50)
+                            'blocks_reported': [{'tool': c['tool'], **{k: prepared(c)[k] for k in ('failure_code', 'reason', 'advice', 'note', 'error') if k in prepared(c)},
+                                                 **({} if delivered(c) == 'sent' else {'sent_to_model': False if delivered(c) == 'not_sent' else None})}
+                                                for c in calls if any(k in prepared(c) for k in ('failure_code', 'reason', 'error'))],
                             'limits_in_force': None},
             'motion': {'from': 'robot_recorded', 'actions': motion},
             'execution': {'from': 'seen_by_model', 'calls': calls, 'full_results_file': f'public/history/{rounds[index].name}',
                           'calls_note': 'the calls and their arguments are the model\'s; each call says under "from" who received its result '
-                                        '(seen_by_model: a direct call; seen_by_program: a call a submitted program made, the model got only model_received)'},
+                                        '(seen_by_model: a direct call; seen_by_program: a call a submitted program made, the model got model_received and '
+                                        'the fields under returned_by_program; after_last_model_input: no model input was sent after this round; '
+                                        'delivery_not_known: cannot be told) and under "to_model" the evidence'},
             # measured_on_the_spot holds only what the model was given; what only a program received is listed apart
             'effect': {'from': 'seen_by_model', 'measured_on_the_spot': [{'tool': c['tool'], 'level': c['level'], **model_got(c)} for c in calls if model_got(c)],
-                       'measured_inside_programs': {'from': 'seen_by_program', 'note': 'received by a program the model submitted; not given to the model unless its program returned it',
+                       'measured_inside_programs': {'from': SEEN_BY_PROGRAM, 'note': 'received by a program the model submitted; neither its one-line summary '
+                                                    'nor the program\'s own returned result carried it, so it was not given to the model',
                                                     'items': [{'tool': c['tool'], **only_program(c)} for c in calls if only_program(c)]},
+                       'measured_after_last_model_input': {'from': AFTER_LAST, 'note': 'prepared by the host after the model\'s last input; '
+                                                           'the run ended, so it was never sent to the model',
+                                                           'items': [{'tool': c['tool'], 'level': c['level'], **prepared(c)} for c in calls
+                                                                     if delivered(c) == 'not_sent' and prepared(c)]},
+                       'measured_delivery_not_known': {'from': NOT_KNOWN, 'note': 'prepared by the host; whether a later model input carried it is not on record',
+                                                       'items': [{'tool': c['tool'], 'level': c['level'], **prepared(c)} for c in calls
+                                                                 if delivered(c) == 'not_known' and prepared(c)]},
                        'observation_id': after, 'images': images(packet(after)), 'robot': arm_state(packet(after)),
                        'model_next_round': None if following is None else {'previous_result': following.get('previous_result'), 'saw': following.get('observation'),
                                                                          'judgement': following.get('judgement')},
@@ -481,12 +598,23 @@ def markdown(records, summary):
         for c in r['execution']['calls']:
             where = '程序里' if c['level'] == 'in_program' else '直接调用'
             lines.append(f'- {c["tool"]}（{where}）参数 `{json.dumps(c["arguments"], ensure_ascii=False)[:300]}`'
-                         + (f'；程序源码 `{c["program"]["source"]}`' if c.get('program') else '') + f'；对应动作 {len(c.get("receipts") or [])} 个')
+                         + (f'；程序源码 `{c["program"]["source"]}`' if c.get('program') else '') + f'；对应动作 {len(c.get("receipts") or [])} 个'
+                         + {'not_sent': '；结果在模型最后一次输入之后才产生，没有交给模型', 'not_known': '；结果有没有交给模型，记录里看不出来'}.get(delivered(c), ''))
         lines += ['', '**八、这一次执行以后的效果**', '- 当场量到的：' + ('没有' if not eff['measured_on_the_spot'] else '')]
         for m in eff['measured_on_the_spot']:
-            lines.append(f'  - {m["tool"]}' + ('（程序里，模型拿到的一行）' if m.get('level') == 'in_program' else '') + '：' + json.dumps({k: v for k, v in m.items() if k not in ('tool', 'level')}, ensure_ascii=False)[:420])
+            lines.append(f'  - {m["tool"]}' + ('（程序里，模型拿到的一行和程序自己交回的结果）' if m.get('level') == 'in_program' else '') + '：' + json.dumps({k: v for k, v in m.items() if k not in ('tool', 'level')}, ensure_ascii=False)[:420])
+        for c in r['execution']['calls']:
+            if c.get('returned_by_program') and delivered(c) == 'sent':
+                lines.append(f'  - 其中 {c["tool"]} 的 ' + '、'.join(f'{k}（见 {v["found_at"]}）' for k, v in c['returned_by_program'].items())
+                             + ' 是程序在自己的返回结果里交给模型的')
+        for key, title in (('measured_after_last_model_input', '- 在模型最后一次输入之后才产生、没有交给任何模型的读数（任务运行已结束）：'),
+                           ('measured_delivery_not_known', '- 有没有交给模型、记录里看不出来的读数：')):
+            items = (eff.get(key) or {}).get('items') or []
+            if items: lines.append(title)
+            for m in items:
+                lines.append(f'  - {m["tool"]}' + ('（程序里）' if m.get('level') == 'in_program' else '') + '：' + json.dumps({k: v for k, v in m.items() if k not in ('tool', 'level')}, ensure_ascii=False)[:420])
         inside = (eff.get('measured_inside_programs') or {}).get('items') or []
-        if inside: lines.append('- 只有模型写的程序当场拿到、没有交给模型的读数：')
+        if inside: lines.append('- 只有模型写的程序当场拿到、一行摘要和程序自己的返回结果里都没有、没有交给模型的读数：')
         for m in inside:
             lines.append(f'  - {m["tool"]}：' + json.dumps({k: v for k, v in m.items() if k != 'tool'}, ensure_ascii=False)[:420])
         lines.append(f'- 之后的画面：{say(eff["observation_id"])}')
