@@ -18,7 +18,8 @@ When the jaws are open and the line is blocked, the same jaw line turned 180 deg
 approach axis (a parallel jaw is symmetric) is planned too and used if it goes further.
 
 Robot-only: no scene geometry or simulator truth enters. Not a collision certificate for the
-scene or for a held object; it only keeps the hand on the straight segment the policy asked for.
+scene or for a held object; it only plans the hand on the straight segment the policy asked for (receipts report the
+measured distance from that segment separately, v0.4.50).
 """
 import math
 import numpy as np
@@ -304,9 +305,23 @@ def densify(waypoints):
     return np.asarray(out)
 
 
-def stream(execution, arm, waypoints, final_pose, *, segment='line'):
-    """Drive the arm through ``waypoints``; returns how it ended. Uses the session's journaled native loop."""
+def off_segment_m(points, start, target):
+    """Largest distance (m) of ``points`` from the finite segment start-target (a point when the two coincide)."""
+    a = np.asarray(start, float)[:3]; b = np.asarray(target, float)[:3]; pts = np.asarray(points, float).reshape(-1, 3)[:, :3]
+    d = b - a; L2 = float(d @ d)
+    f = np.clip((pts - a) @ d / L2, 0., 1.)[:, None] if L2 > 1e-12 else np.zeros((len(pts), 1))
+    return float(np.max(np.linalg.norm(pts - (a + f * d), axis=1))) if len(pts) else 0.
+
+
+def stream(execution, arm, waypoints, final_pose, *, segment='line', requested=None):
+    """Drive the arm through ``waypoints``; returns how it ended. Uses the session's journaled native loop.
+
+    v0.4.50 (Codex review of v0.4.49, item 08): with ``requested=(start pose, target pose)`` the result also carries
+    ``max_off_segment_m``: the largest distance of the measured hand position (the robot's own end-effector reading, the
+    pose the model is given) from that finite segment, over the start reading, the reading after every native tick seen by
+    the arrival test, and the final reading. Physics sub-steps between ticks are not sampled."""
     session = execution.session; key = execution.arm_key(arm); kin = _kin(session)
+    hand = [] if requested is None else [np.asarray(requested[0], float)[:3]]
     dense = densify(waypoints); last = len(dense) - 1
     coarse = kin.pose_arrival(final_pose)
     # v0.4.8: the stock arrival test accepts 10 mm. A 5-11 mm correction started inside that radius and was ended after two
@@ -328,6 +343,9 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
     per_tick = max(1, int(round(SPEED_RAD_PER_TICK * scale / DENSE_RAD)))
 
     def after_tick(current):
+        if requested is not None:
+            try: hand.append(np.asarray(current[arm]['pose_xyz_xyzw'][:3], float))
+            except Exception: pass
         q = np.asarray(current[arm]['arm_joint_qpos'], float)
         if state['holding']: return True
         window = dense[state['prog']:state['idx'] + 1]
@@ -374,20 +392,44 @@ def stream(execution, arm, waypoints, final_pose, *, segment='line'):
         'segment': segment, 'target_pose_xyz_xyzw': [float(v) for v in final_pose], 'joint_target': dense[last].tolist(),
         'native_actions': used, 'reached': reached, 'position_error_m': distance, 'orientation_error_rad': angle,
         'streamed_waypoints': int(last + 1), 'commanded_waypoint': int(state['idx']), 'max_tracking_lag_rad': round(state['max_lag'], 4)})
-    return {'reached': reached, 'stalled': bool(state['stalled']), 'ticks': used, 'budget': budget,
-            'stream_fraction': round(state['prog'] / max(last, 1), 3), 'position_error_m': distance, 'orientation_error_rad': angle,
-            'budget_exhausted': used >= budget and not reached and not state['stalled']}
+    out = {'reached': reached, 'stalled': bool(state['stalled']), 'ticks': used, 'budget': budget,
+           'stream_fraction': round(state['prog'] / max(last, 1), 3), 'position_error_m': distance, 'orientation_error_rad': angle,
+           'budget_exhausted': used >= budget and not reached and not state['stalled']}
+    if requested is not None:
+        try:
+            hand.append(np.asarray(after[arm]['pose_xyz_xyzw'][:3], float))
+            out['max_off_segment_m'] = round(off_segment_m(hand, requested[0], requested[1]), 4)
+        except Exception:
+            out['max_off_segment_m'] = 'unknown'
+    return out
 
 
-#: What the hand did between start and end, per chosen path: (machine field, sentence of the receipt).
+#: The planned path, per chosen path: (machine field, sentence of the receipt). v0.4.50 (Codex review of v0.4.49, item 08): the
+#: sentence of the straight kinds names the plan only; until v0.4.49 it said "hand kept on the straight segment between start
+#: and target" although the measured hand left that segment by more than 10 mm in 16 of 67 such receipts (GPU bench
+#: push_T/calibration-71c3180d). What was measured is added by measured_note(). The joint-space sentences say "was not
+#: planned to" instead of "did not" for the same reason.
 HAND_PATH = {
-    'requested': ('straight_segment', 'hand kept on the straight segment between start and target'),
-    'turned_180': ('straight_segment', 'hand kept on the straight segment between start and target'),
-    'joint_space': ('joint_space', 'the joints moved in a straight line in joint space; the hand did not stay on the straight segment between start and target'),
-    'wrist_detour': ('joint_space_detour', 'the joints moved by a detour with the forearm rolled aside and back; the hand did not stay on the straight segment between start and target'),
-    'wrist_detour_partial': ('joint_space_detour', 'the joints moved by a detour to a point part-way along the requested segment; the hand did not stay on that segment on the way'),
-    'joint_goal': ('joint_space', 'the joints moved to a stored joint state; the hand did not follow a straight segment'),
+    'requested': ('straight_segment', 'planned as a straight segment between start and target'),
+    'turned_180': ('straight_segment', 'planned as a straight segment between start and target'),
+    'joint_space': ('joint_space', 'the joints moved in a straight line in joint space; the hand was not planned to stay on the straight segment between start and target'),
+    'wrist_detour': ('joint_space_detour', 'the joints moved by a detour with the forearm rolled aside and back; the hand was not planned to stay on the straight segment between start and target'),
+    'wrist_detour_partial': ('joint_space_detour', 'the joints moved by a detour to a point part-way along the requested segment; the hand was not planned to stay on that segment on the way'),
+    'joint_goal': ('joint_space', 'the joints moved to a stored joint state; the hand was not planned to follow a straight segment'),
 }
+
+
+#: Measured distance from the requested segment up to which a receipt says the hand stayed near it.
+OFF_SEGMENT_TOLERANCE_M = .01
+
+
+def measured_note(measured):
+    """The measured half of the receipt sentence: how far the measured hand position was from the requested segment."""
+    if not isinstance(measured, (int, float)):return 'the hand position along the way was not measured'
+    mm = f'{measured * 1000:.1f} mm'
+    if measured <= OFF_SEGMENT_TOLERANCE_M:
+        return f'measured hand position stayed within {OFF_SEGMENT_TOLERANCE_M * 1000:.0f} mm of the requested segment (largest distance {mm})'
+    return f'measured hand position was up to {mm} from the requested segment'
 
 
 def jaws_open(session, arm, measured):
@@ -455,7 +497,9 @@ def execute(execution, targets, interactions, original, config):
                # v0.4.46 (Codex review 2026-11-17, item 08): this note said "hand kept on the straight segment" for every
                # path. On the joint-space paths the hand leaves that segment (bench: up to 142 mm away on a partial detour;
                # 27 of 996 receipts with a path field in the nine task runs of v0.4.38/v0.4.39).
-               'hand_path': HAND_PATH[chosen][0], 'note': HAND_PATH[chosen][1] + '; robot-only screen, not a scene or held-object clearance check'}
+               'hand_path': HAND_PATH[chosen][0], 'note': HAND_PATH[chosen][1] + '; robot-only screen, not a scene or held-object clearance check',
+               # v0.4.50 (Codex review of v0.4.49, item 08): the plan and the measurement are reported apart
+               'planned_path': chosen, 'measured_max_off_segment_m': 'unknown'}
     if plan.get('detour'): summary['detour'] = plan['detour']
     if chosen == 'turned_180':
         summary['turned_180_note'] = ('jaws were open, so the gripper was turned 180 degrees about its approach axis (same jaw line); '
@@ -467,8 +511,13 @@ def execute(execution, targets, interactions, original, config):
     backend.remember_backtrack(execution.before, execution.arms)
     execution.begin([execution.arm_key(arm)])
     end_pose = used_pose if plan['complete'] else plan['poses'][-1]
-    ran = stream(execution, arm, plan['waypoints'], end_pose, segment='joint_line' if chosen in ('joint_space', 'wrist_detour', 'wrist_detour_partial', 'joint_goal') else 'line')
-    summary.update(executed=ran)
+    try: requested = (list(map(float, execution.before[arm]['pose_xyz_xyzw'][:3])), pose)
+    except Exception: requested = None     # no start reading: the deviation is reported as unknown
+    ran = stream(execution, arm, plan['waypoints'], end_pose, segment='joint_line' if chosen in ('joint_space', 'wrist_detour', 'wrist_detour_partial', 'joint_goal') else 'line',
+                 requested=requested)
+    measured = ran.pop('max_off_segment_m', 'unknown')
+    summary.update(executed=ran, measured_max_off_segment_m=measured, off_segment_tolerance_m=OFF_SEGMENT_TOLERANCE_M,
+                   note=HAND_PATH[chosen][1] + '; ' + measured_note(measured) + '; robot-only screen, not a scene or held-object clearance check')
     full = plan['complete'] and ran['reached']
     if full: status, stage, code = 'reached', None, None
     elif session.is_terminal: status, stage, code = 'not_reached', 'execution', 'episode_terminal_during_execution'

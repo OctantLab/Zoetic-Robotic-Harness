@@ -284,7 +284,9 @@ def test_the_private_readout_lists_every_remaining_condition_with_the_evaluators
     value = guard.finish()
     # v0.4.46: the reading without arms-home (v0.4.44) now also works on this stand-in manager. It asks the four remaining
     # conditions once more through the manager's plain call; the rows of `explained` below keep the manager's own counts.
-    assert len(world['asked']) == asked + 4
+    # v0.4.50 (Codex review of v0.4.49, item 07): it no longer asks again. Group 0 was evaluated by the manager on the last
+    # tick (its own results are used) and does not hold, so group 1 is not reached, as under the original rules.
+    assert len(world['asked']) == asked
     told = value['original_conditions_still_unmet']['explained']; first, second = told['sequential_groups']
     assert first['being_checked'] is True and first['first_condition_not_met'] == {'any_of': first['conditions'][1]['any_of']}
     touch = first['conditions'][0]

@@ -144,47 +144,61 @@ class OfflineEvaluation:
 
         The instruction a task gives does not ask for the arms to go back to their start pose, the original scoring of
         most tasks does (all_robot_back_to_origin). This reads every original condition that is still listed, with that
-        one left out, once more on the final state. It runs after the original reward and score were read, through the
-        manager's own check_once with the listener taken off, so neither the original result nor the rows of `explained`
-        can change. held is True, False or None (not known). Limits, written into the result: the manager works through
-        its sequential groups in order while this reads all remaining groups on the final state; triggered groups that
-        are still listed are not evaluated; all_robot_back_to_origin inside an either-or cannot be left out. Nothing of
-        this is shown to the model.
+        one left out, once more on the final state. It runs after the original reward and score were read, with the
+        listener taken off, so neither the original result nor the rows of `explained` can change. held is True, False or
+        None (not known). Limits, written into the result: the manager works through its sequential groups one per tick
+        while this reads them in order on the final state; triggered groups that are still listed are not evaluated;
+        all_robot_back_to_origin inside an either-or cannot be left out. Nothing of this is shown to the model.
 
-        v0.4.46 (Codex review 2026-11-17, item 07): the original movement conditions (is_moved, is_not_moved,
-        is_functional_point_moved, is_joint_position_change) compare with a pose the manager stored when it last evaluated
-        them, and store the new pose. The manager had evaluated them on the last control tick, so a second evaluation on
-        the same state saw a displacement of zero and could report "held" for an object that moved 10 mm on the last step
-        (threshold 2 mm, original reward 0). Such a condition is no longer evaluated a second time: the manager's own
-        result from the newest tick is used (self.seen), and when the manager did not evaluate it on that tick the
-        condition is written as not known. Lists are read with the manager's own either-or / all-of rules, in three
-        values (held, not held, not known). A group in which all_robot_back_to_origin is one side of an either-or is not
-        known when its other side does not hold."""
-        HOME='all_robot_back_to_origin';unknown=[]
-        STORED=('is_moved','is_not_moved','is_functional_point_moved','is_joint_position_change')
-        compares_with_stored_pose=lambda c:isinstance(c,tuple) and bool(c) and (str(c[0]) in STORED or 'moved' in str(c[0]))
-        def value(condition):
-            """The manager's number for one condition, or None when it is not known."""
-            if compares_with_stored_pose(condition):
-                row=self.seen.get(id(condition))
-                if row and row.get('last_tick_evaluated')==self.steps and row.get('last_value') is not None:return row['last_value']
-                unknown.append(f'{label(condition)}: compares with a pose stored at its previous evaluation; the manager did not evaluate it on the last tick, and a second evaluation would compare the final state with itself')
-                return None
-            try:return self.reward.call_func_parser(condition,0)
-            except Exception as exc:
-                unknown.append(f'{label(condition)}: could not be evaluated ({repr(exc)[:120]})');return None
-        def holds(check,either=True):
-            """True / False / None, with the rules of the manager's check_once: a lone condition holds at 1 or more; a member
-            of an either-or counts above 0; a member of an all-of fails below 1."""
+        v0.4.46 (Codex review 2026-11-17, item 07): conditions that compare with a stored state are not evaluated a second time.
+
+        v0.4.50 (Codex review of v0.4.49, item 07): the reading follows the short-circuit order of the manager's check_once
+        exactly. An either-or stops at its first member above 0, an all-of at its first member below 1, a group at its first
+        check that does not hold, and the groups are read in order up to the first that does not hold. A member the original
+        rules would skip is never evaluated. Until v0.4.49 every member of a list was evaluated first and combined after; an
+        update_object_state skipped by the original either-or then rewrote the stored pose and a later is_lift read 0 for an
+        object lifted 40 mm. A member the manager evaluated on the last tick is not evaluated again: its own result is used.
+        Conditions that write stored state (STORED) are never evaluated here. When a member is not known, the members after
+        it are read from the manager's last-tick results only (whether the original rules would reach them is not known);
+        one without such a result makes its list not known. The result is combined from the group results; reasons are
+        collected only for members on the path the original rules take."""
+        HOME='all_robot_back_to_origin'
+        # every original condition that writes func_parser state when evaluated (pre_state or joint_ratio_transition_state)
+        STORED=('is_moved','is_not_moved','is_functional_point_moved','is_functional_point_not_moved','is_joint_position_change',
+            'is_joint_position_ratio_change_from_above_to_below','update_object_state')
+        stores=lambda c:isinstance(c,tuple) and bool(c) and (str(c[0]) in STORED or 'moved' in str(c[0]) or 'update' in str(c[0]))
+        def value(condition,live):
+            """(known, the manager's number, reason when not known). live=False: only the manager's own last-tick result."""
+            row=self.seen.get(id(condition))
+            if row and row.get('last_tick_evaluated')==self.steps:return True,row.get('last_value'),None
+            if not live:return False,None,(f'{label(condition)}: an earlier member of its list is not known, so whether the original rules '
+                'reach this one is not known; the manager did not evaluate it on the last tick and it is not evaluated here')
+            if stores(condition):return False,None,(f'{label(condition)}: compares with or writes a state stored at its previous evaluation; '
+                'the manager did not evaluate it on the last tick, and evaluating it here would change that stored state')
+            try:return True,self.reward.call_func_parser(condition,0),None
+            except Exception as exc:return False,None,f'{label(condition)}: could not be evaluated ({repr(exc)[:120]})'
+        def holds(check,either=True,live=True):
+            """(True / False / None, reasons) with the rules and the order of the manager's check_once: a lone condition holds
+            at 1 or more; an either-or stops at its first member above 0; an all-of stops at its first member below 1; a member
+            that returns no number neither satisfies an either-or nor fails an all-of."""
             if isinstance(check,tuple):
-                number=value(check);return None if number is None else number>=1
-            results=[]
+                known,number,why=value(check,live)
+                if not known:return None,[why]
+                if number is None:return None,[f'{label(check)}: returned no number']
+                return number>=1,[]
+            reasons=[];open_=False
             for member in check:
-                if isinstance(member,list):results.append(holds(member,not either))
+                if isinstance(member,list):
+                    result,why=holds(member,not either,live and not open_);reasons+=why
+                    known=result is not None;number=(1 if result else 0) if known else None
                 else:
-                    number=value(member);results.append(None if number is None else (number>0 if either else number>=1))
-            if either:return True if True in results else (None if None in results else False)
-            return False if False in results else (None if None in results else True)
+                    known,number,why=value(member,live and not open_)
+                    if not known:reasons.append(why)
+                if not known:
+                    open_=True;continue
+                if either and number is not None and number>0:return True,reasons
+                if not either and number is not None and number<1:return False,reasons
+            return (None if open_ else (not either)),reasons
         is_home=lambda c:isinstance(c,tuple) and bool(c) and str(c[0])==HOME
         def text(check,either=True,top=True):
             if isinstance(check,tuple):return label(check)
@@ -193,7 +207,8 @@ class OfflineEvaluation:
                 return inner if top else f'({inner})'
             return str(check)[:240]
         def strip(check,either=True):
-            """(the check without the home condition, whether the home condition was in it, whether it was one side of an either-or)."""
+            """(the check without the home condition, whether the home condition was in it, whether it was one side of an either-or).
+            v0.4.50: an all-of that held nothing but the home condition, inside an either-or, also makes that home condition one side of it."""
             if isinstance(check,tuple):return (None,True,False) if is_home(check) else (check,False,False)
             if not isinstance(check,list):return check,False,False
             kept=[];found=False;side=False
@@ -204,30 +219,42 @@ class OfflineEvaluation:
                 inner,had,inner_side=strip(member,not either) if isinstance(member,list) else (member,False,False)
                 found=found or had;side=side or inner_side
                 if inner is not None and inner!=[]:kept.append(inner)
+                elif had and either:side=True
             return kept,found,side
-        def read(group):
-            """One group = checks that must all hold. (all held: True / False / None, rows, the home condition was in it)."""
-            rows=[];asked=False
+        def read(group,reached):
+            """One group = checks that must all hold, in order. (True / False / None, rows, the home condition was in it, reasons)."""
+            rows=[];asked=False;reasons=[];open_=False;stopped=None if reached else 'an earlier group does not hold or is not known'
             for check in group:
                 inner,had,side=strip(check);asked=asked or had
                 if inner is None or inner==[]:
-                    if side:rows.append({'condition':text(check),'held':None});unknown.append(f'{text(check)}: all_robot_back_to_origin is one side of an either-or with nothing else in it')
+                    if side and stopped is None:
+                        rows.append({'condition':text(check),'held':None});open_=True
+                        reasons.append(f'{text(check)}: all_robot_back_to_origin is one side of an either-or with nothing else in it')
                     continue
-                held=holds(inner)
+                if stopped is not None:
+                    rows.append({'condition':text(inner),'held':None,'not_reached':stopped});continue
+                held,why=holds(inner,True,not open_);reasons+=why
                 if side and held is False:
                     # the original either-or could also be met by the arms being home; without that side it cannot be said to fail
-                    held=None;unknown.append(f'{text(inner)}: all_robot_back_to_origin is the other side of this either-or and cannot be left out')
+                    held=None;reasons.append(f'{text(inner)}: all_robot_back_to_origin is the other side of this either-or and cannot be left out')
                 rows.append({'condition':text(inner),'held':held})
-            values=[r['held'] for r in rows]
-            return (False if False in values else (None if None in values else True)),rows,asked
+                if held is None:open_=True
+                if held is False:stopped='an earlier condition of this group does not hold'
+            if not reached:return None,rows,asked,[]
+            return (False if stopped else (None if open_ else True)),rows,asked,reasons
         listener=getattr(self.reward,'call_func_parser',None)
         if self.plain_call is not None:self.reward.call_func_parser=self.plain_call
         try:
-            parts={};not_held=[];asked=False
+            parts={};not_held=[];asked=False;unknown=[];results=[]
             for name,key in (('check_list','sequential_groups'),('final_check_list','end_only_groups')):
-                rows=[]
+                rows=[];reached=True;said=False
                 for group in getattr(self.reward,name)[0]:
-                    ok,conditions,had=read(group);asked=asked or had
+                    if not reached and results[-1] is None and not said:
+                        said=True
+                        unknown.append(f'{key}: the groups after one that is not known are not read (the original manager reaches a group only after the one before it held)')
+                    ok,conditions,had,why=read(group,reached);asked=asked or had;unknown+=why
+                    if reached:results.append(ok)
+                    if ok is not True:reached=False
                     rows.append({'held':ok,'conditions':conditions});not_held+=[c['condition'] for c in conditions if c['held'] is False]
                 parts[key]=rows
             triggered=[{'when':[text(c) for c in entry[0]],'then':[text(c) for c in entry[1]],'mode':str(entry[2])} for entry in self.reward.trigger_check_list[0]]
@@ -237,15 +264,20 @@ class OfflineEvaluation:
         finally:
             if listener is not None:self.reward.call_func_parser=listener
         counters_ok=all(allowed==counted for allowed,counted in counters)
-        held=False if (not_held or not counters_ok or failed) else (None if unknown else True)
-        return {'rule':'the original conditions still listed at the end, without all_robot_back_to_origin, read once more on the final state by the host; '
-                'all remaining sequential and end-only groups are read on that state (the original manager works through sequential groups in order)',
+        if False in results or not counters_ok or failed:held=False
+        elif None in results or triggered:held=None
+        else:held=True
+        return {'rule':'the original conditions still listed at the end, without all_robot_back_to_origin, read once more on the final state by the host '
+                'in the original short-circuit order; sequential groups are read in order up to the first that does not hold (the original manager '
+                'reaches one group per tick)',
             'left_out':HOME,'held':held,'arms_home_was_among_the_remaining_conditions':asked,'conditions_not_held':not_held,
             **parts,'triggered_groups_not_evaluated':triggered,'counters_allowed_and_counted':counters,'counters_at_their_number':counters_ok,
             'environment_marked_failed':failed,
             # v0.4.46: when the reading is "not held" for a definite reason, what could not be read elsewhere is listed apart
-            'not_known_because':[] if held is False else unknown,'other_parts_not_known':unknown if held is False else [],
-            'movement_conditions':'not evaluated a second time: the manager\'s own result from the last tick, or not known','shown_to_the_model':False}
+            'not_known_because':[] if held is not None else unknown,'other_parts_not_known':unknown if held is False else [],
+            'movement_conditions':'conditions that write a stored state are never evaluated here: the manager\'s own result from the last tick, or not known',
+            'short_circuit':'v0.4.50: members the original rules skip are not evaluated; members the manager evaluated on the last tick use its own result',
+            'shown_to_the_model':False}
     def finish(self):
         if self.closed:raise RuntimeError('offline evaluation already completed')
         self.closed=True

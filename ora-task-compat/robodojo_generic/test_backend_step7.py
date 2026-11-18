@@ -17,8 +17,10 @@ HERE = Path(__file__).resolve().parent
 #: v0.4.44 adds the reading without all_robot_back_to_origin (without_arms_home, task_sentence_readout).
 #: v0.4.46 (Codex review 2026-11-17, item 07): that reading no longer evaluates a movement condition a second time and reads
 #: lists in three values.
+#: v0.4.50 (Codex review of v0.4.49, item 07): that reading follows the original short-circuit order, never evaluates a member
+#: the original rules skip and never evaluates a condition that writes stored state.
 #: The pin now guards against unintended edits.
-MOVED_CLASS_SHA256 = 'b5583589a8a85960a5b50f9c82385b03c23081afd5df7ed06369ff7593a3ad6a'
+MOVED_CLASS_SHA256 = 'f01dbd4cc0d27e1aef53cc9b57b21576171e9a1bd87b7f39cf4544837bcb60f3'
 
 
 def world(groups=2, limit=5):

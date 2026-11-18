@@ -265,11 +265,12 @@ def test_arms_home_as_one_side_of_an_either_or_gives_three_states(tmp_path):
 def test_the_receipt_sentence_follows_the_path_that_was_taken():
     import line_motion as lm
     assert set(lm.HAND_PATH) == {'requested', 'turned_180', 'joint_space', 'wrist_detour', 'wrist_detour_partial', 'joint_goal'}
+    # v0.4.50 (Codex review of v0.4.49, item 08): the sentences name the plan only; the measured distance is added apart
     for chosen in ('requested', 'turned_180'):
-        assert lm.HAND_PATH[chosen] == ('straight_segment', 'hand kept on the straight segment between start and target')
+        assert lm.HAND_PATH[chosen] == ('straight_segment', 'planned as a straight segment between start and target')
     for chosen in ('joint_space', 'wrist_detour', 'wrist_detour_partial', 'joint_goal'):
         field, sentence = lm.HAND_PATH[chosen]
-        assert field.startswith('joint_space') and 'did not' in sentence and 'hand kept on the straight segment' not in sentence
+        assert field.startswith('joint_space') and 'was not planned to' in sentence and 'hand kept on the straight segment' not in sentence
     text = (HERE/'line_motion.py').read_text()
     assert "'hand_path': HAND_PATH[chosen][0], 'note': HAND_PATH[chosen][1] + '; robot-only screen, not a scene or held-object clearance check'" in text
     assert text.count("'note': 'hand kept on the straight segment") == 0
