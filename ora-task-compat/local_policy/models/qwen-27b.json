@@ -1,0 +1,13 @@
+{
+ "id": "qwen-3.8-27b",
+ "served_model": "qwen-3.8-27b",
+ "endpoint": "http://127.0.0.1:8121/v1",
+ "temperature": 0.2,
+ "max_tokens": 600,
+ "max_steps_per_round": 6,
+ "max_images": 3,
+ "schema": "strict",
+ "pixels": "norm1000",
+ "extra_body": {},
+ "unverified": "No server for this model has been started on this machine yet. served_model must equal the server's --served-model-name; pixels (norm1000 or pixels) must match how this model reports image coordinates; put thinking-mode switches for the server's chat template in extra_body. Run lp_preflight.py against the real server before a formal run."
+}
