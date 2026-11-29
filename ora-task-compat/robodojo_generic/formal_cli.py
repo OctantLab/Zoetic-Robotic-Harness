@@ -24,6 +24,7 @@ def fingerprint(robot=None):
     paths.extend(p for p in (ROOT/'ORA/ora/policy/tool_surfaces').rglob('*') if p.is_file())
     paths += [ROOT/'work/b601-vision-control'/n for n in ('run_access.py','executor.py')]
     if robot in (None,'b601'):
+        paths.extend(HERE / name for name in ('egg_contact_profile.json', 'egg_tray_contact_profile.json'))
         import xml.etree.ElementTree as ET
         paths.extend(Path(m.attrib['filename']).resolve() for m in ET.parse(ROOT/'work/ora-b601-pickup/robot/robot.urdf').findall('.//mesh'))
         paths += [ROOT/'work/ora-b601-pickup/robot'/n for n in ('robot.urdf','b601-flat-v1.usdc','curobo.yml')]

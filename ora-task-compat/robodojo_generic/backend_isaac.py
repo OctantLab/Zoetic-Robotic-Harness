@@ -245,7 +245,9 @@ class IsaacRobodojoBackend:
         return self._session.environment
 
     def task_source_root(self):
-        """Folder of the original task sources of this benchmark (full-information runs export from it)."""
+        """The task definition executed by this run, including its full-information document export."""
+        if hasattr(self._session,'effective_task_source_root'):
+            return self._session.effective_task_source_root
         return Path(__file__).resolve().parents[3] / 'ora-runtime/robodojo-runtime/source/RoboDojo/task/RoboDojo'
 
     def workcell(self):

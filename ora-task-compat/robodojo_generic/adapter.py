@@ -48,6 +48,9 @@ print(json.dumps(value))
     original=robot_adapter.install
     def task_install(composed):
         original(composed)
+        if composed.eval_cfg.task_name == "pour_liquid_into_cup":
+            from liquid_evaluation import install_cuda_fluid
+            install_cuda_fluid()
         from env.camera_manager.capture import tiled_capture_manager as capture
         import itertools
         camera_class=capture.CameraView; camera_ids=itertools.count()
@@ -72,8 +75,15 @@ print(json.dumps(value))
             original_planner=rm.CuroboPlanner
             # v0.4.9: the slab top comes from the declared cell constant (workstation.py) unless this is a truth run;
             # before, every mode read the table thickness from the composed scene.
-            half_thickness=float(composed.scene.Table.scale[2])/2 if table_top_offset_m is None else float(table_top_offset_m)
-            TABLE_PROXY.update(top_offset_m=half_thickness,from_scene=table_top_offset_m is None)
+            if table_top_offset_m is None and composed.scene.get('Table') is None:
+                # The conveyor has no physical table. Keep the upstream planner obstacle
+                # unchanged; do not reinterpret its nominal height as a belt measurement.
+                half_thickness=0.0
+                TABLE_PROXY.update(kind='upstream_planner_only_no_scene_table',
+                                   top_offset_m=0.0,from_scene=False,physical_table_present=False)
+            else:
+                half_thickness=float(composed.scene.Table.scale[2])/2 if table_top_offset_m is None else float(table_top_offset_m)
+                TABLE_PROXY.update(top_offset_m=half_thickness,from_scene=table_top_offset_m is None)
             class TableSurfacePlanner(original_planner):
                 def _build_robot_and_scene_cfg(self,data,table_height):
                     if REFINED_FINGERS.get('enabled'):
@@ -297,6 +307,20 @@ def make_session(config,output_root):
             try:result=super()._reset_environment(*args,**kwargs)
             finally:
                 if count:manager.get_obs=original_observe
+            if task == 'play_tic_tac_toe':
+                from opponent_trajectory import require_compatible_opponent
+                require_compatible_opponent(self.environment, folder if count else self.output_root)
+            expected=getattr(self.environment,'expected_contact_records',0)
+            corrections=getattr(self.environment,'contact_corrections',{}) if expected else {}
+            if expected and len(corrections)!=expected:
+                raise RuntimeError(f'Expected {expected} contact correction records, got {len(corrections)}')
+            from contact_repairs import reset_record
+            record=reset_record(self.config,getattr(self.environment,'harness_loaded_layout_id',None),expected,corrections)
+            if record is not None:
+                # Written at every reset of a task that has a repair entry, also when nothing was repaired: a reader
+                # can then tell "no repair for this combination" from "the repair code never ran".
+                from ora.environment.backends.robodojo.common import write_json
+                write_json((folder if count else self.output_root)/'task-contact-physics.json',record)
             if count and not arx:
                 from camera_adapter import restore_declared_mounts
                 from render_geometry_gate import install as render_install
@@ -346,12 +370,35 @@ def make_session(config,output_root):
             self.source['generic_compatibility_adapter']={'task':task,
                 'object_pose_readback':'current-generation live PhysX body view minus checked static env origin',
                 'contact_instrumentation':'zero threshold reporting on original rigid objects',
-                'original_object_shapes_materials_masses_retained':True,
+                'original_object_shapes_materials_masses_retained':task=='arrange_largest_number' or not bool(getattr(self.environment,'contact_corrections',{})),
                 'table_proxy_top_correction_requested':bool(config.get('correct_table_proxy',False)),
                 'table_proxy':dict(TABLE_PROXY),'table_plane':config.get('table_plane'),
                 'fixed_base_table_allowed_contact':bool(config.get('support_base_contact',False)),
                 'official_benchmark':False,'host_diagnostics_not_policy_memory':True}
+            corrections=getattr(self.environment,'contact_corrections',{})
+            if corrections:
+                self.source['generic_compatibility_adapter']['contact_corrections']=corrections
+                self.source['robot_swap']['original_scene_and_evaluator']=False
+            if hasattr(self,'task_definition'):
+                self.source['task_definition']=dict(self.task_definition)
             write_json(self.output_root/'source-manifest.json',self.source)
             self.source_hash=file_hash(self.output_root/'source-manifest.json')
+            if self.config['task']=='pour_liquid_into_cup':
+                from liquid_cuda_runtime import remember_particle_start
+                remember_particle_start(self)
             return result
-    return GenericTaskSession(config,output_root)
+    session=GenericTaskSession(config,output_root)
+    from contact_repairs import for_config
+    wrap=for_config(dict(config,output_root=str(output_root)))
+    if task=='organize_table':
+        from organize_table_scope import prepare
+        source_root,definition,language_wrap=prepare(output_root)
+        session.effective_task_source_root=source_root
+        session.task_definition=definition
+        physics_wrap=wrap
+        def wrap(native):
+            return language_wrap(physics_wrap(native) if physics_wrap else native)
+    if wrap is not None:
+        from functools import partial
+        session.environment_factory=partial(session.environment_factory,wrap_task_class=wrap)
+    return session

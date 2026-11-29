@@ -60,7 +60,7 @@ def nvidia_smi(arguments: list[str]) -> str:
     raise AssertionError("unreachable")
 
 
-def build_environment(config: Mapping[str, Any]) -> tuple[Any, Any, dict[str, Any]]:
+def build_environment(config: Mapping[str, Any], *, wrap_task_class=None) -> tuple[Any, Any, dict[str, Any]]:
     """Launch one source-verified Isaac application and original RoboDojo task."""
     from ora.environment.backends.robodojo.bridge import (EvaluationLifecycle, RobodojoError, _CRASH_REPORT_SETTINGS,
                          _configure_crash_reporting, _crash_reporting_readback,
@@ -229,7 +229,7 @@ def build_environment(config: Mapping[str, Any]) -> tuple[Any, Any, dict[str, An
 
         task = manifest["task"]
         eval_config = OmegaConf.load(root / "env_cfg/arx_x5.yml")
-        eval_config.update({"task_name": task, "seed": 0, "num_envs": 1})
+        eval_config.update({"task_name": task, "seed": config.get("eval_seed", 0), "num_envs": 1})
         composed = OmegaConf.create({
             name: OmegaConf.load(root / f"env_cfg/{name}/{eval_config.config[name]}.yml")
             for name in ("sim", "scene", "robot", "camera")
@@ -268,6 +268,8 @@ def build_environment(config: Mapping[str, Any]) -> tuple[Any, Any, dict[str, An
             manifest['robot_base_placement'] = {'applied': applied, 'note': 'departure from the upstream ARX X5 base placement; scene objects unchanged'}
         task_class = getattr(importlib.import_module(f"task.RoboDojo.tasks.{task}"), task)
         cls = type("HarnessRoboDojoTask", (EvaluationLifecycle, task_class), {})
+        if wrap_task_class is not None:
+            cls = wrap_task_class(cls)
         if config.get('calibration_gauges'):
             # Calibration bench: dedicated gauge blocks on a parking shelf away from the scene (host instrumentation only).
             from calibration_gauges import extend_task as extend_with_gauges

@@ -38,6 +38,9 @@ def declared(config=None):
 
 def for_config(config):
     """What a run with this config uses, known before the simulator starts (written into config.json)."""
+    if config.get('privileged_scene_info') and config.get('task') == 'match_and_pick_from_conveyor':
+        return {'kind': 'no_scene_table', 'table_top_z_m': None, 'frame': 'episode-local, metres',
+                'source': 'RoboDojo conveyor cell uses a moving belt; no global table plane'}
     if config.get('privileged_scene_info'):
         return {'kind': 'scene_truth', 'table_top_z_m': None, 'frame': 'episode-local, metres',
                 'source': 'running scene (layout table record and Table scale); truth run, value in motion-options.json'}
@@ -58,6 +61,8 @@ def resolve(session):
     import truth_tools
     table = truth_tools.scene_truth(session, {}).get('table')
     height = table.get('height') if isinstance(table, dict) else None
+    if height is None and config.get('task') == 'match_and_pick_from_conveyor':
+        return for_config(config)
     return {'kind': 'scene_truth', 'table_top_z_m': None if height is None else float(height), 'frame': 'episode-local, metres',
             'source': 'running scene layout table record (truth run)'}
 
