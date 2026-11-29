@@ -370,5 +370,26 @@ class OfflineEvaluation:
                 'on the final state; it is reported beside the original result and never replaces it',
             'scoring':'original RoboDojo reward manager; transitions recorded privately every tick, read once at the end',
             'not_official_benchmark':True}
+        task = self.session.config['task']
+        physical_modules = {
+            'hang_mugs': 'mug_evaluation', 'hang_mugs_random': 'mug_evaluation',
+            'insert_tubes': 'tube_evaluation', 'pour_liquid_into_cup': 'liquid_evaluation',
+            'play_stacking_toy': 'stacking_toy_evaluation', 'fill_pen_holder': 'pen_holder_evaluation',
+            'classify_objects': 'classify_evaluation',
+            'stack_blocks': 'stack_evaluation', 'stack_bowls': 'stack_evaluation',
+        }
+        if task in physical_modules:
+            try:
+                from importlib import import_module
+                evaluate = import_module(physical_modules[task]).evaluate
+                value['physical_task_readout'] = evaluate(self.session)
+            except Exception as exc:
+                value['physical_task_readout'] = {'available': False, 'error': repr(exc)}
+        if task == 'pour_liquid_into_cup':
+            independent = value.get('physical_task_readout', {})
+            source = independent.get('particle_input', {'available': False, 'code': 'particle_input_not_verified'})
+            value['original_particle_input'] = source
+            value['original_particle_dependent_score_usable'] = bool(source['available'])
+            value['usable_particle_dependent_reward'] = value['original_reward'] if source['available'] else None
         private_marker.tag(value,'offline_evaluation');save(self.session.output_root/'private-offline-evaluation.json',value)
         return value

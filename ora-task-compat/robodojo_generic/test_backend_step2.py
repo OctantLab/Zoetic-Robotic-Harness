@@ -53,6 +53,9 @@ ALLOWED = {
     'acceptance_checks.py': {
         'session._proprioception()': (1, 'acceptance script helper (host check); A26 lists it, left for a later step'),
     },
+    'stack_evaluation.py': {
+        'int(session._clock())': (1, 'host-private stacking evaluator, called only from backend_isaac_scoring (backend side); stamps the support archive with the PhysX step'),
+    },
     'mechanism_checks.py': {
         'session._proprioception()': (1, 'mechanism script helper (host check)'),
         'session._clock()': (6, 'mechanism checks assert the raw PhysX step is unchanged (host self-check of B4)'),

@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 #: v0.4.50 (Codex review of v0.4.49, item 07): that reading follows the original short-circuit order, never evaluates a member
 #: the original rules skip and never evaluates a condition that writes stored state.
 #: The pin now guards against unintended edits.
-MOVED_CLASS_SHA256 = 'f01dbd4cc0d27e1aef53cc9b57b21576171e9a1bd87b7f39cf4544837bcb60f3'
+MOVED_CLASS_SHA256 = 'b0429165ea756a0c78d7fcd8f72eaca6423cc861b8b3e940fccb558c06be2caa'
 
 
 def world(groups=2, limit=5):
