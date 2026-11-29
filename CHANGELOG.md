@@ -1,5 +1,13 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.5.2 — 2026-11-29 (B601 session starts without the early vial asset)
+
+仿真与机器人 (M09/M10) `ora-b601-pickup/session.py`. The 2026-11-29 cleanup (user instruction) removed
+`ora-b601-pickup/scene-assets/` from the data container; the B601 session still hashed
+`production-vial-v3.usdc` for the source manifest at every start and failed (mechanism-e1b97806). RoboDojo scenes never
+load that file. The manifest now records `sha256: null, present: false` when it is absent. Source fingerprint changed:
+proofs made on v0.5.1 are stale; redone on this version (see COORDINATION 2026-11-29).
+
 ## v0.5.1 — 2026-11-29 (contact repairs are selected by the assets in the scene, not by layout number)
 
 User 2026-11-29: "从'看布局编号'改成'看场景里实际出现的是哪个物体'。这个我完全同意". 仿真与机器人 (M10)

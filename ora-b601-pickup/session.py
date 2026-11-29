@@ -98,7 +98,7 @@ class B601Session(RobodojoSession):
   from prepare_visual_physics_assets import ROBOT,VIAL
   self.source['b601_asset_repair']={
    'robot':{'path':str(ROBOT),'sha256':file_hash(ROBOT)},
-   'vial':{'path':str(VIAL),'sha256':file_hash(VIAL)},
+   'vial':{'path':str(VIAL),'sha256':file_hash(VIAL) if Path(VIAL).is_file() else None,'present':Path(VIAL).is_file()},
    'robot_solver_iterations':[32,4],'vial_solver_iterations':[32,8],
    'render_geometry_gate':True,'no_environment_truth_in_policy':True}
   write_json(self.output_root/'source-manifest.json',self.source);self.source_hash=file_hash(self.output_root/'source-manifest.json');self.started=True
