@@ -246,6 +246,9 @@ def status(config):
         reason = "contact repairs are only defined for CPU physics"
     elif task == "play_Xylophone" and config.get("layout_schedule"):
         reason = "the xylophone repair is not defined for a layout schedule"
+    elif task == "play_Xylophone" and not tested(task, out["eval_seed"], out["layout_id"]):
+        reason = ("the xylophone repair is limited to the evaluation seed and layout pairs it was tested on: on seed 0 "
+                  "layout 5 the repaired mallet did not stay still on its stand (host check 2026-11-29)")
     else:
         reason = None
     return dict(out, has_repair_entry=True, selected=reason is None, reason=reason or "selected")

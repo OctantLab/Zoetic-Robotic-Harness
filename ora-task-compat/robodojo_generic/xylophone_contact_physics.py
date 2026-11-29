@@ -110,6 +110,11 @@ def for_config(config):
     if (config.get('task') != 'play_Xylophone' or config.get('robot', 'b601') != 'b601' or
             config.get('physics_device') != 'cpu' or config.get('layout_schedule')):
         return None
+    # v0.5.3: back to the tested (evaluation seed, layout) pairs. Host check 2026-11-29 on seed 0 layout 5: with the
+    # repaired mallet the mallet turned 44.6 deg on its stand and the start check refused the layout
+    # (acceptance-a3955bc1); without the repair it settled (acceptance-fa1ba13a). The asset check below still applies.
+    if (config.get('eval_seed', 0), config.get('layout_id')) not in LAYOUTS:
+        return None
     out = Path(config['output_root']) / 'contact-assets'
 
     def wrap(base):

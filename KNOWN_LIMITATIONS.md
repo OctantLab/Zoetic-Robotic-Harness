@@ -90,6 +90,8 @@
   `step_lim`, articulation buffers) and extends ORA by monkeypatching; time is the PhysX step index. See ROADMAP P7.
 
 ## From the v0.5.0 review (2026-11-29)
+
+- v0.5.3: the xylophone contact repair is limited to seed 0 layout 11 and seed 1 layout 10; on seed 0 layout 5 the repaired mallet rolled on its stand and the layout was refused at start. Why the repaired mallet rolls there is not diagnosed. The acceptance scenario cannot run with `--model-backends disabled` (`tool_disabled`).
 - **Contact repairs follow the asset since v0.5.1, but most layouts they now reach were never tested.** Tested: digit 3
   at (seed 0, layout 29); eggs at layout 26, (0, 8), (2, 43); dustpan at layouts 4 and 27; xylophone at (0, 11), (1, 10);
   tubes and buttons on all layouts. Elsewhere the run record says "not tested on this evaluation seed and layout".

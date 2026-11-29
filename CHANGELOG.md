@@ -1,5 +1,23 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.5.3 — 2026-11-29 (xylophone repair back to its tested layouts)
+
+仿真与机器人 (M10) `xylophone_contact_physics.py`, `contact_repairs.py`. First simulator check of the v0.5.1 asset-based
+selection (host checks without a model, `_ops/retest14-20261129/shortcheck-*.log`):
+
+- arrange_largest_number seed 0 layout 17, fill_egg_holder seed 0 layout 3, sweep_blocks seed 0 layout 10 (all newly
+  covered, never tested before): repair applied (1, 6, 2 corrections), scene started. fill_egg_holder has no settle gate.
+- play_Xylophone seed 0 layout 5: with the repair the mallet turned 44.6 deg on its stand in the settle window and the
+  start check refused the layout (acceptance-a3955bc1). Same layout with the repair switched off for one host check:
+  5.2 deg, start accepted (acceptance-fa1ba13a). Tested pair seed 1 layout 10 with the repair: 10.1 deg, accepted.
+- So the xylophone repair applies again only on the tested pairs (seed 0 layout 11, seed 1 layout 10), with the asset
+  check of v0.5.1 kept; other layouts run unrepaired and `task-contact-physics.json` says why. The other five tasks
+  keep the asset-based selection.
+- The acceptance scenario itself ends with `tool_disabled` when started with `--model-backends disabled`; not fixed,
+  the checks above only used scene start, settle readings and the repair record.
+
+Tests 605 passed, 1 skipped. Source fingerprint changed: proofs redone on this version.
+
 ## v0.5.2 — 2026-11-29 (B601 session starts without the early vial asset)
 
 仿真与机器人 (M09/M10) `ora-b601-pickup/session.py`. The 2026-11-29 cleanup (user instruction) removed

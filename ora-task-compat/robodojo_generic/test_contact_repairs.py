@@ -35,8 +35,13 @@ def test_only_task_robot_and_physics_device_decide_whether_the_repair_code_is_in
         assert contact_repairs.for_config(dict(cfg, task="play_Xylophone", layout_id=10, eval_seed=1, **options)) is None
     # v0.5.0 returned None for layouts outside its table; the layout number no longer decides.
     for task, layout in (("arrange_largest_number", 28), ("sweep_blocks", 5), ("fill_egg_holder", 3), ("insert_tubes", 54),
-                         ("press_by_number", 0), ("play_Xylophone", 3)):
+                         ("press_by_number", 0)):
         assert contact_repairs.for_config(dict(cfg, task=task, layout_id=layout)) is not None
+    # v0.5.3: the xylophone repair is again limited to its tested (evaluation seed, layout) pairs
+    assert contact_repairs.for_config(dict(cfg, task="play_Xylophone", layout_id=3)) is None
+    assert contact_repairs.for_config(dict(cfg, task="play_Xylophone", layout_id=5, eval_seed=0)) is None
+    assert contact_repairs.for_config(dict(cfg, task="play_Xylophone", layout_id=11, eval_seed=0)) is not None
+    assert contact_repairs.for_config(dict(cfg, task="play_Xylophone", layout_id=10, eval_seed=1)) is not None
 
 
 def test_a_rigid_object_is_a_target_by_model_file_and_scale_only(tmp_path, monkeypatch):
@@ -260,7 +265,8 @@ def test_tested_layouts_are_remembered_per_task_and_seed():
     assert tested("fill_egg_holder", 1, 26) and tested("fill_egg_holder", 2, 43) and not tested("fill_egg_holder", 0, 43)
     assert tested("press_by_number", 2, 64) and tested("insert_tubes", 0, 54) and not tested("insert_tubes", 0, 55)
     assert tested("play_Xylophone", 1, 10) and tested("play_Xylophone", 0, 11) and not tested("play_Xylophone", 0, 10)
-    assert contact_repairs.status({"task": "play_Xylophone", "physics_device": "cpu", "layout_id": 3})["selected"] is True
+    assert contact_repairs.status({"task": "play_Xylophone", "physics_device": "cpu", "layout_id": 3})["selected"] is False
+    assert contact_repairs.status({"task": "play_Xylophone", "physics_device": "cpu", "layout_id": 10, "eval_seed": 1})["selected"] is True
     assert contact_repairs.status({"task": "play_Xylophone", "physics_device": "cpu", "layout_id": 3, "robot": "arx_x5"})[
         "reason"] == "contact repairs are only defined for the B601"
     assert contact_repairs.status({"task": "press_by_number", "physics_device": "cpu", "layout_id": 64})[
@@ -284,8 +290,8 @@ def test_xylophone_targets_are_the_two_checked_assets_at_unit_scale_and_layout_m
 
     assert len(xylophone_contact_physics.declared(manager(mallet))) == 2
     assert xylophone_contact_physics.declared(manager(bars)) == {"/W/geometry/xylophone/xylophone_0_1"}
-    wrap = xylophone_contact_physics.for_config(dict(task="play_Xylophone", robot="b601", physics_device="cpu", eval_seed=2,
-                                                     layout_id=30, output_root=str(tmp_path)))
+    wrap = xylophone_contact_physics.for_config(dict(task="play_Xylophone", robot="b601", physics_device="cpu", eval_seed=1,
+                                                     layout_id=10, output_root=str(tmp_path)))
     env = wrap(Base)()
     env.scene_manager = manager(mallet)
     assert env.expected_contact_records == 2 and env.contact_repair_detail is None
