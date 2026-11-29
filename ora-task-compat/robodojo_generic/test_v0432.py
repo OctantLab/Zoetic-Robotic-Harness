@@ -185,4 +185,4 @@ def test_smoke_text_follows_the_depth_switch():
 
 def test_unknown_calibration_plan_is_refused_before_a_run_folder_exists():
     launcher = (HERE/'launch_formal.py').read_text()
-    assert launcher.index('--calibration-plans: unknown plan') < launcher.index('ensure_storage(min_free_gib=8)') < launcher.index("run=new_run(")
+    assert launcher.index('--calibration-plans: unknown plan') < launcher.index('ensure_storage()') < launcher.index("run=new_run(")

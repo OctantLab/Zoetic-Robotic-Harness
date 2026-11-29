@@ -17,7 +17,11 @@ MOUNT=ROOT/'.isaac-test-data'
 def mount_info(path):
     return json.loads(subprocess.check_output(['findmnt','-J','-T',str(path),'-o','SOURCE,TARGET,FSTYPE,UUID,OPTIONS'],text=True))['filesystems'][0]
 
-def ensure_storage(min_free_gib=8):
+def ensure_storage(min_free_gib=None):
+    if min_free_gib is None:
+        min_free_gib = int(os.environ.get("ISAAC_TEST_FREE_FLOOR_GIB", "8"))
+        if min_free_gib < 3:
+            raise ValueError("A run must retain at least 3 GiB on Test")
     if not STORAGE_UUID or "/" in STORAGE_UUID or not STORAGE_MOUNT.is_absolute():
         raise RuntimeError("Set ZRH_STORAGE_UUID and an absolute ZRH_STORAGE_MOUNT before using storage")
     disk=mount_info(TEST)

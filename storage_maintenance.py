@@ -159,7 +159,7 @@ def walk_files(root):
         try:
             with os.scandir(d) as it:
                 for e in it:
-                    if e.is_symlink():
+                    if e.name.startswith('private-cli-home') or e.is_symlink():
                         continue
                     if e.is_dir(follow_symlinks=False):
                         stack.append(e.path)
@@ -190,7 +190,7 @@ def find_cache_dirs(roots):
     while stack:
         d = stack.pop()
         try:
-            kids = [k for k in d.iterdir() if k.is_dir() and not k.is_symlink()]
+            kids = [k for k in d.iterdir() if not k.name.startswith('private-cli-home') and k.is_dir() and not k.is_symlink()]
         except OSError:
             continue
         for k in kids:

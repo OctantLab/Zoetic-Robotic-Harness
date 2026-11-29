@@ -247,6 +247,12 @@ def _physics_material(prim, UsdShade, UsdPhysics):
         return None
 
 
+def _publish_json(path, value, **options):
+    from isaac_storage import atomic_write_text
+
+    atomic_write_text(path, json.dumps(value, **options))
+
+
 def _export_group(stage, root_prim, label, folder, mods, skip_under=()):
     """Write every mesh under root_prim in the root's rigid frame (metres, scale applied). Returns a summary dict."""
     Usd, UsdGeom, UsdPhysics, UsdShade, Gf = mods
@@ -316,8 +322,8 @@ def _export_group(stage, root_prim, label, folder, mods, skip_under=()):
                        collider_bbox_object_frame_m={'min': C.min(0).round(5).tolist(), 'max': C.max(0).round(5).tolist(), 'extents': (C.max(0) - C.min(0)).round(5).tolist(),
                                                      'from': source})
         summary['_vertices'] = C
-    (folder / 'meshes' / f'{_safe(label)}.json').write_text(json.dumps({'label': label, 'root_prim': str(root_prim.GetPath()),
-        'frame': 'object root, rotation and translation only; metres; scale already applied', 'meshes': meshes, 'analytic_shapes': shapes}, indent=1))
+    _publish_json(folder / 'meshes' / f'{_safe(label)}.json', {'label': label, 'root_prim': str(root_prim.GetPath()),
+        'frame': 'object root, rotation and translation only; metres; scale already applied', 'meshes': meshes, 'analytic_shapes': shapes}, indent=1)
     summary['mesh_index_file'] = f'/task/{TODOS_DIR}/meshes/{_safe(label)}.json'
     return summary
 
@@ -337,7 +343,16 @@ def _mass_properties(root_prim, mods):
                 v = prim.GetAttribute(key)
                 if v and v.IsValid() and v.Get() is not None: row[key.split(':')[1]] = float(v.Get())
             v = prim.GetAttribute('physics:centerOfMass')
-            if v and v.IsValid() and v.Get() is not None: row['center_of_mass_local'] = [float(x) for x in v.Get()]
+            center = v.Get() if v and v.IsValid() else None
+            if center is not None:
+                coords = [float(x) for x in center]
+                if np.isfinite(coords).all():
+                    row['center_of_mass_local'] = coords
+                else:
+                    # MassAPI uses (-inf,-inf,-inf) when no explicit center is available.
+                    row['center_of_mass_local'] = None
+                    row['center_of_mass_status'] = ('unspecified' if np.isneginf(coords).all()
+                                                    else 'invalid_nonfinite_attribute')
         if prim.IsA(UsdPhysics.Joint):
             row['joint'] = prim.GetTypeName()
             for key in ('physics:axis', 'physics:lowerLimit', 'physics:upperLimit'):
@@ -400,7 +415,7 @@ def scene_truth_todos(session, public_root, args, task_source_root=None):
                 row['asset_file'] = Path(str(rec.get('usd_path') or '')).name or None
                 md = lm.get_instance_metadata(0, inst_name=rec.get('inst_name'))
                 if md is not None:
-                    (folder / 'documents' / f'metadata-{_safe(label)}.json').write_text(json.dumps(md, indent=1, default=str))
+                    _publish_json(folder / 'documents' / f'metadata-{_safe(label)}.json', md, indent=1, default=str)
                     row['asset_metadata_file'] = f'/task/{TODOS_DIR}/documents/metadata-{_safe(label)}.json'
                 if flat is not None:
                     try:
@@ -460,7 +475,8 @@ def scene_truth_todos(session, public_root, args, task_source_root=None):
         except Exception as exc: static['errors'].append(f'static scene: {type(exc).__name__}: {str(exc)[:160]}')
         # 4. documents: layout records, table, task definition
         try:
-            (folder / 'documents' / 'layout-records.json').write_text(json.dumps({t: r.layout_records_by_env[0] for t, r in lm.object_records_by_type.items()}, indent=1, default=str))
+            _publish_json(folder / 'documents' / 'layout-records.json',
+                          {t: r.layout_records_by_env[0] for t, r in lm.object_records_by_type.items()}, indent=1, default=str)
             static['files']['layout_records'] = f'/task/{TODOS_DIR}/documents/layout-records.json'
         except Exception as exc: static['errors'].append(f'layout records: {type(exc).__name__}: {str(exc)[:160]}')
         try:
@@ -476,7 +492,7 @@ def scene_truth_todos(session, public_root, args, task_source_root=None):
         static['env_origin_stage_m'] = origin
         static['frames'] = (f'object poses in {TOOL} and below are episode-local (stage position minus env_origin_stage_m), metres, quaternion wxyz. '
                             'Mesh files are in each object root frame: world_point = R(orientation_wxyz) @ vertex + position_m.')
-        marker.write_text(json.dumps(static, indent=1, default=str))
+        _publish_json(marker, static, indent=1, default=str)
     # live part: poses and world extents from the measured meshes
     wanted = set(args.get('labels') or [])
     objects = []

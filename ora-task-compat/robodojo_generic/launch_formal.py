@@ -75,6 +75,7 @@ def main():
     p.add_argument('--model-backends',choices=('disabled','isolated'),default='isolated')
     p.add_argument('--run-all-rounds',action='store_true',help='v0.4.37: the task run ends only on the round limit or on the model declaring finish_episode: task time limit none, no thinking-time limit, and a reply without tool calls is followed by the next round')
     p.add_argument('--spatial-guidance',choices=('first','pointer'),default=None,help='spatial guidance: one paragraph in the opening text and nothing else. Default: off in sensors-only runs; first in runs with a model that open spatial information (--privileged-scene-info), from v0.4.47. first = start every analysis from the spatial facts and say which values were used; pointer = only say where positions, sizes, geometry and coordinates are in this run. The source list follows the mode (no depth line with --no-depth, scene_truth only with --privileged-scene-info). Nothing is held and no tool is added (spatial_guidance.py)')
+    p.add_argument('--eval-seed', type=int, choices=(0,1,2), default=0, help='published evaluation layout directory')
     p.add_argument('--layout-id',type=int,default=21)
     p.add_argument('--seed-selection',type=Path)
     p.add_argument('--qualification',type=Path)
@@ -87,12 +88,13 @@ def main():
         import re as _re;_known=sorted(set(_re.findall(r'^    def plan_(\w+)\(self',(HERE/'calibration_bench.py').read_text(),_re.M)))
         _bad=[x for x in args.calibration_plans.split(',') if x not in _known]
         if _bad:raise ValueError('--calibration-plans: unknown plan '+', '.join(_bad)+'; known: '+', '.join(_known))
-    ensure_storage(min_free_gib=8)
+    ensure_storage()
     selection=None
     if args.seed_selection:
         selection=json.loads(args.seed_selection.read_text())
         if selection.get('task')!=args.task:raise ValueError('seed selection belongs to another task')
         args.layout_id=int(selection['native_environment_seed'])
+        if selection.get('eval_seed_directory',0)!=args.eval_seed:raise ValueError('seed selection belongs to another evaluation directory')
     waived=args.waive_admission and args.mode in ('smoke','formal')
     if args.mode in ('smoke','formal') and not waived:
         # v0.4.46 (Codex review item 01): proofs are checked for covering the selected robot (formal_cli.proof_covers);
@@ -117,12 +119,12 @@ def main():
         models=json.loads(args.models_proof.read_text())
         admitted(models,'model proof missing/stale')
         if models.get('grasp_candidates_compiled_for','b601')!=args.robot:raise ValueError('the SAM3 and Contact-GraspNet proof compiled grasp candidates for robot %s only; for %s this is not verified (start with --model-backends disabled, or waive admission)'%(models.get('grasp_candidates_compiled_for','b601'),args.robot))
-    layout=ROOT/f'ora-runtime/robodojo-runtime/assets/Assets/Eval_Layout/RoboDojo/arx_x5/0/{args.task}_{args.layout_id}.json'
+    layout=ROOT/f'ora-runtime/robodojo-runtime/assets/Assets/Eval_Layout/RoboDojo/arx_x5/{args.eval_seed}/{args.task}_{args.layout_id}.json'
     if args.mode not in ('qualification','models') and not layout.is_file():raise ValueError('layout unavailable')
     run=new_run(f'ora-task-compat/generic/{args.task}',args.mode)
     runtime=run/'runtime';runtime.mkdir(exist_ok=True)
     (runtime/'graphics-compat').symlink_to(ROOT/'ora-runtime/robodojo-runtime/graphics-compat',target_is_directory=True)
-    config=dict(task=args.task,action_codec='motion_action_v3',layout_id=args.layout_id,model_backends=args.model_backends,
+    config=dict(task=args.task,action_codec='motion_action_v3',eval_seed=args.eval_seed,layout_id=args.layout_id,model_backends=args.model_backends,
         correct_table_proxy=True,support_base_contact=True,runtime_directory=str(runtime),output_root=str(run),
         robodojo_root=str(ROOT/'ora-runtime/robodojo-runtime/source/RoboDojo'),asset_root=str(ROOT/'ora-runtime/robodojo-runtime/assets/Assets'),
         physics_device='cuda:0',renderer_gpu=0,accept_eula=True,headless=True,
@@ -243,8 +245,11 @@ def main():
     if args.mode=='cloth_bench':
         config['bench_gripper_effort_N']=args.gripper_effort
         if args.bench_trials:config['bench_trials']=json.loads(args.bench_trials)
+    if layout.is_file():
+        import hashlib
+        config['layout_sha256']=hashlib.sha256(layout.read_bytes()).hexdigest()
     save(run/'config.json',config)
-    save(run/'request.json',{'mode':args.mode,'seed_mapping':{'eval_seed':0,'native_environment_seed':args.layout_id},
+    save(run/'request.json',{'mode':args.mode,'seed_mapping':{'eval_seed':args.eval_seed,'native_environment_seed':args.layout_id},
         'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'toolset':toolset,'protocol_notes':bool(args.protocol_notes),'clean_prompts':bool(args.clean),'tell_policy_time':bool(args.tell_policy_time),'task_time_limit':config['task_time_limit'],'harness_release':HARNESS_RELEASE,'max_model_calls':40,'max_new_call_wall_seconds':config['policy_time_limit_s'],'policy_time_counts':config['policy_time_counts'],
         'model_call_timeout':None,'fresh_run':True,'formal_benchmark':False})
     save(run/'storage-binding.json',{'mount':mount_info(run),'storage_uuid':STORAGE_UUID,'fallback':False})
@@ -276,7 +281,7 @@ def main():
         if args.mode!='qualification':
             queued=time.time()
             print('WAIT_GPU_LOCK',flush=True);fcntl.flock(lock,fcntl.LOCK_EX)
-            ensure_storage(min_free_gib=8)
+            ensure_storage()
             env.update(B601_TASK_GPU_LOCK_OWNER=run.name,B601_TASK_GPU_LOCK_FD=str(lock.fileno()))
             from gpu_lease import memory
             # GPU-memory admission (v0.3): a run that starts without room crashes itself and its neighbours.

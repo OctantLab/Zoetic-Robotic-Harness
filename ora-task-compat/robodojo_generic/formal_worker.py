@@ -12,6 +12,18 @@ sys.path[:0]=[str(ROOT/'work'),str(ROOT/'work/ora-b601-pickup'),str(ROOT/'ORA')]
 from isaac_storage import require_data_path
 
 
+def record_task_instruction(run,session,instruction,report):
+    receipt={'task':session.config['task'],'instruction':instruction,'source':'original RoboDojo obs_manager.instruction'}
+    definition=getattr(session,'task_definition',None)
+    if definition is not None:
+        if instruction!=definition['instruction']:
+            raise RuntimeError('task instruction readback differs from the active task definition')
+        receipt.update(source='harness four-placement task definition via RoboDojo obs_manager.instruction',
+                       task_definition_id=definition['variant'],effective_task_sha256=definition['effective_task_sha256'])
+        report['task_definition']=dict(definition)
+    save(run/'task-instruction.json',receipt)
+
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--run',type=Path,required=True)
     parser.add_argument('--mode',choices=('mechanism','smoke','formal','cloth_bench','v2check','acceptance','calibration'),required=True);args=parser.parse_args()
@@ -70,7 +82,7 @@ def main():
         import formal_io
         formal_io.MISSION=session.backend.task_instruction()
         formal_io.ROBOT=session.config.get('robot') or 'b601'
-        save(run/'task-instruction.json',{'task':session.config['task'],'instruction':formal_io.MISSION,'source':'original RoboDojo obs_manager.instruction'})
+        record_task_instruction(run,session,formal_io.MISSION,report)
         publisher=Publisher(run,session);publisher.publish()
         # v0.4.9 (E1): table plane estimated from the first published head depth image; host record, used for the dip
         # rule only when the run asked for it (--table-plane depth_estimate) and is not a truth run.

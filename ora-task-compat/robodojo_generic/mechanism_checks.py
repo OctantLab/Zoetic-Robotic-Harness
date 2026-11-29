@@ -20,9 +20,9 @@ def run_checks(run,session,publisher,tools,channel,recorder):
         result=channel.execute(cmd);publisher.publish(result);tools.refresh_pointer()
         events.append({'action':cmd,'result':result,'blocks':recorder.blocks()});save(run/'private-mechanism-actions.json',events)
         return cmd,result
-    def move(arm,pose):
+    def move(arm,pose,interaction='precision'):
         return action('move_pose',{'targets':{arm:{'position_m':list(pose[:3]),'orientation_xyzw':list(pose[3:])}},
-                                  'interactions':{arm:'precision'}})[1]
+                                  'interactions':{arm:interaction}})[1]
     def wait(ticks=10):return action('wait',{'ticks':ticks})[1]
     def position(label):return np.array(next(b['position_m'] for b in recorder.blocks() if b['label']==label))
     def measured(arm):return session._proprioception()['end_effectors'][arm]
@@ -66,7 +66,13 @@ def run_checks(run,session,publisher,tools,channel,recorder):
     cmd,cancelled=action('set_gripper',{'targets':{'left':'close'}})
     channel.cancel_after_ticks=None
     fingers=measured('left')['gripper_finger_qpos']
-    pose=list(measured('left')['pose_xyz_xyzw']);pose[2]+=.025
+    pose=list(measured('left')['pose_xyz_xyzw'])
+    z_min,z_max=session.config['workspace_bounds_m']['z']
+    # B601 can start less than 25 mm below the upper workspace bound.
+    probe_z=pose[2]+.025 if pose[2]+.025<=z_max else pose[2]-.025
+    if not z_min<=probe_z<=z_max:
+        raise ValueError('25 mm mechanism probe does not fit the configured vertical workspace')
+    pose[2]=probe_z
     moved=tools.invoke('move_pose',{'targets':{'left':{'position_mode':'absolute','position_m':pose[:3],
         'orientation_mode':'absolute_quaternion','orientation_xyzw':pose[3:],'interaction':'precision'}}})
     after=measured('left')['gripper_finger_qpos']
@@ -87,7 +93,13 @@ def run_checks(run,session,publisher,tools,channel,recorder):
     # Bounded manufacturer-frame IK search on this fresh scene, only on host.
     # No previous-run target, seed lesson or grasp model is consulted.
     from ora.environment.backends.robodojo.ik import solve_ik
-    block=sorted(recorder.blocks(),key=lambda b:abs(b['position_m'][0]))[0]
+    # The host also reports fixed scene objects such as the camera stand.
+    blocks=[body for body in recorder.blocks() if body['label'].startswith('block_')
+            and body['label'][6:].isdigit()]
+    if not blocks:
+        record('physical_probe_admission',{'passed':False,'reason':'no labelled stack_blocks workpiece'})
+        return checks
+    block=min(blocks,key=lambda b:abs(b['position_m'][0]))
     label=block['label'];initial=position(label);chosen=None
     frame=np.array([[0.,1.,0.],[0.,0.,-1.],[-1.,0.,0.]])
     probes=[]
@@ -112,7 +124,7 @@ def run_checks(run,session,publisher,tools,channel,recorder):
     record('physical_probe_admission',{'passed':chosen is not None,'label':label,'initial':initial.tolist()})
     if chosen is None:return checks
     arm,contact,hover=chosen
-    hover_result=move(arm,hover)
+    hover_result=move(arm,hover,'free_space')
     # Approach in bounded steps, using actual controlled-frame position each time.
     approach=[]
     for _ in range(8):
@@ -154,13 +166,13 @@ def run_checks(run,session,publisher,tools,channel,recorder):
     if retreat_result.get('result',{}).get('execution_status')!='reached':
         # Use the current run's own robot home if the vertical route is refused.
         # Both paths pass the unchanged execution/IK/collision admission.
-        retreat_result=move(arm,home[arm]);retreat_route='current_run_home'
+        retreat_result=move(arm,home[arm],'free_space');retreat_route='current_run_home'
     wait(10);placed1=position(label);wait(10);placed2=position(label)
     separation=float(np.linalg.norm(np.array(measured(arm)['pose_xyz_xyzw'][:3])-placed2))
     record('physical_release_retreat',{'passed':bool(checks['physical_grasp_carry']['passed']
         and abs(placed2[2]-initial[2])<.006 and np.linalg.norm(placed2-placed1)<.004 and separation>.05),
         'released_samples':[placed1.tolist(),placed2.tolist()],'tool_object_separation_m':separation,
         'retreat_route':retreat_route,'retreat_result':retreat_result})
-    move(arm,home[arm]);action('set_gripper',{'targets':{arm:'open'}})
+    move(arm,home[arm],'free_space');action('set_gripper',{'targets':{arm:'open'}})
     record('home_after_mechanism',{'passed':bool(np.linalg.norm(np.array(measured(arm)['pose_xyz_xyzw'][:3])-home[arm][:3])<.01)})
     return checks

@@ -202,7 +202,8 @@ def row(run):
     # known requests beside it; the table then carries that sum as a lower bound (it raised on such runs before).
     lower = tokens.get('known_sum') if isinstance(tokens.get('known_sum'), dict) else None
     count = lambda key: tokens.get(key) if isinstance(tokens.get(key), (int, float)) else (lower or {}).get(key)
-    return {'task': config.get('task'), 'layout_id': config.get('layout_id'), 'run': run.name, 'group': group(config, model),
+    # --eval-seed picks the evaluation layout directory; runs written before it existed used directory 0.
+    return {'task': config.get('task'), 'layout_id': config.get('layout_id'), 'eval_seed': config.get('eval_seed', 0), 'run': run.name, 'group': group(config, model),
             'model': model, 'model_source': model_source,
             'harness_release': config.get('harness_release') or report.get('harness_release'), 'finished': bool(report),
             'information': information(config),
@@ -260,7 +261,8 @@ def markdown(rows):
         s, c, t, m = r['original_scoring'], r['cost'], r['tools'], r['spatial_measure'] or {}
         first = m.get('closing_horizontal_m_first')
         failed = t.get('spatial_refused_or_failed')
-        cells = [r['task'], r['layout_id'], r['group'], r.get('model', DEFAULT_MODEL), r['run'],
+        layout = r['layout_id'] if not r.get('eval_seed') else f"{r['layout_id']} (eval seed {r['eval_seed']})"
+        cells = [r['task'], layout, r['group'], r.get('model', DEFAULT_MODEL), r['run'],
                  'not known' if s['object_conditions_not_held'] is None else (', '.join(s['object_conditions_not_held']) or 'none'),
                  _n(s['arms_home_not_held']), _n(s['reward'], 1), 'not known' if r['task_sentence']['held'] is None else _n(r['task_sentence']['held']), _n(s['met_within_original_tick_limit']),
                  f"{_n(s['control_ticks_used'])} / {_n(s['original_tick_limit'])}", c['rounds'], _n(c['requests']),

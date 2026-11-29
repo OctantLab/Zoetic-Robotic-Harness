@@ -40,3 +40,13 @@ def test_either_or_condition_is_read(tmp_path):
     path.write_text(json.dumps(data)); s = ct.row(run)['original_scoring']
     assert s['object_conditions_not_held'] == ['in_circle or in_box'] and not s['only_arms_home_missing']
     assert s['never_evaluated'] == ['all_robot_back_to_origin']
+
+
+def test_evaluation_seed_directory_is_kept_apart(tmp_path):
+    # v0.4.5x: --eval-seed selects Eval_Layout/.../<seed>/; layout 10 of seed 0 and of seed 1 are different scenes.
+    run = _run(tmp_path, [('is_A_in_B', 1.)], 1.); config = json.loads((run/'config.json').read_text())
+    (run/'config.json').write_text(json.dumps(dict(config, eval_seed=1)))
+    r = ct.row(run)
+    assert r['eval_seed'] == 1 and 'eval seed 1' in ct.markdown([r])
+    old = ct.row(_run(tmp_path/'old', [('is_A_in_B', 1.)], 1.))
+    assert old['eval_seed'] == 0 and 'eval seed' not in ct.markdown([old])
