@@ -1,11 +1,68 @@
-"""Task- and layout-specific contact corrections for the B601 CPU physics scenes."""
+"""Contact corrections for the B601 CPU physics scenes, selected by the assets that are actually in the scene.
+
+Until v0.5.0 a repair was switched on by layout number. Since v0.5.1 (user 2026-11-29: "从'看布局编号'改成'看场景里实际
+出现的是哪个物体'") it is switched on when the loaded scene holds the asset the repair was made for: same model of the
+category, same USD file (SHA-256), unit scale, and for the egg scene the same masses and materials. The layouts a repair
+was tested on are kept only to say, in the record of each reset, whether this one is among them.
+"""
+from functools import lru_cache
 from pathlib import Path
 import hashlib
+import re
 
 
-LAYOUTS = {"arrange_largest_number": (29,), "fill_egg_holder": (26,),
-           "press_by_number": range(65), "insert_tubes": range(55), "sweep_blocks": (4, 27)}
-DIGIT_INSTANCE = "number_13_3"
+#: Layouts each repair was tested on. The evaluation seed was not recorded for these.
+TESTED_LAYOUTS = {"fill_egg_holder": (26,), "press_by_number": range(65), "insert_tubes": range(55),
+                  "sweep_blocks": (4, 27)}
+#: Tested (evaluation seed, layout) pairs.
+TESTED_PAIRS = {"arrange_largest_number": ((0, 29),), "fill_egg_holder": ((0, 8), (2, 43))}
+TASKS = frozenset(TESTED_LAYOUTS) | frozenset(TESTED_PAIRS)
+#: task -> (folder of the prim path, category) -> model index -> SHA-256 of the asset file the repair was made for.
+RIGID_ASSETS = {
+    "arrange_largest_number": {("rigid", "number"): {13: "2da3101769b9b985f395dfbef07b5f5cd47d937431e841b6cdecbdf76ad07c4c"}},
+    "fill_egg_holder": {("rigid", "egg"): {0: "867733884c64ee06b16374c7228e328824a16538d780f2ed2f61b889a8fc872d"}},
+    "sweep_blocks": {("rigid", "broom_shovel"): {0: "d0a7c11437705ab739d8fbc9e580a35f754126176f77776d5ed706171b221218"}},
+    "insert_tubes": {("rigid", "test_tube"): {2: "e7ef90e9bf1fa1db63359c5317d6bd990dcb3475576478741fead8f6977e004e"}},
+}
+#: SpringButton models of the button scene (two of model 2, one of model 3) and their asset files.
+BUTTON_ASSETS = {2: "0b5e0adeeaa15179b3ab14a56a581c960fe118d4917957b6914e3ecdd7a1330d",
+                 3: "4be7c9213bff9aceaa5ea385707aeeb7b982bc63bed891a14ad95812e256aecd"}
+#: Records that do not come from a spawned rigid object (robot fingers, the articulated holder, the buttons).
+EXTRA_RECORDS = {"fill_egg_holder": 2, "sweep_blocks": 1, "press_by_number": 1}
+EGG_HOLDER_LAYOUT_26 = "/World/envs/env_0/articulation/egg_holder/egg_holder_0_7"
+
+
+@lru_cache(maxsize=None)
+def _file_sha256(path):
+    with Path(path).resolve(strict=True).open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _unit_scale(scale):
+    return scale is None or tuple(float(value) for value in scale) == (1., 1., 1.)
+
+
+def rigid_target(task, prim_path, asset, scale=None):
+    """True when this spawned object is the asset a repair of this task was made for."""
+    parts = Path(str(prim_path)).parts
+    if len(parts) < 3:
+        return False
+    models = RIGID_ASSETS.get(task, {}).get(tuple(parts[-3:-1]))
+    name = re.fullmatch(re.escape(parts[-2]) + r"_(\d+)_\d+", parts[-1])
+    if not models or name is None or int(name[1]) not in models or not _unit_scale(scale):
+        return False
+    try:
+        return _file_sha256(str(asset)) == models[int(name[1])]
+    except OSError:
+        return False
+
+
+def tested(task, eval_seed, layout):
+    """Whether the repair of this task was tested on this evaluation seed and layout."""
+    if task == "play_Xylophone":
+        import xylophone_contact_physics
+        return (eval_seed, layout) in xylophone_contact_physics.LAYOUTS
+    return layout in TESTED_LAYOUTS.get(task, ()) or (eval_seed, layout) in TESTED_PAIRS.get(task, ())
 
 
 def _digit_layer(source, directory, name, mass):
@@ -27,7 +84,58 @@ def _digit_layer(source, directory, name, mass):
     return str(layer), changed
 
 
-def _bind_asset_creation(env, task, layouts, output, layers):
+def _instances(env):
+    manager = env.scene_manager
+    return [manager.config[f"env{i}"] for i in range(getattr(manager, "num_envs", 1))]
+
+
+def _declared(env, task):
+    """Prim paths of the rigid objects of the loaded layout that a repair of this task targets.
+
+    Read from the layout the scene manager resolved, so it does not depend on what was spawned."""
+    found = set()
+    try:
+        for instance in _instances(env):
+            for (folder, category) in RIGID_ASSETS.get(task, {}):
+                for obj in instance.get(folder.capitalize(), {}).get(category, []):
+                    if rigid_target(task, obj["prim_path"], obj["usd_path"], obj.get("scale")):
+                        found.add(str(obj["prim_path"]))
+    except (AttributeError, KeyError, TypeError):
+        return set()
+    return found
+
+
+def _buttons(instance):
+    """Raise unless the scene holds the three stock, unit-scale SpringButtons the fit was made for."""
+    buttons = instance["Articulation"]["SpringButton"]
+    if sorted(obj["category_idx"] for obj in buttons) != [2, 2, 3]:
+        raise ValueError("Expected two SpringButton model 2 and one model 3")
+    for obj in buttons:
+        if not _unit_scale(obj.get("scale")) or _file_sha256(str(obj["usd_path"])) != BUTTON_ASSETS[obj["category_idx"]]:
+            raise ValueError("Unverified SpringButton asset or scale")
+
+
+def scene_state(env, task):
+    """What the loaded scene offers this task's repair: {"ok", "reason", "holder"}. Cached per loaded layout."""
+    layout = env.harness_loaded_layout_id
+    cached = getattr(env, "_contact_scene_state", None)
+    if cached is not None and cached[0] == layout:
+        return cached[1]
+    state = {"ok": True, "reason": None, "holder": None}
+    try:
+        if task == "fill_egg_holder":
+            # Layout 26 is the layout the repair was first made on; its holder path is kept as it was tested.
+            state["holder"] = (EGG_HOLDER_LAYOUT_26 if layout == 26
+                               else _cross_layout_egg_holder(env.scene_manager.config["env0"]))
+        elif task == "press_by_number":
+            _buttons(env.scene_manager.config["env0"])
+    except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
+        state.update(ok=False, reason=f"the loaded scene is not the one this repair was made for: {error}")
+    env._contact_scene_state = (layout, state)
+    return state
+
+
+def _bind_asset_creation(env, task, output, layers):
     manager = env.scene_manager
     if hasattr(manager, "_original_contact_create"):
         return
@@ -48,15 +156,11 @@ def _bind_asset_creation(env, task, layouts, output, layers):
         manager.reload_env_scene = reload_digit_scene
 
     def create(env_id, asset_to_spawn, prim_path, inst_cfg, default_pos, default_ori, scale):
-        path = Path(str(prim_path))
-        digit = task == "arrange_largest_number" and path.parts[-3:] == ("rigid", "number", DIGIT_INSTANCE)
-        egg = task == "fill_egg_holder" and path.parts[-3:-1] == ("rigid", "egg")
-        pan = task == "sweep_blocks" and path.parts[-3:-1] == ("rigid", "broom_shovel")
-        tube = (task == "insert_tubes" and path.parts[-3:-1] == ("rigid", "test_tube")
-                and path.name in ("test_tube_2_1", "test_tube_2_2", "test_tube_2_3"))
-        if env.harness_loaded_layout_id in layouts and (digit or egg or pan or tube):
+        if rigid_target(task, prim_path, asset_to_spawn, scale) and scene_state(env, task)["ok"]:
+            category = Path(str(prim_path)).parts[-2]
             physics = inst_cfg["physics"]
             mass = float(physics["mass"])
+            egg = category == "egg"
             # Match RoboDojo's rigid-body material options at initial PhysX creation.
             material = ((float(physics.get("static_friction", 0.6)),
                          float(physics.get("dynamic_friction", 1.5)),
@@ -70,16 +174,16 @@ def _bind_asset_creation(env, task, layouts, output, layers):
                     layer = str(directory / f"egg-{len(layers)}.usdc")
                     edits = write_asset_layer(asset_to_spawn, layer, mass, refine_shell=True,
                                               match_mass=True, material=material)
-                elif tube:
+                elif category == "test_tube":
                     from tube_contact_physics import write_layer
                     layer = str(directory / f"tube-{len(layers)}.usdc")
                     edits = write_layer(asset_to_spawn, layer)
-                elif pan:
+                elif category == "broom_shovel":
                     from sweep_contact_physics import write_pan_layer
                     layer = str(directory / f"dustpan-{len(layers)}.usdc")
                     edits = write_pan_layer(asset_to_spawn, layer, mass)
                 else:
-                    layer, edits = _digit_layer(asset_to_spawn, directory, path.name, mass)
+                    layer, edits = _digit_layer(asset_to_spawn, directory, Path(str(prim_path)).name, mass)
                 layers[key] = dict(source=str(asset_to_spawn), layer=layer, edits=edits)
             env.contact_corrections[str(prim_path)] = layers[key]
             asset_to_spawn = layers[key]["layer"]
@@ -121,25 +225,19 @@ def _cross_layout_egg_holder(instance):
 def status(config):
     """Why a run does or does not get a contact repair (host record; written by the adapter at every reset).
 
-    `selected` only says that the wrapper is installed for this task, robot, physics device and layout; whether it
-    changed anything in the loaded scene is recorded next to it (`applied`, the corrections themselves)."""
+    `selected` says that the repair code is installed for this task, robot and physics device. What it does is decided
+    by the assets in the loaded scene and recorded next to it (`applied`, the corrections themselves)."""
     task = config["task"]
     out = {"task": task, "eval_seed": config.get("eval_seed", 0), "layout_id": config.get("layout_id"),
-           "robot": config.get("robot", "b601"), "physics_device": config.get("physics_device")}
+           "robot": config.get("robot", "b601"), "physics_device": config.get("physics_device"),
+           "selected_by": "assets in the loaded scene (model, file SHA-256, unit scale)"}
     if task == "play_Xylophone":
         import xylophone_contact_physics
-        pairs = sorted(xylophone_contact_physics.LAYOUTS)
-        tested = (out["eval_seed"], out["layout_id"]) in xylophone_contact_physics.LAYOUTS
-        out.update(has_repair_entry=True, tested_eval_seed_layout_pairs=[list(pair) for pair in pairs])
-    elif task in LAYOUTS:
-        layouts = list(LAYOUTS[task])
-        if task == "fill_egg_holder":
-            extra = {0: 8, 2: 43}.get(config.get("eval_seed"))
-            layouts += [extra] if extra is not None else []
-        tested = out["layout_id"] in layouts or bool(config.get("layout_schedule"))
-        # Layout ids are listed without the evaluation seed they were tested on (only the egg cross-layout entries
-        # and the xylophone entries are keyed by seed).
-        out.update(has_repair_entry=True, layouts_with_repair=layouts if len(layouts) <= 8 else f"0..{len(layouts) - 1}")
+        out["tested_eval_seed_layout_pairs"] = [list(pair) for pair in sorted(xylophone_contact_physics.LAYOUTS)]
+    elif task in TASKS:
+        layouts = list(TESTED_LAYOUTS.get(task, ()))
+        out["tested_layouts_seed_not_recorded"] = layouts if len(layouts) <= 8 else f"0..{len(layouts) - 1}"
+        out["tested_eval_seed_layout_pairs"] = [list(pair) for pair in TESTED_PAIRS.get(task, ())]
     else:
         return dict(out, has_repair_entry=False, selected=False, reason="no contact repair is defined for this task")
     if out["robot"] != "b601":
@@ -148,45 +246,38 @@ def status(config):
         reason = "contact repairs are only defined for CPU physics"
     elif task == "play_Xylophone" and config.get("layout_schedule"):
         reason = "the xylophone repair is not defined for a layout schedule"
-    elif not tested:
-        reason = "this evaluation seed and layout are not in the repair table"
     else:
         reason = None
-    return dict(out, selected=reason is None, reason=reason or "selected")
+    return dict(out, has_repair_entry=True, selected=reason is None, reason=reason or "selected")
 
 
-def reset_record(config, loaded_layout, expected, corrections):
+def reset_record(config, loaded_layout, expected, corrections, detail=None):
     """The `task-contact-physics.json` of one reset, or None for a task without any repair entry."""
     why = status(config)
     if not why["has_repair_entry"]:
         return None
     applied = bool(expected)
+    here = tested(why["task"], why["eval_seed"], loaded_layout)
     if applied:
-        note = "applied"
+        note = "applied" if here else "applied; the repair was not tested on this evaluation seed and layout"
     elif not why["selected"]:
         note = why["reason"]
-    elif loaded_layout != why["layout_id"] and config.get("layout_schedule"):
-        note = "the layout loaded by this reset is not in the repair table"
     else:
-        note = "selected, but the loaded layout contains nothing this repair targets"
+        note = detail or "the loaded scene holds none of the assets this repair was made for"
     return {"task": why["task"], "layout": loaded_layout, "eval_seed": why["eval_seed"], "applied": applied,
-            "expected_records": int(expected), "note": note, "selection": why, "corrections": corrections}
+            "tested_on_this_eval_seed_and_layout": here, "expected_records": int(expected), "note": note,
+            "selection": why, "corrections": corrections}
 
 
 def for_config(config):
-    """Return the scene wrapper only for task/embodiment/device combinations we tested."""
+    """Return the scene wrapper for the task, robot and physics device the repairs were made for.
+
+    The layout number no longer decides anything: the wrapper looks at the assets of the scene it finds."""
     task = config["task"]
     if task == "play_Xylophone":
         import xylophone_contact_physics
         return xylophone_contact_physics.for_config(config)
-    if task not in LAYOUTS or config.get("robot", "b601") != "b601" or config.get("physics_device") != "cpu":
-        return None
-    layouts = LAYOUTS[task]
-    if task == "fill_egg_holder":
-        tested = {0: 8, 2: 43}.get(config.get("eval_seed"))
-        if tested is not None:
-            layouts = (*layouts, tested)
-    if config.get("layout_id") not in layouts and not config.get("layout_schedule"):
+    if task not in TASKS or config.get("robot", "b601") != "b601" or config.get("physics_device") != "cpu":
         return None
     output = Path(config["output_root"])
 
@@ -195,34 +286,34 @@ def for_config(config):
 
         class ContactScene(base):
             @property
+            def contact_repair_detail(self):
+                return scene_state(self, task)["reason"]
+
+            @property
             def expected_contact_records(self):
-                if self.harness_loaded_layout_id not in layouts:
+                if not scene_state(self, task)["ok"]:
                     return 0
-                if task == "arrange_largest_number":
-                    # The loaded layout has resolved instance names before CPU
-                    # rigid bodies are spawned. It is independent of spawn receipts.
-                    manager = self.scene_manager
-                    declared = {
-                        str(obj["prim_path"])
-                        for i in range(manager.num_envs)
-                        for obj in manager.config[f"env{i}"]["Rigid"]["number"]
-                        if obj["inst_name"] == DIGIT_INSTANCE
-                    }
-                    unexpected = self.contact_corrections.keys() - declared
+                declared = _declared(self, task)
+                if task in RIGID_ASSETS:
+                    unexpected = {path for path in self.contact_corrections
+                                  if path not in ("holder", "fingers", "buttons")} - declared
                     if unexpected:
-                        raise RuntimeError(f"Unexpected digit contact corrections: {sorted(unexpected)}")
-                    return len(declared)
-                return {"fill_egg_holder": 6, "sweep_blocks": 2, "insert_tubes": 3}.get(task, 1)
+                        raise RuntimeError(f"Unexpected contact corrections: {sorted(unexpected)}")
+                    if not declared:
+                        return 0
+                return len(declared) + EXTRA_RECORDS.get(task, 0)
 
             def _post_setup_scene(self, sim):
                 # On CPU the scene manager creates rigid objects after this hook, and
                 # recreates them on reset. Give PhysX the corrected asset at first
                 # reference. Recooking a live shape invalidates the robot tensor views.
                 if task != "press_by_number":
-                    _bind_asset_creation(self, task, layouts, output, layers)
+                    _bind_asset_creation(self, task, output, layers)
                 self.contact_corrections = {}
+                self._contact_scene_state = None
                 super()._post_setup_scene(sim)
-                if self.harness_loaded_layout_id not in layouts:
+                state = scene_state(self, task)
+                if not state["ok"] or (task in RIGID_ASSETS and not _declared(self, task)):
                     return
                 if task == "fill_egg_holder":
                     import egg_finger_contact
@@ -232,10 +323,7 @@ def for_config(config):
                     stage = omni.usd.get_context().get_stage()
                     # The tray and both robots are articulated. They already exist here,
                     # before the first physics step, and persist across same-layout resets.
-                    holder = "/World/envs/env_0/articulation/egg_holder/egg_holder_0_7"
-                    if self.harness_loaded_layout_id != 26:
-                        holder = _cross_layout_egg_holder(self.scene_manager.config["env0"])
-                    self.contact_corrections["holder"] = egg_tray_contact.apply(stage, holder)
+                    self.contact_corrections["holder"] = egg_tray_contact.apply(stage, state["holder"])
                     self.contact_corrections["fingers"] = egg_finger_contact.apply(stage)
                 elif task == "sweep_blocks":
                     import omni.usd

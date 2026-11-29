@@ -1,16 +1,18 @@
-"""M10 candidate collider for digit 3 in arrange_largest_number, layout 29.
+"""M10 collider settings for the digit 3 asset (category "number", model 13) in arrange_largest_number.
 
-The caller selects the task and layout and passes the fully composed rigid
-asset before its PhysX collision shapes are cooked.
+Made and tested on evaluation seed 0, layout 29. The caller checks the task and the asset file and passes the fully
+composed rigid asset before its PhysX collision shapes are cooked.
 """
 
 def apply(root, *, mass_kg=None, speculative=False, decompose=True):
     """Set only the requested pre-cook attributes and return a scoped readback."""
     import math
+    import re
 
     from pxr import PhysxSchema, UsdGeom, UsdPhysics
 
-    if root.GetName() != "number_13_3":
+    # Model 13 of the category "number" (the digit 3 asset); the caller has checked the asset file.
+    if re.fullmatch(r"number_13_\d+", root.GetName()) is None:
         return {}
     if mass_kg is not None and (not math.isfinite(mass_kg) or mass_kg <= 0):
         raise ValueError(f"Invalid layout mass for digit 3: {mass_kg}")

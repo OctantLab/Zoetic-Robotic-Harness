@@ -315,7 +315,8 @@ def make_session(config,output_root):
             if expected and len(corrections)!=expected:
                 raise RuntimeError(f'Expected {expected} contact correction records, got {len(corrections)}')
             from contact_repairs import reset_record
-            record=reset_record(self.config,getattr(self.environment,'harness_loaded_layout_id',None),expected,corrections)
+            record=reset_record(self.config,getattr(self.environment,'harness_loaded_layout_id',None),expected,corrections,
+                                getattr(self.environment,'contact_repair_detail',None))
             if record is not None:
                 # Written at every reset of a task that has a repair entry, also when nothing was repaired: a reader
                 # can then tell "no repair for this combination" from "the repair code never ran".

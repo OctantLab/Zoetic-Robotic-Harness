@@ -90,11 +90,12 @@
   `step_lim`, articulation buffers) and extends ORA by monkeypatching; time is the PhysX step index. See ROADMAP P7.
 
 ## From the v0.5.0 review (2026-11-29)
-- **Contact repairs are per layout, not per asset.** `contact_repairs.LAYOUTS` lists layout numbers without the evaluation
-  seed they were tested on (only the egg cross-layout entries and the xylophone entries are keyed by seed); the digit
-  repair matches the instance name `number_13_3`. On another layout or seed the repair is not applied; since v0.5.0 the
-  run says so in `task-contact-physics.json`. `sweep_blocks` (4, 27) and egg layout 26 are applied at all three seeds
-  but were tested at one. Physics values in these modules were not re-validated in v0.5.0 (needs the simulator).
+- **Contact repairs follow the asset since v0.5.1, but most layouts they now reach were never tested.** Tested: digit 3
+  at (seed 0, layout 29); eggs at layout 26, (0, 8), (2, 43); dustpan at layouts 4 and 27; xylophone at (0, 11), (1, 10);
+  tubes and buttons on all layouts. Elsewhere the run record says "not tested on this evaluation seed and layout".
+  Only the digit 3 asset has a digit repair; the other 29 digit models have none. Physics values in these modules were
+  not re-validated on the simulator in v0.5.0 or v0.5.1. Still B601 and CPU physics only; the xylophone repair is off
+  for a layout schedule.
 - **ORA's own run-plan path still pins evaluation seed 0** (`ORA/ora/environment/benchmarks/robodojo.py`
   `validate_runtime_extension`, three places) and ORA's motion qualification records `eval_seed: 0`
   (`motion_qualification.py`). Zoetic's launcher does not use either; an ORA `run` with seed 1 or 2 is refused.

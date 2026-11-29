@@ -1,9 +1,10 @@
-"""M10: prebuild the two asset layers used by audited CPU xylophone layouts."""
+"""M10: prebuild the two asset layers of the CPU xylophone scene (mallet and instrument), selected by asset file."""
 from pathlib import Path
 import hashlib
 import os
 import uuid
 
+#: Layouts the repair was tested on: (evaluation seed, layout) -> SHA-256 of the layout file at that time.
 LAYOUTS = {
     (0, 11): 'ed657aa64d94605eb0981d10e7654925483e7e351ec1321da501bd9fabdc5fe4',
     (1, 10): '2753e9e1c3dfd86fa061430affd7a3ce04837eb2fe1ced456f0db2f4a6282778',
@@ -75,22 +76,51 @@ def write_layer(kind, source, destination, scale, mass):
                 layer_sha256=digest(destination), scale=list(scale), mass_kg=float(mass))
 
 
+MASS = {'mallet': .02, 'xylophone': 0.}
+#: Group of the layout record and folder of the prim path, per asset kind.
+PLACES = {'mallet': ('Rigid', 'rigid'), 'xylophone': ('Geometry', 'geometry')}
+
+
+def is_target(kind, source, scale, mass):
+    """True when this object is the asset the layer was made for: same file, unit scale, same layout mass."""
+    try:
+        return (kind in ASSETS and tuple(float(v) for v in scale) == (1., 1., 1.) and float(mass) == MASS[kind]
+                and digest(Path(source).resolve(strict=True)) == ASSETS[kind])
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def declared(manager):
+    """Prim paths of the mallets and instruments of the loaded layout that the layers were made for."""
+    found = set()
+    try:
+        for i in range(getattr(manager, 'num_envs', 1)):
+            for kind, (group, _) in PLACES.items():
+                for obj in manager.config[f'env{i}'].get(group, {}).get(kind, []):
+                    if is_target(kind, obj['usd_path'], obj.get('scale', (1, 1, 1)), obj['physics']['mass']):
+                        found.add(str(obj['prim_path']))
+    except (AttributeError, KeyError, TypeError):
+        return set()
+    return found
+
+
 def for_config(config):
-    pair = (config.get('eval_seed', 0), config.get('layout_id'))
+    """Since v0.5.1 the layout number does not decide: the wrapper repairs the mallet and the instrument whenever the
+    scene holds the two assets the layers were made for. LAYOUTS only says which layouts the repair was tested on."""
     if (config.get('task') != 'play_Xylophone' or config.get('robot', 'b601') != 'b601' or
-            config.get('physics_device') != 'cpu' or config.get('layout_schedule') or pair not in LAYOUTS):
+            config.get('physics_device') != 'cpu' or config.get('layout_schedule')):
         return None
-    layout = (Path(config['asset_root']) / 'Eval_Layout/RoboDojo/arx_x5' /
-              str(pair[0]) / f'play_Xylophone_{pair[1]}.json')
-    if digest(layout) != LAYOUTS[pair]:
-        raise ValueError('Layout content differs from the physical comparison')
     out = Path(config['output_root']) / 'contact-assets'
 
     def wrap(base):
         class XylophoneScene(base):
             @property
+            def contact_repair_detail(self):
+                return None if declared(self.scene_manager) else 'the loaded scene holds neither the mallet nor the xylophone asset this repair was made for'
+
+            @property
             def expected_contact_records(self):
-                return 2
+                return len(declared(self.scene_manager))
 
             def _post_setup_scene(self, sim):
                 manager = self.scene_manager
@@ -108,9 +138,8 @@ def for_config(config):
                 def create(env_id, source, path, cfg, pos, ori, scale):
                     category = Path(str(path)).parent.name
                     kind = Path(str(path)).parent.parent.name
-                    if self.harness_loaded_layout_id != pair[1]:
-                        raise ValueError('Unexpected loaded layout at object creation')
-                    if (kind, category) in {('rigid', 'mallet'), ('geometry', 'xylophone')}:
+                    if (category in PLACES and PLACES[category][1] == kind
+                            and is_target(category, source, scale, cfg['physics']['mass'])):
                         key = (category, str(source), tuple(scale), float(cfg['physics']['mass']))
                         if key not in generated:
                             out.mkdir(parents=True, exist_ok=True)

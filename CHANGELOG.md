@@ -1,5 +1,30 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.5.1 — 2026-11-29 (contact repairs are selected by the assets in the scene, not by layout number)
+
+User 2026-11-29: "从'看布局编号'改成'看场景里实际出现的是哪个物体'。这个我完全同意". 仿真与机器人 (M10)
+`contact_repairs.py`, `xylophone_contact_physics.py`, `digit_contact_physics.py`; `adapter.py` passes the reason on.
+Still B601 and CPU physics only. Tests only; not run on the simulator. Proofs made on v0.5.0 are stale.
+
+- A repair now applies when the loaded scene holds the asset it was made for: same model of the category, same USD
+  file (SHA-256), unit scale; for the egg scene also the checked masses, materials, labels and holder
+  (`_cross_layout_egg_holder`, now used for every layout except 26, which keeps its tested holder path); for the
+  buttons two SpringButton model 2 and one model 3 with the checked files; for the xylophone the checked mallet and
+  instrument at their layout masses. The table of layout numbers (`LAYOUTS`) is gone as a switch.
+- The layouts a repair was tested on are kept (`TESTED_LAYOUTS`, `TESTED_PAIRS`, xylophone `LAYOUTS`) only for the record:
+  `task-contact-physics.json` has `tested_on_this_eval_seed_and_layout` and, when it applied elsewhere, the note
+  "applied; the repair was not tested on this evaluation seed and layout". A scene that is not the checked one is left
+  as it is, with the reason in the note, instead of the run failing.
+- The digit repair follows the asset (category "number", model 13), whatever its instance number; before it matched
+  the one name `number_13_3`.
+- What this changes, counted offline over all published layouts of the three evaluation seeds (asset files hashed,
+  nothing simulated): arrange_largest_number 9 of 90 layouts hold the digit 3 asset (1 tested before); fill_egg_holder
+  195 of 195 (5 tested); sweep_blocks 165 of 165 (6 tested); play_Xylophone 165 of 165 (2 tested); insert_tubes 165
+  and press_by_number 195 were already all covered. Runs on the newly covered layouts get different physics than the
+  same layouts had in v0.5.0 and earlier: do not pair them across this version.
+- `test_contact_repairs.py` rewritten (11 tests), including one that checks the hashes in the tables against the asset
+  library. Suite: 605 passed, 1 skipped.
+
 ## v0.5.0 — 2026-11-29 (the uncommitted work of 19–20 November reviewed, fixed and committed)
 
 User 2026-11-29: "从第1件开始做。彻底的修复好，在测试". Everything Codex wrote in the working tree while running the
