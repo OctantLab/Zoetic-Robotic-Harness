@@ -1,5 +1,51 @@
 # 排演场 (Rehearsal Stage) harness — changelog
 
+## v0.5.0 — 2026-11-29 (the uncommitted work of 19–20 November reviewed, fixed and committed)
+
+User 2026-11-29: "从第1件开始做。彻底的修复好，在测试". Everything Codex wrote in the working tree while running the
+22-task physics experiments (14 changed files, 31 new) and the 11-09 local-policy prototype is now in the repository.
+Source fingerprints changed: every qualification, models and mechanism proof made before this version is stale.
+Not run on the simulator in this version; tests only.
+
+- 仿真与机器人 (M10) contact repairs, new: `contact_repairs.py` (entry `for_config`, table `LAYOUTS`), `task_visible_solids.py`,
+  `button_press_physics.py`, `digit_contact_physics.py`, `egg_contact_physics.py`, `egg_finger_contact.py`,
+  `egg_tray_contact.py` (+ two profile JSON files), `sweep_contact_physics.py`, `tube_contact_physics.py`,
+  `xylophone_contact_physics.py`, `bottle_cavity.py`, `liquid_cuda_runtime.py`, `opponent_trajectory.py`.
+  B601 on CPU physics only, and only for the listed layouts.
+- 仿真与机器人 (M10), fix from the review: `task-contact-physics.json` is now written at every reset of a task that has a
+  repair entry, also when nothing was repaired (`contact_repairs.status`, `reset_record`; `adapter.py`). It says
+  `applied`, the reason, the evaluation seed and the loaded layout. Before, a skipped repair left no record: e.g.
+  `arrange_largest_number` layout 29 at evaluation seeds 1 and 2 holds no `number_13_3`, the wrapper was installed and
+  nothing said that nothing was repaired. The xylophone gate treats a missing `robot` key as B601, like the other gate.
+- 调度 (M01) `launch_formal.py`: `--eval-seed 0|1|2` (published evaluation layout folder), `layout_sha256` in `config.json`;
+  the free-space floor comes from `ISAAC_TEST_FREE_FLOOR_GIB` (default 8, never below 3) (`isaac_storage.py`).
+- 观测与工具 (M04/M05): `organize_table_scope.py` (task scope = four placements, user 2026-11-20; the instruction the
+  model reads for `organize_table` is the one recorded in `task-instruction.json`); `truth_tools.py` publishes the
+  full-information export by temp file + rename and marks an unspecified centre of mass; `workstation.py` reports no
+  table plane for the conveyor task.
+- 动作 (M06) `formal_execution.py`: raw action frames are stored as lossless WebP and decoded back before the timeline
+  refers to them. `mechanism_checks.py`: the 25 mm probe goes down when up does not fit the workspace; only labelled
+  `block_N` bodies are probed; free-space moves are marked as such.
+- 记录与检查 (M11) host physical readouts, new: `mug_evaluation.py`, `tube_evaluation.py`, `liquid_evaluation.py`,
+  `stacking_toy_evaluation.py`, `pen_holder_evaluation.py`, `classify_evaluation.py`, `stack_evaluation.py`; called from
+  `backend_isaac_scoring.py` into `private-offline-evaluation.json` (`physical_task_readout`), never shown to the model.
+  A failing evaluator is recorded as `available: False`, not as a pass.
+- 记录与检查 (M14) `tools/comparison_table.py` (analysis sub-agent, checked and merged): rows carry `eval_seed`; the layout
+  cell reads e.g. "10 (eval seed 1)". Before, the same layout number at two evaluation seeds looked like one scene.
+- 记录与检查 (M13) `storage_maintenance.py`: never walks into `private-cli-home*`.
+- 模型 (M02) `local_policy/` (prototype of 11-09, analysis sub-agent, checked and merged): ported to the backend interface
+  (`session.backend`), `policy_call` takes the two newer arguments (a real run would have raised TypeError), `place`
+  reads `gripper_opened` (it read `released`, gone since v0.4.22, so every place would have been reported as failed).
+  7 offline tests pass. Still never run on the simulator or with a real model; see KNOWN_LIMITATIONS.
+- `physics_device_bench/` (bench scripts of another session) committed as they are; not reviewed, not run.
+- Tests: `test_backend_step2.py` allows the one clock read of `stack_evaluation.py` (host-private, backend side);
+  `test_backend_step7.py` pin of the scoring class updated for the physical readouts; `test_v0432.py` follows
+  `ensure_storage()`. New: `test_contact_repairs.py` (+2), six `test_*_evaluation.py`, `test_comparison_table.py` (+1).
+- ORA (separate repository, committed there): Codex's nine patched files (evaluation seed 0–2, `hang_mugs_random`,
+  WebP frames, public gripper feedback) plus the fixes of this review: `RobodojoSession.public_feedback_contract()`
+  now exists on the base class (three closure tests refused the undeclared helper), tests follow the configurable
+  evaluation seed and the one admitted task without a reviewed contract.
+
 ## v0.4.51 — 2026-11-17 (receipts give the numbers; the host does not pronounce on them)
 
 User 2026-11-17: "请在回执中全部报告最准确的数值，不管是实际测量还是估计的……之前什么within10mm这种东西要避免，至于根据具体的数值

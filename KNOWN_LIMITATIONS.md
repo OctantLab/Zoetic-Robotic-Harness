@@ -22,7 +22,9 @@
 
 ## 系统
 - 模型思考时物理暂停，测不了需要实时反应的任务（传送带类）。
-- 每轮重发三路图像和全部上下文，约 80% 的 token 花在未缓存输入上。
+- 每轮是一个新的 `codex exec --ephemeral`，只带当前三路图像（不重发历史图像）、整份手册、最新观测、上一轮完整结果和前几轮摘要。
+  轮内每条 shell 命令是一次模型请求，每次都重发本轮全部上下文；缓存只命中固定前缀（8–11k token），
+  例如 deposit_coin/formal-5aa2b348：77 次请求、291 万输入 token，未缓存 74.7%。（2026-11-11 核对；原写法"重发全部上下文、约 80%"不准确）
 - ARX 运行单个占 10–10.8 GiB 显存且运行中增长，只能两路并行。
 - B601 夹爪阈值、接触判定参数未标定（见 robots/b601.json）。
 
@@ -77,3 +79,29 @@
 - **A native tick limit scale other than 1 leaves the original episode length**; runs that needed more than the original ticks would
   not have completed inside an upstream episode.
 - **Stream speed (1.25 rad/s, half for carries) is a setting, not a measurement** of the real B601; replace after the real-arm tests.
+
+## From the modularity check (2026-11-11)
+- **Hidden scene truth used by the executor in every mode.** Since v0.4.5 `line_motion.install` (`line_motion.py:461-466`) reads the
+  table height from `scene_truth` even without `--privileged-scene-info`; the dip rule (`dip_refused`, `:197`) uses it to allow
+  joint-space routes 0.40 m above the table. The model never receives the value, but a refusal depends on it. The cuRobo planner
+  world also contains the scene's table cuboid (`adapter.py:71,90`) in all modes. All runs after v0.4.5 so far were truth runs, so no
+  published result is affected; a non-truth or real-robot run needs a measured or estimated table plane instead. Not fixed yet.
+- **The harness reaches past ORA's `EnvironmentSession` into RoboDojo internals** (reward manager, `_run_native_control`,
+  `step_lim`, articulation buffers) and extends ORA by monkeypatching; time is the PhysX step index. See ROADMAP P7.
+
+## From the v0.5.0 review (2026-11-29)
+- **Contact repairs are per layout, not per asset.** `contact_repairs.LAYOUTS` lists layout numbers without the evaluation
+  seed they were tested on (only the egg cross-layout entries and the xylophone entries are keyed by seed); the digit
+  repair matches the instance name `number_13_3`. On another layout or seed the repair is not applied; since v0.5.0 the
+  run says so in `task-contact-physics.json`. `sweep_blocks` (4, 27) and egg layout 26 are applied at all three seeds
+  but were tested at one. Physics values in these modules were not re-validated in v0.5.0 (needs the simulator).
+- **ORA's own run-plan path still pins evaluation seed 0** (`ORA/ora/environment/benchmarks/robodojo.py`
+  `validate_runtime_extension`, three places) and ORA's motion qualification records `eval_seed: 0`
+  (`motion_qualification.py`). Zoetic's launcher does not use either; an ORA `run` with seed 1 or 2 is refused.
+- **Experience selection compares layout numbers only** (`tools/experience_extract.py` `source_info`, `select`): cards from
+  evaluation seed 1 layout 10 are held back for a seed 0 layout 10 run as "same layout". Errs on the careful side.
+- **`local_policy/` is a prototype.** Offline tests only. Not handled: composite `interrupt_round` / `auto_degraded`,
+  `carry_to` `accept_error_m`, receipts that report numbers (v0.4.51), depth-off runs, single-run memory (refused),
+  admission proofs. README and MANUAL there still describe v0.3. ORA result shapes in its fake world were not re-checked.
+- **`physics_device_bench/`** was committed without review.
+
