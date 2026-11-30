@@ -20,7 +20,7 @@ from pathlib import Path
 STATE = {'marker': None, 'tagged': {}, 'boundary_checked': 0, 'boundary_hits': []}
 #: Folders whose content a policy can read, or that hold what was returned to it.
 VISIBLE = ('public', 'action-results', 'receipts')
-PRIVATE = ('private-drive-diagnostics', 'private-physics.jsonl.gz', 'private-offline-evaluation.json', 'layout-stability-diagnostic.json', 'private-egg-audit/audit.json')
+PRIVATE = ('private-drive-diagnostics', 'private-physics.jsonl.gz', 'private-offline-evaluation.json', 'layout-stability-diagnostic.json', 'private-egg-audit/audit.json', 'private-common-physics/metadata.json', 'private-common-physics/audit.json')
 
 
 def enable(run):
@@ -102,6 +102,8 @@ def scan(run):
     passed = not private_errors and not hits and not STATE['boundary_hits'] and not unreadable and bool(STATE['tagged']) and any(control.values()) and STATE['boundary_checked'] > 0
     if (run / "private-egg-audit").exists():
         passed = passed and control["private-egg-audit/audit.json"] == 1
+    if (run / "private-common-physics/metadata.json").is_file():
+        passed = passed and control["private-common-physics/metadata.json"] == 1 and control["private-common-physics/audit.json"] == 1
     return {'enabled': True, 'passed': passed, 'visible_files_scanned': scanned, 'visible_files_with_marker': hits, 'visible_files_unreadable': unreadable,
             'tool_results_checked': STATE['boundary_checked'], 'tool_results_with_marker': STATE['boundary_hits'],
             'rows_tagged_by_channel': dict(STATE['tagged']), 'private_files_with_marker': control, 'private_marked_paths': marked_files, 'private_files_unreadable': private_errors,

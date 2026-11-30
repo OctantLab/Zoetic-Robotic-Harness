@@ -326,6 +326,22 @@ def finish(run, mount, code=None):
             if physical.get("available") is True and type(physical.get(name)) is bool:
                 rec.result["physical_goal_met"] = physical[name]
                 break
+    common = _json(run, "private-common-physics/audit.json")
+    if common:
+        rec.result["common_state_passed"] = common.get("state_passed")
+        rec.result["common_action_and_state_passed"] = common.get("passed")
+        def status(value):
+            return "通过" if value is True else "失败" if value is False else "未知"
+        rec.stats.setdefault("findings", []).append(
+            f"跨版本共同判据的物理终态{status(common.get('state_passed'))}，"
+            f"主动动作与终态合并判断{status(common.get('passed'))}。"
+        )
+        for path in sorted((run / "private-common-physics").glob("*")):
+            if path.is_file():
+                evaluation_refs.append(rec.ref(path.relative_to(run)))
+        for source in ("private-physics.jsonl.gz", "private-drive-diagnostics/source-contacts.jsonl.gz"):
+            if (run / source).is_file():
+                evaluation_refs.append(rec.ref(source))
     rec.result["physical_evidence_ids"] = evaluation_refs
     if evaluation_refs:
         rec.event("offline_evaluation", "host_only", refs=evaluation_refs, parents=[previous])
