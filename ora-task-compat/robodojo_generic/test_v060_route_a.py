@@ -502,23 +502,27 @@ def _fake_task_tools_env(tmp_path, monkeypatch, *, skill_mode='atomic', toolset=
     }
 
     class FakePublisher:
-        def __init__(self):
+        def __init__(self, session):
             self.public = public
-            self.raw_names = {}
+            self.session = session
+            self.raw_names = {'obs-000001': 'obs-public-000001'}
             self.started = 0.0
             self.raw = (dict(raw_obs), obs_dir)
-            self.current = dict(raw_obs)
+            self.current = dict(raw_obs, observation_id='obs-public-000001')
 
         def publish(self, feedback=None):
             publish_calls.append(feedback)
             oid = f'obs-{len(publish_calls) + 1:06d}'
+            pub_oid = f'obs-public-{len(publish_calls) + 1:06d}'
             d = run / 'private-observations' / oid
             (d / 'head').mkdir(parents=True, exist_ok=True)
             obs = {'schema': 'ora-observation.v1', 'observation_id': oid,
                    'cameras': {'head': {'files': {'rgb': {'path': f'/observations/{oid}/head/rgb.jpg'}}}}}
             (d / 'observation.json').write_text(json.dumps(obs))
             self.raw = (obs, d)
-            self.current = obs
+            self.current = dict(obs, observation_id=pub_oid)
+            self.raw_names[oid] = pub_oid
+            self.session.last_observation_id = oid
 
     class FakeBackend:
         def __init__(self):
@@ -561,12 +565,19 @@ def _fake_task_tools_env(tmp_path, monkeypatch, *, skill_mode='atomic', toolset=
             self.config = cfg
             self.backend = FakeBackend()
             self.is_terminal = False
+            self.last_observation_id = 'obs-000001'
+            self.observation_sequence = 1
+            self.last_receipt = None
 
     class FakeChannel:
         def __init__(self, session):
             self.session = session
 
         def execute(self, action):
+            assert action.get('observation_id') == self.session.last_observation_id, (
+                f"action bound {action.get('observation_id')!r} != unconsumed {self.session.last_observation_id!r}"
+            )
+            self.session.last_observation_id = None
             self.session.backend._step += 5
             arm = next(iter((action.get('targets') or {'left': {}}).keys()))
             return {
@@ -614,7 +625,12 @@ def _fake_task_tools_env(tmp_path, monkeypatch, *, skill_mode='atomic', toolset=
 
         def invoke(self, name, arguments):
             if name in ('move_pose', 'move_to', 'rotate_wrist', 'rotate_pitch', 'recover_pose', 'set_gripper', 'wait_ticks'):
-                (Path(self.control) / 'submitted-action.json').write_text(json.dumps({'name': name, 'targets': arguments.get('targets', {'left': {}})}))
+                cur_obs = json.loads((Path(self.control) / 'current-observation.json').read_text())
+                (Path(self.control) / 'submitted-action.json').write_text(json.dumps({
+                    'name': name,
+                    'observation_id': cur_obs['observation_id'],
+                    'targets': arguments.get('targets', {'left': {}}),
+                }))
                 return {'accepted': True}
             return {'tool': name, 'ok': True}
 
@@ -622,7 +638,7 @@ def _fake_task_tools_env(tmp_path, monkeypatch, *, skill_mode='atomic', toolset=
     monkeypatch.setattr(ora_tool_runtime, 'build', lambda **kw: FakeRuntime(kw['control']))
 
     session = FakeSession()
-    pub = FakePublisher()
+    pub = FakePublisher(session)
     chan = FakeChannel(session)
     tools = formal_tools.TaskTools(run, pub, session, chan)
     return tools, pub, session, publish_calls

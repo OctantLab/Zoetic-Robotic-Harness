@@ -248,10 +248,17 @@ class TaskTools:
         oid=f'obs-lazy-{uuid.uuid4().hex[:12]}'
         lazy_dir=self.run/'private-observations'/oid
         lazy_dir.mkdir(parents=True,exist_ok=True)
+        proprio=deepcopy(self.session.backend.proprioception())
+        save(lazy_dir/'proprioception.json',proprio)
         lazy_raw=deepcopy(raw)
         lazy_raw['observation_id']=oid
         lazy_raw['captured_unix_s']=_time.time()
-        lazy_raw['proprioception']=deepcopy(self.session.backend.proprioception())
+        lazy_raw['proprioception']=proprio
+        if hasattr(self.session,'last_receipt'):
+            lazy_raw['previous_execution_receipt']=deepcopy(self.session.last_receipt)
+        if isinstance(getattr(self.session,'observation_sequence',None),int):
+            lazy_raw['sequence']=int(self.session.observation_sequence)
+            self.session.observation_sequence+=1
         if isinstance(feedback,dict) and 'controller_feedback' in feedback:
             lazy_raw['controller_feedback']=deepcopy(feedback['controller_feedback'])
         for cam_name in (raw.get('cameras') or {}):
@@ -260,9 +267,13 @@ class TaskTools:
             if src_cam.exists() and not dst_cam.exists():
                 dst_cam.symlink_to(src_cam.resolve(),target_is_directory=src_cam.is_dir())
         save(lazy_dir/'observation.json',lazy_raw)
+        for target_obj in (self.session,getattr(self.session,'_runtime',None),getattr(getattr(self.session,'backend',None),'_session',None)):
+            if target_obj is not None and hasattr(target_obj,'last_observation_id'):
+                target_obj.last_observation_id=oid
         self.publisher.raw=(lazy_raw,lazy_dir)
         if isinstance(getattr(self.publisher,'raw_names',None),dict):
-            self.publisher.raw_names[oid]=oid
+            pub_oid=(getattr(self.publisher,'current',None) or {}).get('observation_id') or oid
+            self.publisher.raw_names[oid]=pub_oid
         self.refresh_pointer()
 
     def _run_program(self,name,arguments):
