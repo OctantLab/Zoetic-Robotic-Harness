@@ -77,6 +77,8 @@
         "within_original_limit": {"type": ["boolean", "null"]},
         "without_arms_home_met": {"type": ["boolean", "null"]},
         "physical_goal_met": {"type": ["boolean", "null"]},
+        "common_state_passed": {"type": ["boolean", "null"]},
+        "common_action_and_state_passed": {"type": ["boolean", "null"]},
         "physical_evidence_ids": {"$ref": "#/$defs/ids"},
         "token_counts": {
           "type": "object",

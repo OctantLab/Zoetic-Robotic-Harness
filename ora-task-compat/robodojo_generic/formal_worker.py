@@ -59,6 +59,8 @@ def main():
         # T2 backend, forwarding only; attached before any harness object exists (steps 2-3 read time/budget/robot state through it). Host face stays here.
         import backend_isaac;_policy_backend,_host_backend=backend_isaac.attach(session,run,args.mode)
         guard=_host_backend.start_scoring();recorder=Recorder(run,session,_host_backend)
+        from common_task_archive import capture_scene
+        capture_scene(run,session)
         if session.config.get('task') == 'fill_egg_holder' and robot_id == 'b601' and session.config.get('contact_diagnostics', True):
             try:
                 from egg_audit import LiveEggAudit
@@ -309,6 +311,11 @@ def main():
                     egg_status = 'failed'
                     report['passed'] = False
                     save(run/'private-egg-audit-error.json', {'stage':'final', 'error':traceback.format_exc()})
+            if (run/'private-common-physics/metadata.json').is_file():
+                from common_task_archive import evaluate_run
+                common_result=evaluate_run(run)
+                private_marker.tag(common_result,'common_physics_result')
+                save(run/'private-common-physics/audit.json',common_result)
         if private_marker.STATE['marker']:
             # v0.4.46 (Codex review item 05): a scan that raises counts as not passed
             try:report['private_marker_test']=private_marker.scan(run)
