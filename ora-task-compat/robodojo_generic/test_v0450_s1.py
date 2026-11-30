@@ -45,7 +45,7 @@ def _acceptance_run(tmp_path, monkeypatch, finish):
         'prompt_mode': NS(configure=lambda cfg: None),
         'adapter': NS(make_session=lambda *a: session),
         'backend_isaac': NS(prepare_process=lambda *a: None, attach=lambda *a: (backend, host)),
-        'formal_execution': NS(ActionChannel=lambda *a: NS(states={}), Recorder=lambda *a: NS(close=lambda: None)),
+        'formal_execution': NS(ActionChannel=lambda *a: NS(states={}), Recorder=lambda *a: NS(close=lambda: None, flush=lambda: None)),
         'formal_tools': NS(TaskTools=lambda *a: NS(invoke=lambda *x: {'observation_id': 'control'})),
         'acceptance_checks': NS(scenario=lambda *a: {'cpu_control': {'passed': True}}),
         'workstation': NS(apply_estimate=lambda *a: {}),
