@@ -407,7 +407,7 @@ class IsaacHostPrivate:
         return rows
 
     def camera_frames(self):
-        """Lightweight single-render RGB-only readback of the three cameras for the host motion record.
+        """Frozen-step RGB-only readback of the three cameras for the host motion record.
 
         Formal policy observations keep ``observe()`` (double-frame synchronization, depth readback and
         ``_robot_geometry_gate``) untouched; fake unit-test environments without capture views fall back to ``get_obs()``.
@@ -421,10 +421,14 @@ class IsaacHostPrivate:
         capture = getattr(self._session, "rgb_capture", None)
         with capture("motion_rgb") if capture else nullcontext({}) as audit:
             before = int(self._session._clock())
-            env.render()
-            audit["render_calls"] = 1
-            if int(self._session._clock()) != before:
-                raise RuntimeError('motion camera render advanced physics')
+            # A single render can carry the previous decoded RGB even with the
+            # DLSS history reset. Drain that first frame before reading the triplet.
+            audit["render_calls"] = 0
+            for _ in range(2):
+                env.render()
+                audit["render_calls"] += 1
+                if int(self._session._clock()) != before:
+                    raise RuntimeError('motion camera render advanced physics')
             buffers = getattr(cm, '_output_buffers', {})
             vision = {}
             for cam_id, camera_name in enumerate(cam_mgr.camera_names[0]):
