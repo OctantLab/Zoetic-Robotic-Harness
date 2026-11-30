@@ -125,7 +125,8 @@ def main():
                 policy_time_told=bool(session.config.get('tell_policy_time')))
             closing['progress']=lambda:dict(idle_waits=waits,tools_executed=executed,tool_checks=tool_checks,task_success_not_inferred_from_model_declaration=True)
             closing['open_wait']=clock.close_open_wait
-            composite=getattr(tools,'composite',None)
+            guard_obj=getattr(tools,'composite',None) or getattr(tools,'primitives',None)
+            composite=guard_obj
             def progress(state,turn):
                 save(run/'trial-status.json',{'state':state,'round':turn,'elapsed_wall_s':time.monotonic()-started,
                     'elapsed_policy_s':elapsed(),'elapsed_model_s':clock.model_s,'policy_time_counts':clock.counts,

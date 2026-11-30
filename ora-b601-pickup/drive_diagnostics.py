@@ -6,6 +6,7 @@ identity and separation stay in this private recorder, never in action receipts.
 from collections import Counter
 import gzip
 import json
+import math
 import time
 from pathlib import Path
 from isaac_storage import atomic_write_text
@@ -136,23 +137,98 @@ def explain(receipt, samples=(), contacts=(), *, contact_available=False):
                 'old runs without telemetry cannot be retrospectively certified']}
 
 
+SPECULATIVE_SEPARATION_M = 0.0015
+STATIC_SCENE_TOKENS = ('/background/', '/table/', '/ground', '/room/', '/wall/')
+
 # Keep every partner of a task subject, including unexpected supports and contacts.
-# Other tasks retain the full subscribed scene until a narrower scope is verified.
+# Tasks outside SUBJECT_PATHS retain robot pairs plus physically interacting non-distractor scene pairs.
 SUBJECT_PATHS = {
     'stack_blocks': ('/rigid/block/',),
+    'stack_blocks_random': ('/rigid/block/',),
+    'stack_blocks_by_language': ('/rigid/block/', '/rigid/cube/'),
     'stack_bowls': ('/rigid/bowl/',),
+    'stack_bowls_random': ('/rigid/bowl/',),
     'deposit_coin': ('/rigid/coin/', '/geometry/piggy_bank/'),
     'play_Xylophone': ('/rigid/mallet/', '/geometry/xylophone/'),
+    'classify_objects': ('/rigid/', '/geometry/basket'),
+    'insert_tubes': ('/rigid/tube/',),
+    'hang_mugs': ('/rigid/mug/',),
+    'hang_mugs_random': ('/rigid/mug/',),
+    'push_T': ('/rigid/',),
 }
 
 
-def retain_pair(task, actors):
+def is_robot_pair(actors):
+    return any('robot' in actor.lower() for actor in actors)
+
+
+def _is_known_distractor(actor, distractor_paths=()):
+    return any(actor == dp or actor.startswith(dp + '/') for dp in distractor_paths)
+
+
+def _is_static_or_distractor(actor, distractor_paths=()):
+    low = actor.lower()
+    return _is_known_distractor(actor, distractor_paths) or any(tok in low for tok in STATIC_SCENE_TOKENS)
+
+
+def retain_pair(task, actors, *, distractor_paths=()):
+    if is_robot_pair(actors):
+        return True
+    if all(_is_static_or_distractor(actor, distractor_paths) for actor in actors):
+        return False
     scopes = SUBJECT_PATHS.get(task)
-    return not scopes or any('robot' in actor.lower() or any(scope in actor for scope in scopes)
-                             for actor in actors)
+    if scopes:
+        return any(
+            any(scope in actor for scope in scopes) and not _is_known_distractor(actor, distractor_paths)
+            for actor in actors
+        )
+    return True
+
+
+def has_physical_interaction(contacts, *, max_separation_m=SPECULATIVE_SEPARATION_M):
+    """True when at least one contact point carries non-zero impulse or finite separation <= max_separation_m."""
+    for c in contacts:
+        imp = c.get('impulse') if isinstance(c, dict) else getattr(c, 'impulse', None)
+        if imp is not None and any(float(v) != 0.0 for v in imp):
+            return True
+        sep = c.get('separation_m') if isinstance(c, dict) else getattr(c, 'separation', None)
+        if sep is not None and math.isfinite(float(sep)) and float(sep) <= max_separation_m:
+            return True
+    return False
+
+
+def _raw_contacts_interact(data, offset, count, *, max_separation_m=SPECULATIVE_SEPARATION_M):
+    if count <= 0:
+        return False
+    for i in range(offset, offset + count):
+        c = data[i]
+        imp = c.impulse
+        if imp[0] != 0.0 or imp[1] != 0.0 or imp[2] != 0.0:
+            return True
+        sep = getattr(c, 'separation', None)
+        if sep is not None and math.isfinite(float(sep)) and float(sep) <= max_separation_m:
+            return True
+    return False
+
+
+def _extract_distractor_paths(session):
+    try:
+        lm = session.environment.scene_manager.layout_manager
+        out = []
+        for group in (lm.object_records_by_type or {}).values():
+            records = getattr(group, 'layout_records_by_env', None) or []
+            for row in (records[0] if records else ()):
+                if isinstance(row, dict) and not row.get('label') and row.get('prim_path'):
+                    out.append(str(row['prim_path']))
+        return tuple(sorted(set(out)))
+    except Exception:
+        return ()
 
 
 class DriveDiagnostics:
+    distractor_paths = ()
+    _defer_non_robot_callback = False
+
     def __init__(self, session):
         self.session = session
         self.root = Path(session.output_root)/'private-drive-diagnostics'
@@ -163,7 +239,15 @@ class DriveDiagnostics:
         self.contact_enabled = session.config.get('contact_diagnostics', True)
         self.source_stream = gzip.open(self.root/'source-contacts.jsonl.gz', 'xt', compresslevel=1) if self.contact_enabled else None
         self.task = session.config.get('task')
-        self.totals = {name: Counter(headers_seen=0, retained=0, filtered=0) for name in ('callback', 'current_step_buffer')}
+        self.distractor_paths = _extract_distractor_paths(session)
+        self.totals = {
+            'callback': Counter(headers_seen=0, retained=0, filtered=0, dropped_speculative_zero_impulse=0, deduped_to_source_buffer=0),
+            'current_step_buffer': Counter(headers_seen=0, retained=0, filtered=0, dropped_speculative_zero_impulse=0),
+        }
+        self.action_filter_counts = Counter(headers_seen=0, retained=0, filtered=0, dropped_speculative_zero_impulse=0, deduped_to_source_buffer=0)
+        self._path_cache = {}
+        self._defer_non_robot_callback = False
+        self._deferred_callback_rows = []
         self.windows = {}
         self.interface = None
         self.context = None
@@ -221,33 +305,96 @@ class DriveDiagnostics:
         original = session.environment.sim_step
         def traced_step(*args, **kwargs):
             before = session._clock()
-            result = original(*args, **kwargs)
-            if self.context and not self.closed:
+            active = bool(self.context and not self.closed)
+            self._defer_non_robot_callback = bool(
+                active and self.contact_enabled and self.source_stream is not None and self.interface is not None
+            )
+            self._deferred_callback_rows = []
+            try:
+                result = original(*args, **kwargs)
+            except BaseException:
+                self._flush_deferred_callbacks()
+                self._defer_non_robot_callback = False
+                raise
+            if active and not self.closed:
                 after = session._clock()
-                if self.contact_enabled:
-                    self.sample_buffer(before, after)
+                sampled_ok = False
+                if self.contact_enabled and self.source_stream is not None:
+                    sampled_ok = self.sample_buffer(before, after)
+                if sampled_ok:
+                    n_dedup = len(self._deferred_callback_rows)
+                    if n_dedup:
+                        self.totals['callback']['deduped_to_source_buffer'] += n_dedup
+                        self.action_filter_counts['deduped_to_source_buffer'] += n_dedup
+                        self._deferred_callback_rows.clear()
+                else:
+                    self._flush_deferred_callbacks()
+                self._defer_non_robot_callback = False
                 self.sample()
+            else:
+                self._flush_deferred_callbacks()
+                self._defer_non_robot_callback = False
             return result
         session.environment.sim_step = traced_step
 
+    def _sdf_path(self, raw_id):
+        if isinstance(raw_id, str):
+            return raw_id
+        cache = getattr(self, '_path_cache', None)
+        if cache is None:
+            cache = self._path_cache = {}
+        found = cache.get(raw_id)
+        if found is None:
+            from pxr import PhysicsSchemaTools
+            found = str(PhysicsSchemaTools.intToSdfPath(raw_id))
+            cache[raw_id] = found
+        return found
+
+    def _flush_deferred_callbacks(self):
+        pending = getattr(self, '_deferred_callback_rows', None)
+        if not pending:
+            return
+        counts = self.totals['callback']
+        act_counts = getattr(self, 'action_filter_counts', None)
+        for row in pending:
+            _tag(row, 'contact_report')
+            self.stream.write(json.dumps(row, allow_nan=False)+'\n')
+            counts['retained'] += 1
+            if act_counts is not None:
+                act_counts['retained'] += 1
+        pending.clear()
+
     def _record_reports(self, headers, data, *, source_step=None):
-        from pxr import PhysicsSchemaTools
         direct = source_step is not None
         method = 'current_step_buffer' if direct else 'callback'
         stream = self.source_stream if direct else self.stream
         counts = self.totals[method]
+        act_counts = getattr(self, 'action_filter_counts', None)
         counts['headers_seen'] += len(headers)
+        if act_counts is not None:
+            act_counts['headers_seen'] += len(headers)
         clock = self.session._clock()
-        self.windows.setdefault(method, [clock, clock])[1] = clock
-        context = self.context or ({} if direct else self.last_context) or {}
+        if hasattr(self, 'windows'):
+            self.windows.setdefault(method, [clock, clock])[1] = clock
+        context = self.context or ({} if direct else getattr(self, 'last_context', None)) or {}
+        distractors = getattr(self, 'distractor_paths', ())
+        defer_non_robot = (not direct) and bool(getattr(self, '_defer_non_robot_callback', False))
         for h in headers:
-            actor0, actor1 = (str(PhysicsSchemaTools.intToSdfPath(x)) for x in (h.actor0, h.actor1))
-            if not retain_pair(self.task, (actor0, actor1)):
+            actor0, actor1 = self._sdf_path(h.actor0), self._sdf_path(h.actor1)
+            if not retain_pair(self.task, (actor0, actor1), distractor_paths=distractors):
                 counts['filtered'] += 1
+                if act_counts is not None:
+                    act_counts['filtered'] += 1
+                continue
+            robot_involved = is_robot_pair((actor0, actor1))
+            if not robot_involved and not _raw_contacts_interact(data, h.contact_data_offset, h.num_contact_data):
+                counts['dropped_speculative_zero_impulse'] += 1
+                if act_counts is not None:
+                    act_counts['dropped_speculative_zero_impulse'] += 1
                 continue
             row = {'kind': 'contact', 'source': method, 'actor0': actor0, 'actor1': actor1,
-                   'collider0': str(PhysicsSchemaTools.intToSdfPath(h.collider0)),
-                   'collider1': str(PhysicsSchemaTools.intToSdfPath(h.collider1)),
+                   'collider0': self._sdf_path(h.collider0),
+                   'collider1': self._sdf_path(h.collider1),
                    'action_id': context.get('action_id'), 'contact_event_physics_step': source_step,
                    'contacts': []}
             if direct:
@@ -261,10 +408,15 @@ class DriveDiagnostics:
                 separation = getattr(c, 'separation', None)
                 row['contacts'].append({'separation_m': float(separation) if separation is not None and np.isfinite(separation) else None,
                                         'impulse': list(c.impulse), 'normal': list(c.normal), 'position': list(c.position)})
+            if defer_non_robot and not robot_involved:
+                self._deferred_callback_rows.append(row)
+                continue
             _tag(row, 'source_contact' if direct else 'contact_report')
             stream.write(json.dumps(row, allow_nan=False)+'\n')
             counts['retained'] += 1
-            if not direct and self.context:
+            if act_counts is not None:
+                act_counts['retained'] += 1
+            if not direct and self.context and robot_involved:
                 self.contacts.append(row)
 
     def on_contacts(self, headers, data):
@@ -298,6 +450,7 @@ class DriveDiagnostics:
         marker = {'kind': 'source_sample', 'physics_step': after, 'previous_step': before,
                   'available': reason is None, 'missing_reason': reason}
         self.source_stream.write(json.dumps(marker)+'\n')
+        return reason is None
 
     def sample(self):
         try:
@@ -350,6 +503,17 @@ class DriveDiagnostics:
         samples = [s for s in self.samples if s['action_id']==aid]
         contacts = [c for c in self.contacts if c['action_id']==aid]
         diagnosis = explain(value, samples, contacts, contact_available=self.subscription is not None)
+        act_counts = getattr(self, 'action_filter_counts', None)
+        if act_counts is not None:
+            diagnosis['contact_filter'] = {
+                'headers_seen': int(act_counts.get('headers_seen', 0)),
+                'retained': int(act_counts.get('retained', 0)),
+                'filtered': int(act_counts.get('filtered', 0)),
+                'dropped_speculative_zero_impulse': int(act_counts.get('dropped_speculative_zero_impulse', 0)),
+                'deduped_to_source_buffer': int(act_counts.get('deduped_to_source_buffer', 0)),
+            }
+            act_counts.clear()
+            act_counts.update(headers_seen=0, retained=0, filtered=0, dropped_speculative_zero_impulse=0, deduped_to_source_buffer=0)
         diagnosis['recorder_errors'] = self.errors; _tag(diagnosis, 'stop_diagnosis')
         with (self.root/'actions.jsonl').open('a') as stream:
             stream.write(json.dumps(diagnosis)+'\n')
@@ -364,6 +528,7 @@ class DriveDiagnostics:
     def close(self):
         if self.closed:return
         self.closed = True
+        self._flush_deferred_callbacks()
         subscribed = self.subscription is not None
         self.subscription = None
         self.stream.close()
@@ -374,16 +539,29 @@ class DriveDiagnostics:
             'complete': not self.errors, 'private_only': True}, indent=2))
 
     def write_coverage(self, state, subscribed):
+        cb = self.totals.get('callback', {})
+        sb = self.totals.get('current_step_buffer', {})
         coverage = {
             'task': self.task, 'private_only': True, 'callback_subscribed': subscribed,
             'state': state if self.contact_enabled else 'not_collected',
             'missing_reason': None if self.contact_enabled else 'contact_diagnostics_disabled',
-            'scope': 'robot and every contact involving task subjects' if self.task in SUBJECT_PATHS else 'all subscribed pairs',
+            'scope': ('robot and every physically interacting contact involving task subjects'
+                      if self.task in SUBJECT_PATHS else
+                      'robot and every physically interacting contact involving non-distractor scene objects'),
             'subject_path_components': SUBJECT_PATHS.get(self.task),
+            'speculative_separation_threshold_m': SPECULATIVE_SEPARATION_M,
+            'distractor_paths_excluded': len(getattr(self, 'distractor_paths', ())),
             'capture_after': 'diagnostics attached after environment initialization',
             'source_scope': 'independent get_contact_report() read after each single native physics step of an active action',
-            'callback_scope': 'all deliveries after subscription; callback header has no source index',
+            'callback_scope': 'robot contacts on every delivery; non-robot contacts written to physics.jsonl.gz only when source buffer is inactive or unavailable on that step',
             'clock_bounds_by_channel': self.windows, 'counts': self.totals,
+            'contact_filter': {
+                'headers_seen': int(cb.get('headers_seen', 0) + sb.get('headers_seen', 0)),
+                'retained': int(cb.get('retained', 0) + sb.get('retained', 0)),
+                'filtered': int(cb.get('filtered', 0) + sb.get('filtered', 0)),
+                'dropped_speculative_zero_impulse': int(cb.get('dropped_speculative_zero_impulse', 0) + sb.get('dropped_speculative_zero_impulse', 0)),
+                'deduped_to_source_buffer': int(cb.get('deduped_to_source_buffer', 0)),
+            },
             'source_archive': 'source-contacts.jsonl.gz' if self.contact_enabled else None,
         }
         atomic_write_text(self.root/'contact-coverage.json', json.dumps(coverage, indent=2), mode=0o600)

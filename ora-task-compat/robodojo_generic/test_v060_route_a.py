@@ -893,3 +893,189 @@ def test_common_gripper_dispatch_in_both_skill_packages(tmp_path, monkeypatch):
         tools._invoke_policy('set_gripper', close_left)
         assert not tools._invoke_policy('set_gripper', close_left).get('no_op')
         assert len(robot.calls) == 5
+
+
+def test_v061_harness_version_and_atomic_text_alignments(tmp_path, monkeypatch):
+    import composite_tools
+    import formal_tools
+    import launch_formal
+    import program_tools
+    import prompt_mode
+
+    assert (ROOT / 'work/HARNESS_VERSION').read_text() == '0.6.1\n'
+    assert launch_formal.HARNESS_RELEASE == '0.6.1'
+
+    old_clean = prompt_mode.CLEAN
+    try:
+        prompt_mode.CLEAN = False
+        def_at = program_tools.definitions(formal_tools.definition, atomic=True)[0]['description']
+        def_leg = program_tools.definitions(formal_tools.definition, atomic=False)[0]['description']
+        assert 'check execution_status before continuing' in def_at
+        assert 'reached / grip_state' not in def_at
+        assert 'check execution_status / reached / grip_state before continuing' in def_leg
+
+        note_prog_at = program_tools.notes(atomic=True)
+        note_prog_leg = program_tools.notes(atomic=False)
+        assert '(ok, execution_status, failure_code, action_state): primitive tools' in note_prog_at
+        assert 'reached, grip_state, gripper_opened, retreated, remaining_m' not in note_prog_at
+        assert '(ok, execution_status, failure_code, action_state, reached, grip_state, gripper_opened, retreated, remaining_m ...): primitive tools' in note_prog_leg
+
+        note_comp_at = composite_tools.notes({'end_turn'}, line=True, atomic=True)
+        assert 'Repeating an identical gripper command with no motion in between is a no_op.' in note_comp_at
+
+        tools_at, _, _, _ = _fake_task_tools_env(tmp_path / 'at', monkeypatch, skill_mode='atomic')
+        rp_def = next(d for d in tools_at.definitions() if d['name'] == 'run_program')
+        assert 'check execution_status before continuing' in rp_def['description']
+    finally:
+        prompt_mode.CLEAN = old_clean
+
+
+def test_atomic_and_legacy_composite_shared_primitive_parity(tmp_path, monkeypatch):
+    import composite_tools
+    import formal_worker
+    import round_rules
+
+    # Verify formal_worker wires guard_obj across composite and primitives.
+    worker_src = Path(formal_worker.__file__).read_text()
+    assert "getattr(tools,'composite',None) or getattr(tools,'primitives',None)" in worker_src
+
+    results = {}
+    for mode in ('atomic', 'legacy_composite'):
+        tools, pub, session, publish_calls = _fake_task_tools_env(
+            tmp_path / mode, monkeypatch, skill_mode=mode, scripted=True,
+        )
+        guard_obj = getattr(tools, 'composite', None) or getattr(tools, 'primitives', None)
+        assert guard_obj is not None
+
+        # (b) reach_map per-state cache + cap (REACH_PER_STATE_FAST=24 with line_motion=True) + reset on physical motion.
+        rm_calls = []
+        orig_inner = tools._invoke_inner
+
+        def rm_args(idx):
+            return {
+                'arm': 'left', 'x_range_m': [-0.2, -0.1], 'y_range_m': [0.0, 0.1],
+                'fingertip_z_m': round(0.8 + idx * 0.001, 4), 'step_m': 0.05,
+            }
+
+        def tracked_inner(name, args, _orig=orig_inner, _rm=rm_calls):
+            if name == 'reach_map':
+                _rm.append(args)
+                return {'queried_z': args['fingertip_z_m'], 'admitted': True}
+            return _orig(name, args)
+
+        monkeypatch.setattr(tools, '_invoke_inner', tracked_inner)
+        r_first = tools.invoke('reach_map', rm_args(1))
+        r_cached = tools.invoke('reach_map', rm_args(1))
+        assert not r_first.get('cached') and r_cached.get('cached') is True
+        assert len(rm_calls) == 1
+        for idx in range(2, composite_tools.REACH_PER_STATE_FAST + 1):
+            assert not tools.invoke('reach_map', rm_args(idx)).get('refused')
+        r_capped = tools.invoke('reach_map', rm_args(99))
+        assert r_capped.get('refused') is True
+        tools.invoke('wait_ticks', {'ticks': 1})
+        assert not tools.invoke('reach_map', rm_args(99)).get('refused')
+
+        # (c) recover_pose self-collision detour + multi-window continuation + recover_cost.
+        goal_calls = []
+        session.backend._ee['left']['arm_joint_qpos'] = [0.5, 0.0, 0.0, 0.0, 0.0, 1.2]
+        session.backend.home = lambda arm: {
+            'joints': [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            'pose': [-0.2, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0],
+        }
+        session.backend.budget = lambda: types.SimpleNamespace(ticks_left=100)
+        session.backend.motion.set_goal_joints = lambda arm, g: goal_calls.append(('set', arm, list(g)))
+        session.backend.motion.clear_goal_joints = lambda arm: goal_calls.append(('clear', arm))
+        session.backend.kinematics = lambda: types.SimpleNamespace(
+            base_origin=lambda arm: [0.0, 0.0, 0.76],
+            measured_joints=lambda arm: [0.5, 0.0, 0.0, 0.0, 0.0, 1.2],
+            path_screen=lambda arm: (
+                lambda q0, q1: {'status': 'blocked', 'limiting_pair': 'link3-link5', 'min_clearance_m': -0.002},
+                None,
+            ),
+        )
+        rec_windows = {'n': 0}
+
+        def recover_inner(name, args, _orig=orig_inner, _rw=rec_windows):
+            if name == 'recover_pose':
+                _rw['n'] += 1
+                code = 'native_action_budget_exhausted' if _rw['n'] < 3 else None
+                status_str = 'not_reached' if code else 'reached'
+                return {'action_result': {
+                    'action_id': f'rec-{_rw["n"]}', 'state': 'completed', 'executed_physics_steps': 5,
+                    'result': {'execution_status': status_str, 'failure_code': code},
+                }}
+            return _orig(name, args)
+
+        monkeypatch.setattr(tools, '_invoke_inner', recover_inner)
+        rec_out = tools.invoke('recover_pose', {'targets': {'left': 'home'}})
+        assert rec_out['recover_windows'] == 3
+        assert 'left' in rec_out['wrist_detour_before_recover']
+        assert rec_out['recover_cost']['ticks_left_before'] == 100
+        assert ('set', 'left', [0.0] * 6) in goal_calls and ('clear', 'left') in goal_calls
+
+        # (d) & (e) move_to / move_pose interrupt_round + round_rules.skip_reason + short-step degrade fallback.
+        def line_partial_inner(name, args, _orig=orig_inner):
+            if name == 'move_to':
+                return {'action_result': {
+                    'action_id': 'mv-1', 'state': 'completed', 'executed_physics_steps': 4,
+                    'result': {
+                        'execution_status': 'not_reached',
+                        'failure_code': 'line_partial:self_collision_path',
+                        'arms': {'left': {'pose_error': {'translation_m': 0.025, 'orientation_rad': 0.01}}},
+                        'line_motion': {'executed': {'stream_fraction': 0.5}},
+                    },
+                }}
+            return _orig(name, args)
+
+        monkeypatch.setattr(tools, '_invoke_inner', line_partial_inner)
+        guard_obj.interrupt_round = None
+        tools.invoke('move_to', {'targets': {'left': {'position_m': [-0.15, 0.0, 1.0]}}})
+        assert guard_obj.interrupt_round and guard_obj.interrupt_round.startswith('move_to stopped part-way')
+        assert round_rules.skip_reason('move_pose', guard_obj.interrupt_round, False) is not None
+        assert round_rules.skip_reason('finish_episode', guard_obj.interrupt_round, False) is not None
+        assert round_rules.skip_reason('observe', guard_obj.interrupt_round, False) is None
+
+        # Short-step degrade fallback on pure world translation <= 0.12 m when planning fails before moving.
+        degrade_attempts = []
+
+        def degrade_inner(name, args, _orig=orig_inner, _da=degrade_attempts):
+            if name == 'move_to':
+                _da.append(args['targets']['left']['position_m'])
+                if len(_da) == 1:
+                    return {'action_result': {
+                        'action_id': 'mv-d1', 'state': 'completed', 'executed_physics_steps': 0,
+                        'result': {'execution_status': 'planner_failed', 'failure_code': 'ik_failed'},
+                    }}
+                return {'action_result': {
+                    'action_id': 'mv-d2', 'state': 'completed', 'executed_physics_steps': 5,
+                    'result': {'execution_status': 'reached'},
+                }}
+            return _orig(name, args)
+
+        monkeypatch.setattr(tools, '_invoke_inner', degrade_inner)
+        guard_obj.interrupt_round = None
+        deg_out = tools.invoke('move_to', {'targets': {'left': {'position_m': [-0.12, 0.0, 1.0]}}})
+        assert deg_out['auto_degraded']['applied_fraction'] == 0.66
+        assert guard_obj.interrupt_round == 'move_to was shortened to 66% of the requested displacement'
+
+        # (f) end_turn inside run_program (_lazy_publish_depth == 1) flushes lazy publish before reading observation_id.
+        monkeypatch.setattr(tools, '_invoke_inner', orig_inner)
+        pub_before = len(publish_calls)
+        obs_before = pub.current['observation_id']
+        prog_out = tools.invoke('run_program', {
+            'purpose': 'verify end_turn flushes lazy publish inside program and clears interrupt_round',
+            'source': "r = call('end_turn', {'max_ticks': 60})\nresult = {'et_obs': r['observation_id']}",
+        })
+        assert prog_out['termination'] == 'completed', prog_out
+        assert len(publish_calls) == pub_before + 1
+        assert prog_out['result']['et_obs'] != obs_before
+        assert prog_out['result']['et_obs'] == pub.current['observation_id']
+        assert guard_obj.interrupt_round is None
+
+        results[mode] = {
+            'recover_windows': rec_out['recover_windows'],
+            'detour_pair': rec_out['wrist_detour_before_recover']['left']['limiting_pair'],
+            'degraded_fraction': deg_out['auto_degraded']['applied_fraction'],
+        }
+
+    assert results['atomic'] == results['legacy_composite']

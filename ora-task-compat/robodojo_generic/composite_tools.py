@@ -101,7 +101,8 @@ def is_composite(config):
 def notes(names, line=False, atomic=False):
     """Policy-manual paragraph describing exactly the active tool behaviours."""
     if atomic:
-        parts = ['Action results are returned directly; action_query and action_cancel are not provided.']
+        parts = ['Action results are returned directly; action_query and action_cancel are not provided.',
+                 'Repeating an identical gripper command with no motion in between is a no_op.']
         if 'end_turn' in names:
             parts.append('end_turn returns both arms home and advances physics until the scripted opponent finishes its move.')
         return ' '.join(parts)
@@ -221,20 +222,31 @@ def planning_failure(code):
 
 
 class PrimitiveDispatch:
-    """Shared state for repeated gripper commands in both skill packages."""
+    """Shared primitive dispatch across atomic and legacy_composite skill modes."""
     def __init__(self, tools):
         self.t = tools
         self.s = tools.session
+        self.p = getattr(tools, 'profile', None) or {}
         self.gen = 0
         self.last_grip = {}
+        self.reach_cache = {}
+        self.reach_count = 0
+        self.line = bool(tools.session.config.get('line_motion'))
+        self.interrupt_round = None  # set when the rest of a round should not run open-loop
 
+    # -- bookkeeping ---------------------------------------------------------
     def bump(self):
         self.gen += 1
+        self.reach_cache.clear()
+        self.reach_count = 0
 
-    def invoke(self, name, arguments):
-        if name == 'set_gripper':
-            return self.set_gripper(arguments)
-        return self.raw(name, arguments)
+    def _lazy(self):
+        return self.t.lazy_publish() if hasattr(self.t, 'lazy_publish') else nullcontext()
+
+    def _obs_id(self):
+        if getattr(self.t, '_lazy_publish_depth', 0) == 1 and getattr(self.t, '_lazy_dirty', False) and hasattr(self.t, '_flush_lazy_publish'):
+            self.t._flush_lazy_publish()
+        return self.t.publisher.current['observation_id']
 
     def ee(self, arm):
         return self.s.backend.proprioception()['end_effectors'][arm]
@@ -261,6 +273,16 @@ class PrimitiveDispatch:
                     if value and (confirmed or value != 'open'): self.last_grip[arm] = (value, self.gen)
         return out
 
+    def stage(self, stages, label, name, args):
+        try:
+            st = status(self.raw(name, args))
+        except Exception as exc:
+            st = {'action_id': None, 'execution_status': 'refused', 'failure_code': str(getattr(exc, 'code', type(exc).__name__)),
+                  'physics_steps': 0}
+        stages.append({'stage': label, **st})
+        return st
+
+    # -- shared primitive wrappers -------------------------------------------
     def set_gripper(self, args):
         targets = {k: v for k, v in (args.get('targets') or {}).items() if v}
         fresh = {k: v for k, v in targets.items() if self.last_grip.get(k) != (v, self.gen)}
@@ -271,74 +293,6 @@ class PrimitiveDispatch:
                     'physics_advanced': False}
         return self.raw('set_gripper', dict(args, targets=fresh) if fresh != targets else args)
 
-
-class Composite(PrimitiveDispatch):
-    def __init__(self, tools):
-        super().__init__(tools)
-        self.p = tools.profile
-        self.reach_cache = {}; self.reach_count = 0
-        self.line = bool(tools.session.config.get('line_motion'))
-        self.interrupt_round = None  # set when the rest of a round should not run open-loop
-
-    # -- bookkeeping ---------------------------------------------------------
-    def bump(self):
-        self.gen += 1; self.reach_cache.clear(); self.reach_count = 0
-
-    def _lazy(self):
-        return self.t.lazy_publish() if hasattr(self.t, 'lazy_publish') else nullcontext()
-
-    def _obs_id(self):
-        if getattr(self.t, '_lazy_publish_depth', 0) == 1 and getattr(self.t, '_lazy_dirty', False) and hasattr(self.t, '_flush_lazy_publish'):
-            self.t._flush_lazy_publish()
-        return self.t.publisher.current['observation_id']
-
-    def _elbow_hull_clearance_m(self, arm):
-        """Query link3/link5 convex-hull clearance via backend kinematics; None when unsupported."""
-        try:
-            kin = self.s.backend.kinematics()
-            model = kin.self_model(arm)
-            hull_fn = getattr(model, '_hull_clearance', None)
-            if callable(hull_fn):
-                q = kin.measured_joints(arm)
-                return float(hull_fn(tuple(float(v) for v in q)))
-        except Exception:
-            return None
-        return None
-
-    def _finger_excess_m(self, arm):
-        """Return finger excess over latched drive target in metres if reported, else None."""
-        g = self.p['gripper']
-        top = g.get('finger_joint_range_m')
-        span = 2 * float(top[1]) if top else None
-        e = self.ee(arm)
-        fb = e.get('gripper_feedback') or {}
-        direct = e.get('finger_excess_over_drive_target_m')
-        if direct is None:
-            direct = fb.get('finger_excess_over_drive_target_m')
-        if direct is None:
-            cur = getattr(self.t.publisher, 'current', None)
-            cf = (cur.get('controller_feedback') or {}) if isinstance(cur, dict) else {}
-            arm_cf = cf.get(arm) if isinstance(cf.get(arm), dict) else cf
-            if isinstance(arm_cf, dict):
-                direct = arm_cf.get('finger_excess_over_drive_target_m')
-        if isinstance(direct, (int, float)) and not isinstance(direct, bool):
-            return float(direct)
-        drive = fb.get('drive_target_opening_normalized')
-        measured = fb.get('measured_opening_normalized', e.get('gripper'))
-        if span is not None and drive is not None and measured is not None:
-            return (float(measured) - float(drive)) * span
-        return None
-
-    def stage(self, stages, label, name, args):
-        try:
-            st = status(self.raw(name, args))
-        except Exception as exc:
-            st = {'action_id': None, 'execution_status': 'refused', 'failure_code': str(getattr(exc, 'code', type(exc).__name__)),
-                  'physics_steps': 0}
-        stages.append({'stage': label, **st})
-        return st
-
-    # -- wrappers around existing tools --------------------------------------
     def reach_map(self, args):
         key = json.dumps(args, sort_keys=True)
         if key in self.reach_cache:
@@ -424,7 +378,8 @@ class Composite(PrimitiveDispatch):
         try:
             travel = {}
             for arm, target in (args.get('targets') or {}).items():
-                home = (self.s.backend.home(arm) or {}).get('joints') if target == 'home' else None
+                home_fn = getattr(self.s.backend, 'home', None)
+                home = (home_fn(arm) or {}).get('joints') if (target == 'home' and callable(home_fn)) else None
                 now = self.ee(arm).get('arm_joint_qpos')
                 if home is None or now is None: continue
                 travel[arm] = max(abs(float(a) - float(b)) for a, b in zip(now, home))
@@ -448,12 +403,17 @@ class Composite(PrimitiveDispatch):
     def clear_way_home(self, args):
         """recover_pose drives one straight joint line. When the robot's own screen refuses that line (wrist against forearm),
         go to the stored joints by the forearm-roll detour first; the stock recovery then only confirms arrival (v0.4.4)."""
-        backend = self.s.backend; done = {}
+        backend = self.s.backend
+        home_fn = getattr(backend, 'home', None)
+        if not callable(home_fn):
+            return None
+        clear_fn = getattr(getattr(backend, 'motion', None), 'clear_goal_joints', None)
+        done = {}
         for arm, target in (args.get('targets') or {}).items():
             try:
-                home = backend.home(arm) if target == 'home' else None   # T2 step 9: the stored start state, from the backend
+                home = home_fn(arm) if target == 'home' else None   # T2 step 9: the stored start state, from the backend
                 if home is None: continue
-                kin = backend.kinematics()                              # T2 step 10: robot-only screen through the handle
+                kin = backend.kinematics()                          # T2 step 10: robot-only screen through the handle
                 goal = [float(v) for v in home['joints']]; pose = [float(v) for v in home['pose']]
                 now = [float(v) for v in kin.measured_joints(arm)]
                 if max(abs(a - b) for a, b in zip(now, goal)) < .02: continue
@@ -471,7 +431,8 @@ class Composite(PrimitiveDispatch):
             except Exception as exc:
                 done[arm] = {'error': repr(exc)[:200]}
             finally:
-                backend.motion.clear_goal_joints(arm)
+                if callable(clear_fn):
+                    clear_fn(arm)
         return done or None
 
     def degradable(self, name, args):
@@ -498,6 +459,62 @@ class Composite(PrimitiveDispatch):
         else:
             tgt['translation_m'] = (np.array(tgt['translation_m'], float)*f).round(5).tolist()
         return dict(args, targets={arm: tgt})
+
+    def end_turn(self, a):
+        with self._lazy():
+            out = run_end_turn(self.t, a, raw_fn=self.raw, stage_fn=self.stage)
+        out['observation_id'] = self._obs_id()
+        return out
+
+    def invoke(self, name, arguments):
+        if name == 'reach_map': return self.reach_map(arguments)
+        if name == 'set_gripper': return self.set_gripper(arguments)
+        if name in ('move_pose', 'move_to'): return self.move(name, arguments)
+        if name == 'recover_pose': return self.recover(arguments)
+        if name == 'end_turn': return self.t.project(self.end_turn(arguments))
+        return self.raw(name, arguments)
+
+
+class Composite(PrimitiveDispatch):
+    def __init__(self, tools):
+        super().__init__(tools)
+
+    def _elbow_hull_clearance_m(self, arm):
+        """Query link3/link5 convex-hull clearance via backend kinematics; None when unsupported."""
+        try:
+            kin = self.s.backend.kinematics()
+            model = kin.self_model(arm)
+            hull_fn = getattr(model, '_hull_clearance', None)
+            if callable(hull_fn):
+                q = kin.measured_joints(arm)
+                return float(hull_fn(tuple(float(v) for v in q)))
+        except Exception:
+            return None
+        return None
+
+    def _finger_excess_m(self, arm):
+        """Return finger excess over latched drive target in metres if reported, else None."""
+        g = self.p['gripper']
+        top = g.get('finger_joint_range_m')
+        span = 2 * float(top[1]) if top else None
+        e = self.ee(arm)
+        fb = e.get('gripper_feedback') or {}
+        direct = e.get('finger_excess_over_drive_target_m')
+        if direct is None:
+            direct = fb.get('finger_excess_over_drive_target_m')
+        if direct is None:
+            cur = getattr(self.t.publisher, 'current', None)
+            cf = (cur.get('controller_feedback') or {}) if isinstance(cur, dict) else {}
+            arm_cf = cf.get(arm) if isinstance(cf.get(arm), dict) else cf
+            if isinstance(arm_cf, dict):
+                direct = arm_cf.get('finger_excess_over_drive_target_m')
+        if isinstance(direct, (int, float)) and not isinstance(direct, bool):
+            return float(direct)
+        drive = fb.get('drive_target_opening_normalized')
+        measured = fb.get('measured_opening_normalized', e.get('gripper'))
+        if span is not None and drive is not None and measured is not None:
+            return (float(measured) - float(drive)) * span
+        return None
 
     def offered(self, name):
         """Whether this run's tool list has the tool (texts name a tool only when the policy can call it)."""
@@ -818,20 +835,10 @@ class Composite(PrimitiveDispatch):
         g = self.p['gripper']; top = g.get('finger_joint_range_m')
         return bool(after - before >= float(g.get('open_confirm_gain_m', OPEN_CONFIRM_GAIN_M)) or (top and after >= .9*2*float(top[1])))
 
-    def end_turn(self, a):
-        with self._lazy():
-            out = run_end_turn(self.t, a, raw_fn=self.raw, stage_fn=self.stage)
-        out['observation_id'] = self._obs_id()
-        return out
-
     # -- dispatch ----------------------------------------------------------------
     def invoke(self, name, arguments):
-        if name == 'reach_map': return self.reach_map(arguments)
-        if name == 'set_gripper': return self.set_gripper(arguments)
-        if name in ('move_pose', 'move_to'): return self.move(name, arguments)
-        if name == 'recover_pose': return self.recover(arguments)
         if name in COMPOSITES: return self.t.project(getattr(self, name)(arguments))
-        return self.raw(name, arguments)
+        return super().invoke(name, arguments)
 
 
 def run_end_turn(tools, a, *, raw_fn=None, stage_fn=None):
@@ -856,6 +863,8 @@ def run_end_turn(tools, a, *, raw_fn=None, stage_fn=None):
             n = min(20, max_ticks - used)
             raw_call('wait_ticks', {'ticks': n}); used += n
             started = started or turns() > t0
+    if getattr(tools, '_lazy_publish_depth', 0) == 1 and getattr(tools, '_lazy_dirty', False) and hasattr(tools, '_flush_lazy_publish'):
+        tools._flush_lazy_publish()
     obs_id = tools.publisher.current['observation_id']
     return {'stages': stages, 'ticks_advanced': used, 'opponent_moved': started, 'opponent_queue_empty': queue() == 0,
             'observation_id': obs_id}

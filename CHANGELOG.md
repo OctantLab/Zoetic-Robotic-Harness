@@ -1,10 +1,33 @@
 # 排演场 (Rehearsal Stage / Zoetic) harness — changelog
 
-## 2026-11-30 · 路线 A 双轨修复分支
+## v0.6.1 — 2026-11-30 (路线 A 双轨收口：22 任务接触记录去重消胀、`atomic` 共用原子原语层统一、版本号区分)
 
-- M09 机器人适配、M11 宿主私有评估与诊断。叠块、叠碗、投币和木琴保留任务物体与各接触方的 PhysX 报告，同时记录回调投递时钟和独立当前步缓冲。宿主清单记录筛选数量、采样时段、缺测和关闭状态。新叠块评估优先读完整的源步档案，旧档只按可取得的投递时钟复算。评分前刷新物体和夹爪轨迹。
-- M05 工具层。两套技能包共用重复夹爪指令的处理，已执行的相同指令在中间没有运动时返回实测读数。未完成的张爪仍可重试。
-- M12 无模型检查与台架、M13 审计与存储。扫描前关闭诊断压缩流，按块校验归档。私有阳性对照读取失败会导致检查失败。
+本次更新完成 Zoetic 路线 A（`v0.6.1`）的收口修复，适用于仅传感器模式、空间坐标开放模式、全信息可行性测试及无操作建议模式下的每一次任务运行、每一轮分析执行与每一次单一请求记录：
+
+- **M01 运行管理（`HARNESS_VERSION`、`robodojo_generic/launch_formal.py`）**：
+  - 将 `work/HARNESS_VERSION` 升至 `0.6.1`，与 `06643ef`（`0.6.0`）的任务运行记录明确区分，避免触发 M11 `robodojo_generic/stack_evaluation.py` 针对 `harness_release == "0.6.0"` 缺失非机械臂接触记录的拒绝分支。
+
+- **M09 机器人适配、M10 仿真后端、M11 宿主私有评估与诊断（`ora-b601-pickup/drive_diagnostics.py`、`robodojo_generic/stack_evaluation.py`、`robodojo_generic/backend_isaac.py`、`robodojo_generic/formal_execution.py`）**：
+  - 保留源步接触归档（`source-contacts.jsonl.gz`，按每仿真步独立读取 `get_contact_report()`）与回调投递时钟记录，并在离线评分前刷新物体与夹爪轨迹流；`stack_evaluation.py` 优先读取完整的 `source-contacts.jsonl.gz` 源步档案。
+  - 扩展 `ora-b601-pickup/drive_diagnostics.py` 的 `SUBJECT_PATHS` 覆盖全部带明确目标路径前缀的任务变体（新增 `stack_blocks_random`、`stack_blocks_by_language`、`stack_bowls_random`、`classify_objects`、`insert_tubes`、`hang_mugs`、`hang_mugs_random`、`push_T`，保留原有的 `stack_blocks`、`stack_bowls`、`deposit_coin`、`play_Xylophone`）；对其余任务及多网格场景（如 `fasten_screws`），自动剔除未标注标签的背景/干扰物与静态台面之间的噪声对，保留全部机械臂接触对以及存在真实物理相互作用（`any(impulse != 0)` 或 `min_separation_m <= 0.0015`）的非机械臂接触对，丢弃零冲量远距宽相推测接触对（`impulse == [0, 0, 0]` 且 `separation_m > 0.0015`），并在宿主私有回执诊断与 `contact-coverage.json` 的 `contact_filter` 统计中同时记录 `filtered`、`dropped_speculative_zero_impulse` 与 `deduped_to_source_buffer`。
+  - 消除 250 Hz 双流重复序列化：当当前步的同步缓冲 `source-contacts.jsonl.gz` 可用时，`physics.jsonl.gz` 仅保留机械臂相关接触记录（供动作停止诊断、`summarize.py`、`press_replay.py` 与 `private_marker.py` 读取），非机械臂物体间接触仅写入一次 `source-contacts.jsonl.gz`；仅在当前步 `sample_buffer` 未激活或不可用时自动回退写入 `physics.jsonl.gz`。
+
+- **M03 协调层、M05 工具层（`robodojo_generic/composite_tools.py`、`robodojo_generic/formal_tools.py`、`robodojo_generic/formal_worker.py`、`robodojo_generic/program_tools.py`、`tools/handwritten_advice.json`）**：
+  - 将全部共用原子工具包装逻辑统一收归 `PrimitiveDispatch`，使 `--skill-mode atomic` 与 `--skill-mode legacy_composite` 在所有共用工具上的宿主行为完全一致（`atomic` 模式仅撤下 `grasp_and_verify`、`carry_to`、`place_and_release`、`surface_pinch` 四个宿主组合工具并只读挂载 `/public/lib/skills.py`）：
+    1. `set_gripper`：无中间运动时重复相同指令返回实测 `no_op`（未完成的张爪仍正常重发）；
+    2. `reach_map`：同一状态下的查询缓存与单次状态查询上限（`REACH_PER_STATE_FAST` / `REACH_PER_STATE`）；
+    3. `recover_pose`：自碰撞前臂翻滚绕行（`clear_way_home`）、多窗口自动续跑（`RECOVER_WINDOWS = 3`）与步数消耗估算（`recover_cost`）；
+    4. `move_pose` / `move_to`：`line_*` 部分执行/受阻或规划失败时设置 `interrupt_round`，并在适用时执行短步长 `DEGRADE_FRACTIONS` 回退；
+    5. `formal_worker.py` 与 `program_tools.py`：统一通过 `getattr(tools, 'composite', None) or getattr(tools, 'primitives', None)` 接入 `interrupt_round`，使一轮分析执行中移动未达预期后照常跳过后续开环移动与过早的 `finish_episode`（`run_program` 内由模型自写程序自行决定，退出时清空）；
+    6. `end_turn`（`formal_tools.py` / `composite_tools.py`）：在 `run_program` 内调用 `end_turn`（`_lazy_publish_depth == 1`）时，先刷新延迟观测发布再读取 `observation_id`，与 `Composite.end_turn` 完全一致。
+  - 模型可见说明文字对齐（仅 `atomic` 模式生效，`legacy_composite` 模式原文一字未改，已获用户确认）：
+    1. M05 `robodojo_generic/program_tools.py`：`definitions(definition, atomic=True)` 中将 `"check execution_status / reached / grip_state before continuing"` 对齐为 `"check execution_status before continuing"`（同步更新 `tools/handwritten_advice.json` 登记项）；`notes(atomic=True)` 中将 `"(ok, execution_status, failure_code, action_state, reached, grip_state, gripper_opened, retreated, remaining_m ...): primitive tools..."` 对齐为 `"(ok, execution_status, failure_code, action_state): primitive tools..."`。
+    2. M05 `robodojo_generic/composite_tools.py`：`notes(..., atomic=True)` 中补充原文 `"Repeating an identical gripper command with no motion in between is a no_op."`。
+
+- **M12 无模型检查与台架、M13 审计与存储（`robodojo_generic/private_marker.py`、`robodojo_generic/formal_worker.py`）**：
+  - 扫描前关闭诊断压缩流并按分块流式核验归档完整性；宿主私有阳性对照文件读取失败时直接判检查不通过。
+
+说明：源码指纹已随上述修改更新；正式 CLI 资格证明、无模型机制检查与验收检查须在 `v0.6.1` 上经真实仿真器与原生 CLI 实测验证后生效。
 
 ## v0.6.0 — 2026-11-29 (性能优化、存储与记账规则修复、技能模式拆分、历史死代码归档)
 

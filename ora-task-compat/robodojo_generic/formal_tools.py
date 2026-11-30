@@ -136,6 +136,7 @@ class TaskTools:
             registry.add(truth_tools.definitions(definition),'harness',self._scene_truth)
             if session.config.get('scene_truth_todos'):registry.add(truth_tools.todos_definitions(definition),'harness',self._scene_truth_todos)
         self.composite=None
+        self.primitives=None
         if self.skill_mode=='atomic':
             import skills_lib
             from composite_tools import PrimitiveDispatch
@@ -148,7 +149,7 @@ class TaskTools:
                 registry.add([d for d in composite_tools.definitions(definition,True) if d['name']=='end_turn'],'composite',self._end_turn)
             if session.config.get('program_tool'):
                 import program_tools
-                registry.add(program_tools.definitions(definition),'program',self._run_program)
+                registry.add(program_tools.definitions(definition,atomic=True),'program',self._run_program)
         elif self.toolset=='composite':
             import composite_tools
             self.composite=composite_tools.Composite(self)
@@ -156,7 +157,7 @@ class TaskTools:
             registry.add(composite_tools.definitions(definition,session.backend.has('scripted_task_events')),'composite')   # T2 step 11
             if session.config.get('program_tool'):
                 import program_tools
-                registry.add(program_tools.definitions(definition),'program')
+                registry.add(program_tools.definitions(definition,atomic=False),'program')
         # A tool whose capability this backend does not have is not offered (T2 steps 13/15). On the simulator this only changes
         # an RGB-only run: align_plan reads depth and was still offered there until v0.4.27 although the manual said it was not.
         self.withdrawn=registry.withdraw_unavailable(session.backend.has)
@@ -288,12 +289,21 @@ class TaskTools:
 
     def _end_turn(self,name,arguments):
         import composite_tools
-        return self.project(composite_tools.run_end_turn(self,arguments,raw_fn=self.primitives.raw))
+        dispatch=self.primitives or self.composite
+        if dispatch is not None:
+            return self.project(dispatch.end_turn(arguments))
+        return self.project(composite_tools.run_end_turn(self,arguments))
 
     def _invoke_policy(self,name,arguments):
         """The composite tool set adds wrappers; composites themselves call _invoke_inner."""
         if self.skill_mode == 'atomic':
+            if self.toolset != 'composite':
+                return self._invoke_inner(name, arguments)
             self._checked(name, arguments)
+            if name == 'run_program':
+                return self._run_program(name, arguments)
+            if name in VISUAL_TOOLS and name != 'observe' and self._lazy_dirty:
+                self._flush_lazy_publish()
             return self.primitives.invoke(name, arguments)
         if self.composite is None:return self._invoke_inner(name,arguments)
         self._checked(name,arguments)

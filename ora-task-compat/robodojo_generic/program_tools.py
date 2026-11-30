@@ -113,7 +113,8 @@ except BaseException:
 '''
 
 
-def definitions(definition):
+def definitions(definition, atomic=False):
+    fields = 'execution_status' if atomic else 'execution_status / reached / grip_state'
     return [definition('run_program', 'Run a short Python program that calls your own tools in a loop, with no model round trip between the '
                        'calls. Inside the program: call(name, arguments) invokes one of your tools (any except run_program and finish_episode) '
                        'and returns the same result dict that tool would return to you; status(result) gives a uniform summary with an ok flag; log(text) keeps a line for the report; assign a JSON-'
@@ -122,7 +123,7 @@ def definitions(definition):
                        + guide('Use it for closed loops: step toward a pose until a measured value (finger positions, pose error) '
                                'satisfies your condition; retry a grasp with adjusted poses; pick, carry and place '
                                'several objects in sequence, checking each result before the next step. Tool results inside the program are exactly '
-                               'as reliable as when you call the tools yourself: check execution_status / reached / grip_state before continuing, '
+                               f'as reliable as when you call the tools yourself: check {fields} before continuing, '
                                'and stop the program (leave the loop) when a step fails. ')
                        + 'When a limit is reached the host ends the program: the next call() does not return'
                        + guide(', so keep `result` up to date as you go') + '. The program consumes simulation ticks and wall time like '
@@ -133,13 +134,15 @@ def definitions(definition):
 
 
 def notes(atomic=False):
+    status_fields = ('(ok, execution_status, failure_code, action_state)' if atomic else
+                     '(ok, execution_status, failure_code, action_state, reached, grip_state, gripper_opened, retreated, remaining_m ...)')
     composite_clause = ('' if atomic else
                         ', composite tools (grasp_and_verify, carry_to, place_and_release) report reached / grip_state / gripper_opened at top level')
     return ('run_program lets you send a whole closed-loop sequence in one round. '
             + guide('Typical pattern: r = call("move_pose", {...}); st = status(r); if not st["ok"]: stop and report st. ',
                     'Syntax: r = call("move_pose", {...}); st = status(r). ')
             + 'status(r) reads any tool result the same way '
-            '(ok, execution_status, failure_code, action_state, reached, grip_state, gripper_opened, retreated, remaining_m ...): primitive tools nest their outcome under '
+            + status_fields + ': primitive tools nest their outcome under '
             'action_result.result (an action the execution layer refused has no result there, only action_result.state "failed" and an error code; status reads that as not ok)'
             + composite_clause
             + ', and a repeated identical gripper command returns no_op with no action_result. A missing field reads as an empty value, not an error. '
@@ -327,7 +330,7 @@ def run_program(tools, arguments, pump=None):
     clock0 = tools.session.backend.physics_step()
     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
     proc._program_buffer = bytearray()
-    composite = getattr(tools, 'composite', None)
+    composite = getattr(tools, 'composite', None) or getattr(tools, 'primitives', None)
     lazy = tools.lazy_publish() if hasattr(tools, 'lazy_publish') else nullcontext()
     try:
         with lazy:

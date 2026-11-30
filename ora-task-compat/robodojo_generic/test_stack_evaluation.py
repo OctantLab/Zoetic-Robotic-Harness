@@ -81,18 +81,171 @@ def test_disabled_contact_archive_is_explicit(tmp_path):
 def test_contact_pairs_and_missing_source_step(tmp_path):
     from collections import Counter
     from io import StringIO
-    from drive_diagnostics import DriveDiagnostics, retain_pair
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'ora-b601-pickup'))
+    from drive_diagnostics import DriveDiagnostics, has_physical_interaction, retain_pair
     assert retain_pair('stack_blocks', ('/env/rigid/block/a', '/env/Table/top'))
+    assert retain_pair('stack_blocks_random', ('/env/rigid/block/a', '/env/Table/top'))
+    assert retain_pair('stack_blocks_by_language', ('/env/rigid/cube/a', '/env/Table/top'))
+    assert retain_pair('stack_bowls_random', ('/env/rigid/bowl/a', '/env/Table/top'))
+    assert retain_pair('classify_objects', ('/env/rigid/item_0', '/env/geometry/basket/b0'))
+    assert retain_pair('insert_tubes', ('/env/rigid/tube/t0', '/env/Table/top'))
+    assert retain_pair('hang_mugs', ('/env/rigid/mug/m0', '/env/Table/top'))
+    assert retain_pair('hang_mugs_random', ('/env/rigid/mug/m0', '/env/Table/top'))
+    assert retain_pair('push_T', ('/env/rigid/tee/t0', '/env/Table/top'))
     assert retain_pair('stack_blocks', ('/env/rigid/block/a', '/env/rigid/block/b'))
     assert retain_pair('deposit_coin', ('/env/rigid/coin/a', '/env/geometry/piggy_bank/b'))
     assert retain_pair('play_Xylophone', ('/env/rigid/mallet/a', '/env/geometry/xylophone/b'))
     assert not retain_pair('stack_blocks', ('/env/background/a', '/env/background/b'))
+    assert not retain_pair('stack_blocks_random', ('/env/rigid/distractor/a', '/env/Table/top'))
     assert retain_pair('stack_blocks', ('/env/robot0/link1', '/env/background/b'))
+    # Tasks outside SUBJECT_PATHS drop static/distractor-only pairs while keeping robot & subject interactions.
+    assert not retain_pair('fasten_screws', ('/env/background/prop', '/env/Table/top'))
+    assert not retain_pair('fasten_screws', ('/env/rigid/cup_prop', '/env/Table/top'), distractor_paths=('/env/rigid/cup_prop',))
+    assert retain_pair('fasten_screws', ('/env/rigid/screw/s0', '/env/rigid/cup_prop'), distractor_paths=('/env/rigid/cup_prop',))
+    assert retain_pair('fasten_screws', ('/env/rigid/screw/s0', '/env/articulation/board/link0'))
+    assert not has_physical_interaction([{'impulse': [0., 0., 0.], 'separation_m': 0.005}])
+    assert has_physical_interaction([{'impulse': [0., 0., 0.], 'separation_m': 0.0012}])
+    assert has_physical_interaction([{'impulse': [0., 0., 1e-4], 'separation_m': 0.010}])
     diag = DriveDiagnostics.__new__(DriveDiagnostics)
     diag.totals = {'current_step_buffer': Counter()}
     diag.interface = None
     diag.source_stream = StringIO()
-    diag.sample_buffer(10, 13)
-    diag.sample_buffer(13, 14)
+    assert diag.sample_buffer(10, 13) is False
+    assert diag.sample_buffer(13, 14) is False
     assert all(not item['available'] for item in map(json.loads, diag.source_stream.getvalue().splitlines()))
     assert diag.totals['current_step_buffer']['unavailable_steps'] == 2
+
+
+def test_single_copy_source_contacts_speculative_filter_and_private_marker(tmp_path, monkeypatch):
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'ora-b601-pickup'))
+    import drive_diagnostics as dd
+    import private_marker as pm
+
+    monkeypatch.setattr(dd, 'readback', lambda session: {'left': {'joint_names': []}})
+    paths = {name: f'/World/envs/env_0/rigid/block/{name}' for name in stack.TASK_LABELS['stack_blocks']}
+    a, b, c = list(paths)
+    distractor = '/World/envs/env_0/rigid/prop/mug_distractor'
+
+    clock = {'step': 0}
+    cur_report = {'headers': [], 'data': []}
+
+    class FakeInterface:
+        def __init__(self):
+            self.cb = None
+        def subscribe_contact_report_events(self, fn):
+            self.cb = fn
+            return 'sub-token'
+        def get_contact_report(self):
+            return cur_report['headers'], cur_report['data']
+
+    iface = FakeInterface()
+    fake_physx = SimpleNamespace(get_physx_simulation_interface=lambda: iface)
+    monkeypatch.setitem(sys.modules, 'omni', SimpleNamespace(physx=fake_physx))
+    monkeypatch.setitem(sys.modules, 'omni.physx', fake_physx)
+
+    def make_header(a0, a1, offset, count):
+        return SimpleNamespace(actor0=a0, actor1=a1, collider0=a0 + '/col', collider1=a1 + '/col',
+                               contact_data_offset=offset, num_contact_data=count)
+
+    def make_pt(imp, sep):
+        return SimpleNamespace(impulse=imp, separation=sep, normal=[0., 0., 1.], position=[0., 0., 0.8])
+
+    layout_records = [
+        *[{'label': k, 'prim_path': v} for k, v in paths.items()],
+        {'label': None, 'prim_path': distractor},
+    ]
+    lm = SimpleNamespace(object_records_by_type={'Rigid': SimpleNamespace(layout_records_by_env=[layout_records])})
+    def raw_sim_step(*args, **kwargs):
+        clock['step'] += 1
+        if iface.cb:
+            iface.cb(cur_report['headers'], cur_report['data'])
+
+    env = SimpleNamespace(
+        robot_manager=SimpleNamespace(robot_list=[], robot_key=[]),
+        scene_manager=SimpleNamespace(layout_manager=lm),
+        sim_step=raw_sim_step,
+    )
+    session = SimpleNamespace(
+        output_root=tmp_path,
+        config={'task': 'stack_blocks', 'contact_diagnostics': True},
+        robots={},
+        environment=env,
+        _clock=lambda: clock['step'],
+    )
+    (tmp_path / 'public').mkdir()
+    pm.enable(tmp_path)
+    try:
+        diag = dd.DriveDiagnostics(session)
+        assert diag.distractor_paths == (distractor,)
+        diag.context = {'action_id': 'act-stack', 'segment': 0}
+        diag.last_context = diag.context
+        with gzip.open(tmp_path / 'private-physics.jsonl.gz', 'wt') as poses:
+            for tick in range(1, 501):
+                pts = [
+                    make_pt([0., 0., 1.0], 0.0),       # 0: a on Table
+                    make_pt([0., 0., -1.0], 0.0002),   # 1: a supporting b
+                    make_pt([0., 0., 1.0], 0.0001),    # 2: c supported by b
+                    make_pt([0., 0., 0.0], 0.025),     # 3: speculative distant zero-impulse a <-> c
+                    make_pt([0., 0., 2.0], 0.0),       # 4: distractor on Table (filtered)
+                ]
+                hdrs = [
+                    make_header(paths[a], '/World/Table/top', 0, 1),
+                    make_header(paths[a], paths[b], 1, 1),
+                    make_header(paths[c], paths[b], 2, 1),
+                    make_header(paths[a], paths[c], 3, 1),
+                    make_header(distractor, '/World/Table/top', 4, 1),
+                ]
+                if tick == 5:
+                    pts.append(make_pt([0., 0., 0.2], 0.0))
+                    hdrs.append(make_header(paths[c], '/World/robot0/finger', 5, 1))
+                cur_report['headers'] = hdrs
+                cur_report['data'] = pts
+                env.sim_step()
+                poses.write(json.dumps({
+                    'step': tick,
+                    'robot': {'end_effectors': {'left': {'gripper': 1.0}, 'right': {'gripper': 1.0}}},
+                    'blocks': [{'label': n, 'position_m': [0.0, 0.0, 0.0]} for n in paths],
+                }) + '\n')
+        diag.receipt({'action_id': 'act-stack', 'action': 'wait_ticks', 'execution_status': 'completed', 'arms': {}})
+        # Fallback check: if interface becomes unavailable on an action step, non-robot contacts fall back to physics.jsonl.gz.
+        diag.interface = None
+        cur_report['headers'] = [make_header(paths[a], '/World/Table/top', 0, 1)]
+        cur_report['data'] = [make_pt([0., 0., 1.0], 0.0)]
+        env.sim_step()
+        diag.context = None
+        diag.close()
+
+        # Verify physics.jsonl.gz kept ONLY robot contacts during steps 1..500 + the 1 fallback non-robot contact at step 501.
+        phys_contacts = [
+            json.loads(l) for l in gzip.open(diag.root / 'physics.jsonl.gz', 'rt')
+            if json.loads(l).get('kind') == 'contact'
+        ]
+        assert len(phys_contacts) == 2
+        assert any('robot' in r['actor1'] for r in phys_contacts)
+        assert any(r['callback_delivery_physics_clock'] == 501 and r['actor0'] == paths[a] for r in phys_contacts)
+
+        # Verify source-contacts.jsonl.gz wrote each interacting subject pair ONCE per step and dropped speculative + distractor noise.
+        src_contacts = [
+            json.loads(l) for l in gzip.open(diag.root / 'source-contacts.jsonl.gz', 'rt')
+            if json.loads(l).get('kind') == 'contact'
+        ]
+        assert len(src_contacts) == 500 * 3 + 1  # 3 block support pairs * 500 steps + 1 robot contact at step 5
+
+        act_diag = json.loads((diag.root / 'actions.jsonl').read_text().splitlines()[0])
+        cf = act_diag['contact_filter']
+        assert cf['filtered'] == 1000  # 500 callback + 500 buffer distractor-table headers
+        assert cf['dropped_speculative_zero_impulse'] == 1000  # 500 callback + 500 buffer distant zero-impulse headers
+        assert cf['deduped_to_source_buffer'] == 1500  # 3 non-robot pairs * 500 steps deduplicated from physics.jsonl.gz
+
+        support = stack.archive_support(tmp_path, paths, [a, b, c], 500)
+        assert support['available'] is True
+        assert all(o['upward_support_steps'] == 500 for o in support['objects'].values())
+        assert support['objects'][c]['last_robot_impulse_source_step'] == 5
+
+        pm.check_result('wait_ticks', {'ok': True})
+        scan = pm.scan(tmp_path)
+        assert scan['passed'] is True
+    finally:
+        pm.STATE.update(marker=None, tagged={}, boundary_checked=0, boundary_hits=[])

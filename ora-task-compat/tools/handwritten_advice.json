@@ -826,7 +826,7 @@
   {
    "file": "program_tools.py",
    "where": "definitions",
-   "text": "Use it for closed loops: step toward a pose until a measured value (finger positions, pose error) satisfies your condition; retry a grasp with adjusted poses; pick, carry and place several objects in sequence, checking each result before the next step. Tool results inside the program are exactly as reliable as when you call the tools yourself: check execution_status / reached / grip_state before continuing, and stop the program (leave the loop) when a step fails.",
+   "text": "Use it for closed loops: step toward a pose until a measured value (finger positions, pose error) satisfies your condition; retry a grasp with adjusted poses; pick, carry and place several objects in sequence, checking each result before the next step. Tool results inside the program are exactly as reliable as when you call the tools yourself: check {fields} before continuing, and stop the program (leave the loop) when a step fails.",
    "clean": "",
    "delivery": "tool_definition",
    "when": "program_tool",
@@ -836,7 +836,8 @@
    "items": [
     "hw-26",
     "hw-27"
-   ]
+   ],
+   "changed": "v0.6.1: {fields} is execution_status in atomic mode, or execution_status / reached / grip_state in legacy_composite mode"
   },
   {
    "file": "program_tools.py",
