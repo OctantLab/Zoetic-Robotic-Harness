@@ -1230,6 +1230,13 @@ def _init_live_session(
     paths = {n:str(records[n]["prim_path"]) for n in targets if n in records and records[n].get("prim_path")}
     arm_paths = {arm: f"/World/envs/env_0/robot{env.robot_manager.robot_list.index(r)}" for arm,r in robots.items()}
     tracker = TaskContacts(cfg.task, paths, arm_paths)
+    # Isaac Lab resets this switch while constructing SimulationContext; read it back after reset.
+    setting_key = "/physics/disableContactProcessing"
+    prior_disabled = settings.get_as_bool(setting_key)
+    settings.set_bool(setting_key, False)
+    contact_processing_enabled = not settings.get_as_bool(setting_key)
+    if not contact_processing_enabled:
+        raise RuntimeError(f"PhysX contact processing remained disabled after reset: {setting_key}")
     direct = TaskContacts(cfg.task, paths, arm_paths)
     counts = {"callback_headers":0, "direct_headers":0, "direct_steps":0, "direct_missing_steps":0}
     direct_error = None
@@ -1334,6 +1341,7 @@ def _init_live_session(
     video = VideoPipeManager(run_dir / "videos", res_map) if cfg.record_video else None
     def offline_recording():
         db.set_meta("task_contact_recording", {
+            "processing_disabled_before_setup":prior_disabled, "processing_enabled_after_setup":contact_processing_enabled,
             "registered_at_spawn":contact_roots, "task_actor_paths":paths, "arm_actor_paths":arm_paths,
             **counts, "callback_error":tracker.error, "direct_read_error":direct_error,
             "sampling":"250 Hz; native post-single-step buffer and callback aggregates recorded separately",
