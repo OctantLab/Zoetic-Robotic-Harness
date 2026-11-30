@@ -2,8 +2,8 @@
   "schema": "zoetic.asset-patches.v2",
   "enable_condition": {"robot": "b601", "physics_device": "cpu"},
   "profiles": {
-    "egg_shell": {"path": "/srv/zrh/work/ora-task-compat/robodojo_generic/egg_contact_profile.json", "sha256": "69acbd9a79b93a2150353c38a2bc6216153dc18c0a327137bbe378bc062be368"},
-    "egg_tray": {"path": "/srv/zrh/work/ora-task-compat/robodojo_generic/egg_tray_contact_profile.json", "sha256": "ca260a7f949cd595608e489a71da517cf8a809a303e04b3e92468cd4405133fb"}
+    "egg_shell": {"path": "egg_contact_profile.json", "sha256": "69acbd9a79b93a2150353c38a2bc6216153dc18c0a327137bbe378bc062be368"},
+    "egg_tray": {"path": "egg_tray_contact_profile.json", "sha256": "ca260a7f949cd595608e489a71da517cf8a809a303e04b3e92468cd4405133fb"}
   },
   "number_models_sha256": {
     "0": "580877d18e906d711071ca8b74f51e8b2d0f112df9d790bf41e582cdc3cf8491", "1": "dfd6de6b011e5ab1b8d321858f9b6e2a6850a153feed53595eacdbad3a1c490e", "2": "119edb5f5b59076b5bb8423c84924debc69c6120139c65e80b1e27f4350f8a32", "3": "7712ec64d42a7389298eb75d69241ef7b179bdec7d9b8b13c7e33bf1c9ab0ce9", "4": "e4ecd263c9392dee8d40efec7fb1869e242e164a8c45034543075fe4cad0ab48",

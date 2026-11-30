@@ -36,6 +36,8 @@ def load_patch_table(path: Path | None = None) -> dict[str, Any]:
 def load_verified_profile(table: Mapping[str, Any], name: str) -> dict[str, Any]:
     spec = table["profiles"][name]
     prof_path = Path(spec["path"])
+    if not prof_path.is_absolute():
+        prof_path = PATCH_TABLE_PATH.parent / prof_path
     actual = file_sha256(prof_path)
     if actual != spec["sha256"]:
         raise ValueError(f"Profile {name} SHA-256 mismatch: {actual} != {spec['sha256']}")

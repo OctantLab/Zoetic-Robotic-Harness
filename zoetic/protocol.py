@@ -47,6 +47,7 @@ class RunConfig:
     clean_mode: bool = True
     single_run_memory: bool = True
     experience_cards_dir: str | None = None
+    egg_noise_calibration: str | None = None
     spatial_guidance: SpatialGuidance = "off"
     depth_enabled: bool = True
     physics_device: Literal["cpu", "cuda:0"] = "cpu"

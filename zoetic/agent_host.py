@@ -718,8 +718,11 @@ class CodexCLIDriver:
                     audit = self.runtime_dir / "cli-attempts" / f"round-{round_idx:03d}-attempt-{attempt:02d}"
                     audit.mkdir(parents=True, exist_ok=False)
                     wrapper_log = tempfile.TemporaryFile(dir=self.runtime_dir)
+                    from .observation_reads import ObservationReadTrace
+                    read_trace = ObservationReadTrace(self.run_dir, round_idx, 'native_cli_strace',
+                        public_prefix='/public/observations', images=zip(('/workspace/'+n for n in img_names), cur_imgs))
                     try:
-                        proc = subprocess.Popen(self._build_bwrap_cmd(ws, sock_path, token), stdin=subprocess.DEVNULL, stdout=wrapper_log, stderr=wrapper_log, close_fds=True, start_new_session=True)
+                        proc = subprocess.Popen(read_trace.wrap(self._build_bwrap_cmd(ws, sock_path, token)), stdin=subprocess.DEVNULL, stdout=wrapper_log, stderr=wrapper_log, close_fds=True, start_new_session=True)
                         while True:
                             try:
                                 returncode = proc.wait(timeout=0.05)
@@ -736,6 +739,7 @@ class CodexCLIDriver:
                             proc.wait()
                         srv.shutdown()
                         srv.server_close()
+                        read_trace.finish()
                         wrapper_log.seek(0)
                         diagnostic = wrapper_log.read(MAX_OUTPUT_BYTES)
                         wrapper_log.close()

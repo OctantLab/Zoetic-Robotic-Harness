@@ -1,4 +1,4 @@
-"""M11 bounded native-report capture. Each committed file is an independent gzip member."""
+"""M11 bounded native-report capture. Each indexed byte range is an independent gzip member."""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
@@ -27,6 +27,14 @@ def _json_line(row):
                 return str(value)
             return value
         return json.dumps(safe(row), allow_nan=False, separators=(',', ':'))
+
+
+def copy_native_vector(value, native_type):
+    return native_type.__getstate__(value) if type(value) is native_type else tuple(value)
+
+
+def verified_native_read(device, header_count):
+    return header_count > 0 or not device.startswith('cuda')
 
 
 def native_header(header, data, path, friction=None, *, copy_vector=tuple):
@@ -62,31 +70,84 @@ def native_header(header, data, path, friction=None, *, copy_vector=tuple):
             'num_contact_data': count, 'contacts': points}
 
 
+def speculative_only(header):
+    """Exclude only persistent, unloaded points all more than 1.5 mm apart."""
+    points = header['contacts']
+    return (bool(points) and 'PERSIST' in header['type'].upper()
+            and not header.get('num_friction_anchors_data')
+            and all(p['separation'] is not None and math.isfinite(p['separation'])
+                    and p['separation'] > .0015 and all(v == 0. for v in p['impulse'])
+                    for p in points))
+
+
 def _worker(root):
-    for index in range(1, sys.maxsize):
-        try:
-            batch = pickle.load(sys.stdin.buffer)
-        except EOFError:
-            return
-        final = root / f'contacts-{index:06d}.jsonl.gz'
-        tmp = final.with_suffix('.pending')
-        try:
-            started = time.perf_counter()
-            with tmp.open('xb') as file:
-                with gzip.GzipFile(fileobj=file, mode='wb', compresslevel=1, mtime=0) as zipfile:
-                    for row in batch:
-                        zipfile.write((_json_line(row) + '\n').encode())
-                file.flush()
-                os.fsync(file.fileno())
-            os.rename(tmp, final)
-            print(json.dumps({'writer_seconds': time.perf_counter() - started}), flush=True)
-        except Exception as exc:
-            print(json.dumps({'error': repr(exc)}), flush=True)
-            return
+    with (root/'contacts.jsonl.gz').open('xb') as f, (root/'members.jsonl').open('x') as index:
+        while True:
+            try:
+                batch = pickle.load(sys.stdin.buffer)
+            except EOFError:
+                os.fsync(f.fileno())
+                os.fsync(index.fileno())
+                return
+            try:
+                started = time.perf_counter()
+                offset = f.tell()
+                references = {}
+                with gzip.GzipFile(filename='', fileobj=f, mode='wb', compresslevel=3, mtime=0) as member:
+                    for i, row in enumerate(batch):
+                        row = dict(row)
+                        row['headers'] = [dict(h) for h in row.get('headers', ())]
+                        for j, header in enumerate(row['headers']):
+                            # Compare complete serialized point lists. Native offsets, anchor
+                            # payloads, channel identity and clocks stay attached to each header.
+                            key = _json_line(header['contacts'])
+                            if header['contacts'] and key in references:
+                                del header['contacts']
+                                header['contacts_ref'] = references[key]
+                            else:
+                                references[key] = (i, j)
+                        member.write((_json_line(row) + '\n').encode())
+                f.flush()
+                index.write(_json_line(dict(offset=offset, length=f.tell()-offset, rows=len(batch))) + '\n')
+                index.flush()
+                print(json.dumps({'writer_seconds': time.perf_counter() - started}), flush=True)
+            except Exception as exc:
+                print(json.dumps({'error': repr(exc)}), flush=True)
+                return
+
+
+def iter_records(root):
+    """Read the indexed prefix, ignoring unfinished members after a writer interruption."""
+    root = Path(root)
+    if not (root / 'members.jsonl').exists() and not (root / 'contacts.jsonl.gz').exists():
+        legacy = sorted(root.glob('contacts-*.jsonl.gz'))
+        if not legacy:
+            raise FileNotFoundError(f'no native-contact archive in {root}')
+        for path in legacy:
+            with gzip.open(path) as member:
+                yield from (json.loads(line) for line in member)
+        return
+    with (root/'contacts.jsonl.gz').open('rb') as f, (root/'members.jsonl').open('rb') as index:
+        for line in index:
+            if not line.endswith(b'\n'):
+                break
+            entry = json.loads(line)
+            f.seek(entry['offset'])
+            rows = [json.loads(row) for row in gzip.decompress(f.read(entry['length'])).splitlines()]
+            if len(rows) != entry['rows']:
+                raise ValueError('contact index row count mismatch')
+            for i, row in enumerate(rows):
+                for j, header in enumerate(row.get('headers', ())):
+                    if 'contacts_ref' in header:
+                        a, b = header.pop('contacts_ref')
+                        if not (0 <= a <= i and 0 <= b < len(rows[a]['headers']) and (a,b) < (i,j)):
+                            raise ValueError('invalid contact payload reference')
+                        header['contacts'] = rows[a]['headers'][b]['contacts']
+                yield row
 
 
 class RawContacts:
-    def __init__(self, run, device, *, batch_rows=256, max_batches=4, batch_points=16384):
+    def __init__(self, run, device, *, batch_rows=256, max_batches=4, batch_points=16384, writer_timeout=30.):
         if min(batch_rows, max_batches, batch_points) < 1:
             raise ValueError('invalid limits')
         self.root = Path(run) / 'private-native-contacts'
@@ -95,10 +156,11 @@ class RawContacts:
         self.batch_points, self.point_count = batch_points, 0
         self.rows, self.futures = [], deque()
         self.closed = False
+        self.writer_timeout = writer_timeout
         self.device = device
         self.active_action = None
         self.timings = {'detach_native_s': 0., 'aggregate_s': 0., 'queue_wait_s': 0.,
-                        'send_pickle_s': 0., 'writer_encode_fsync_s': 0., 'committed_batches': 0}
+                        'send_pickle_s': 0., 'writer_encode_flush_s': 0., 'committed_batches': 0}
         self.worker = subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()), str(self.root)],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.sender = ThreadPoolExecutor(max_workers=1)
@@ -114,13 +176,20 @@ class RawContacts:
         ack = json.loads(line)
         if ack.get('error'):
             raise OSError(ack['error'])
-        self.timings['writer_encode_fsync_s'] += ack['writer_seconds']
+        self.timings['writer_encode_flush_s'] += ack['writer_seconds']
         self.timings['committed_batches'] += 1
+
+    def _wait_batch(self):
+        try:
+            self.futures[0].result(timeout=self.writer_timeout)
+        except TimeoutError as exc:
+            self.worker.kill()
+            raise OSError('native-contact writer acknowledgement timed out') from exc
 
     def _submit(self):
         if len(self.futures) >= self.max_batches:
             started = time.perf_counter()
-            self.futures[0].result()
+            self._wait_batch()
             self.timings["queue_wait_s"] += time.perf_counter() - started
             self.futures.popleft()
         self.futures.append(self.sender.submit(self._send, self.rows))
@@ -143,22 +212,34 @@ class RawContacts:
         if self.rows:
             self._submit()
         while self.futures:
-            self.futures[0].result()
+            self._wait_batch()
             self.futures.popleft()
 
     def close(self):
         if self.closed:
             return
         self.closed = True
+        failure = None
         try:
             self.flush()
+        except Exception as exc:
+            failure = exc
+            raise
         finally:
-            self.sender.shutdown()
+            self.sender.shutdown(wait=False, cancel_futures=True)
             try:
-                self.worker.stdin.close()
-            finally:
-                self.worker.stdout.close()
-                self.worker.wait()
+                if self.futures and self.worker.poll() is None:
+                    self.worker.kill()
+                else:
+                    self.worker.stdin.close()
+                status = self.worker.wait(timeout=self.writer_timeout)
+            except subprocess.TimeoutExpired as exc:
+                self.worker.kill()
+                raise OSError('native-contact writer exit timed out') from exc
+            self.worker.stdout.close()
+            self.worker.stdin.close()
+            if status and failure is None:
+                raise OSError(f'native-contact writer exit status {status}')
 
 
 def action_scope(method):

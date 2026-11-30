@@ -109,6 +109,7 @@ def fingerprint(cfg: RunConfig) -> dict:
         "codex_binary_sha256": codex_sha,
         "model_catalog": _sha(MODEL_CATALOG),
         "bwrap": _sha(BWRAP_BINARY),
+        "observation_read_tracer": _sha(Path("/usr/bin/strace")) if Path("/usr/bin/strace").is_file() else None,
         "cli_runner_python": _sha(Path("/usr/bin/python3")),
         "numeric_python": _sha(NUMERIC_ROOT / "env/bin/python"),
         "shared_asset_publisher": _sha(WORKSPACE_ROOT / "work/isaac_storage.py"),

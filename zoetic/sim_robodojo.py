@@ -30,7 +30,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .raw_contacts import RawContacts, action_scope, native_header
+from .raw_contacts import RawContacts, action_scope, copy_native_vector, native_header, speculative_only, verified_native_read
 from .task_physics import ARMS, TASK_OBJECTS, TaskContacts, check_startup_contacts, discover_task_actors, startup_contact_fixture
 from .asset_patches import install_asset_patches, run_settle_precheck
 from .evaluator import FourWayEvaluator, collect_scene_visible_meshes
@@ -467,6 +467,8 @@ class VideoPipeManager:
         self._procs: dict[str, subprocess.Popen[bytes]] = {}
         self._frame_counts: dict[str, int] = {cam: 0 for cam in resolutions}
         self._last_rgb: dict[str, bytes] = {}
+        self._last_capture_s: dict[str, float | None] = {}
+        self._time_ranges = {cam: [] for cam in resolutions}
         self._paths: dict[str, Path] = {}
         self._motion_sim_s = 0.0
         self._closed = False
@@ -482,14 +484,21 @@ class VideoPipeManager:
             ]
             self._procs[cam] = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=child_env)
 
-    def cache_still_frames(self, frames_rgb: Mapping[str, np.ndarray]) -> None:
+    def cache_still_frames(self, frames_rgb: Mapping[str, np.ndarray], *, source_sim_s: float | None = None) -> None:
         if self._closed:
             return
         for cam in self._procs:
             if cam in frames_rgb and frames_rgb[cam] is not None:
+                self._last_capture_s[cam] = source_sim_s
                 self._last_rgb[cam] = np.ascontiguousarray(frames_rgb[cam][:, :, :3], dtype=np.uint8).tobytes()
 
-    def push_frames(self, frames_rgb: Mapping[str, np.ndarray], *, dt_motion_s: float) -> None:
+    def _map_range(self, camera, start, stop, source_sim_s):
+        if stop > start:
+            self._time_ranges[camera].append({"first_frame": start, "end_frame_exclusive": stop,
+                                              "captured_sim_s": source_sim_s})
+
+    def push_frames(self, frames_rgb: Mapping[str, np.ndarray], *, dt_motion_s: float,
+                    source_sim_s: float | None = None) -> None:
         if self._closed:
             return
         self._motion_sim_s += max(0.0, float(dt_motion_s))
@@ -500,13 +509,17 @@ class VideoPipeManager:
             raw = np.ascontiguousarray(frames_rgb[cam][:, :, :3], dtype=np.uint8).tobytes()
             cur_n = self._frame_counts[cam]
             prev = self._last_rgb.get(cam, raw)
+            prev_s = self._last_capture_s.get(cam, source_sim_s)
+            self._last_capture_s[cam] = source_sim_s
             self._last_rgb[cam] = raw
             if cur_n >= target_idx:
                 continue
+            self._map_range(cam, cur_n, target_idx - 1, prev_s)
             while cur_n < target_idx - 1:
                 proc.stdin.write(prev)
                 cur_n += 1
             proc.stdin.write(raw)
+            self._map_range(cam, cur_n, cur_n + 1, source_sim_s)
             self._frame_counts[cam] = cur_n + 1
 
     def close(self) -> dict[str, Any]:
@@ -519,6 +532,7 @@ class VideoPipeManager:
                 if proc.stdin is not None:
                     if self._frame_counts.get(cam, 0) == 0 and cam in self._last_rgb:
                         proc.stdin.write(self._last_rgb[cam])
+                        self._map_range(cam, 0, 1, self._last_capture_s.get(cam))
                         self._frame_counts[cam] = 1
                     proc.stdin.flush()
                     proc.stdin.close()
@@ -535,6 +549,11 @@ class VideoPipeManager:
                 "path": str(p), "frames": self._frame_counts[cam], "fps": self.fps, "crf": self.crf,
                 "size_bytes": p.stat().st_size if p.is_file() else 0,
             }
+        from zoetic.storage import write_json_atomic
+        write_json_atomic(self.videos_dir / "video-time-map.json", {
+            "fps": self.fps, "time_mode": "motion_only", "frame_counts": self._frame_counts,
+            "ranges": self._time_ranges,
+        })
         return meta
 
 
@@ -659,7 +678,7 @@ class SimRobodojoBackend:
         self._sync_wrists()
         self._env.render()  # Single fast RGB render; skips double-frame geometry gate and depth copies.
         dt_vid = 0.0 if self._last_vid_sim_s < 0 else (sim_s - self._last_vid_sim_s)
-        self._video.push_frames(self._read_raw_camera_rgb(), dt_motion_s=dt_vid)
+        self._video.push_frames(self._read_raw_camera_rgb(), dt_motion_s=dt_vid, source_sim_s=sim_s)
         self._last_vid_sim_s = sim_s
 
     def _physical_camera_pose_cv(self, camera: Any, origin: np.ndarray) -> np.ndarray:
@@ -752,7 +771,8 @@ class SimRobodojoBackend:
                 entry["depth_m"] = np.ascontiguousarray(v["depth"], dtype=np.float32)
             cameras[cam] = entry
         if self._video is not None:
-            self._video.cache_still_frames({cam: entry["rgb"] for cam, entry in cameras.items()})
+            self._video.cache_still_frames({cam: entry["rgb"] for cam, entry in cameras.items()},
+                                          source_sim_s=self.clock()["sim_seconds"])
         return {"cameras": cameras, "proprio": self.read_proprio(), "clock": self.clock()}
 
     def _step_control_tick(self, control_cmd: Mapping[str, Any]) -> None:
@@ -991,9 +1011,17 @@ class SimRobodojoBackend:
         )
 
     def flush_recordings(self) -> dict[str, Any]:
+        raw_failure = None
         if getattr(self, "_raw_contacts", None) is not None:
-            self._raw_contacts.flush()
+            try:
+                self._raw_contacts.flush()
+            except (OSError, ValueError) as exc:
+                raw_failure = exc
+                self._db.set_meta("raw_contact_archive_error", repr(exc))
             self._db.set_meta("raw_contact_timing", self._raw_contacts.timings)
+        eggs = getattr(self, "_egg_recorder", None)
+        if eggs is not None and not eggs.stream.closed:
+            eggs.flush()
         flushed_rows = self._ring.flush()
         vmeta = self._video.close() if self._video is not None else {}
         payload = {
@@ -1002,6 +1030,8 @@ class SimRobodojoBackend:
             "videos": vmeta,
         }
         self._db.set_meta("recordings", payload)
+        if raw_failure is not None:
+            raise raw_failure
         return payload
 
     def close(self) -> None:
@@ -1015,8 +1045,16 @@ class SimRobodojoBackend:
         try:
             self.flush_recordings()
         finally:
-            if getattr(self, "_raw_contacts", None) is not None:
-                self._raw_contacts.close()
+            try:
+                if getattr(self, "_raw_contacts", None) is not None:
+                    self._raw_contacts.close()
+            except OSError as exc:
+                self._db.set_meta("raw_contact_archive_error", repr(exc))
+                raise
+            finally:
+                eggs = getattr(self, "_egg_recorder", None)
+                if eggs is not None and not eggs.stream.closed:
+                    eggs.stream.close()
 
 
 class RobodojoSimInspector:
@@ -1356,6 +1394,7 @@ def _init_live_session(
     direct = TaskContacts(cfg.task, paths, arm_paths, targets=targets, dynamic_targets=dynamic_targets)
     counts = {"callback_headers":0, "direct_headers":0, "direct_steps":0, "direct_missing_steps":0}
     direct_error = None
+    callback_setup_error = None
     contact_peak = [0.0]
     interface = None
     action_phase = 0
@@ -1366,7 +1405,15 @@ def _init_live_session(
 
     # Carb's documented pickle state is a detached (x, y, z) float tuple.
     # Sequence iteration otherwise crosses the native boundary for each component.
-    copy_vector = carb.Float3.__getstate__
+    native_type = carb.Float3
+    def copy_vector(value):
+        return copy_native_vector(value, native_type)
+
+    tracked_roots = (*paths.values(), *arm_paths.values())
+
+    @lru_cache(maxsize=4096)
+    def relevant_actor(actor):
+        return any(actor == root or actor.startswith(root + "/") for root in tracked_roots)
 
     def capture(headers, data, *, source_step=None, delivery_step=None, friction=None):
         channel = "direct" if source_step is not None else "callback"
@@ -1375,10 +1422,18 @@ def _init_live_session(
                   "native_header_count": len(headers), "headers": [], "available": True, "missing_reason": None}
         try:
             started = time.perf_counter()
+            record["native_point_count"] = len(data)
+            record["filtered_header_count"] = record["filtered_point_count"] = 0
             for h in headers:
+                if not (relevant_actor(native_path(h.actor0)) or relevant_actor(native_path(h.actor1))):
+                    record["filtered_header_count"] += 1
+                    record["filtered_point_count"] += int(h.num_contact_data)
+                    continue
                 record["headers"].append(native_header(h, data, native_path, friction, copy_vector=copy_vector))
             detached = time.perf_counter()
             raw.timings["detach_native_s"] += detached - started
+            retained = []
+            record["speculative_header_count"] = record["speculative_point_count"] = 0
             for copied in record["headers"]:
                 actors = (copied["paths"]["actor0"], copied["paths"]["actor1"])
                 points = ((p["impulse"], p["separation"]) for p in copied["contacts"])
@@ -1388,16 +1443,25 @@ def _init_live_session(
                     peak = tracker.collect_points(points, actors, delivery_step,
                                                   robot_peak=any("/robot" in a for a in actors))
                     contact_peak[0] = max(contact_peak[0], peak / PHYSICS_STEP_S)
+                if not any("/robot" in a for a in actors) and speculative_only(copied):
+                    record["speculative_header_count"] += 1
+                    record["speculative_point_count"] += len(copied["contacts"])
+                else:
+                    retained.append(copied)
+            record["headers"] = retained
             raw.timings["aggregate_s"] += time.perf_counter() - detached
             if channel == "direct" and source_step != int(env.sim.sim.current_time_step_index):
                 raise ValueError("physics clock advanced during raw native copy")
-            if not headers and cfg.physics_device.startswith("cuda"):
-                record["coverage"] = "empty_native_read_on_cuda_unverified"
+            if not verified_native_read(cfg.physics_device, len(headers)):
+                record.update(available=False, missing_reason="empty_native_read_on_cuda_unverified")
+            if record["available"]:
+                (direct if channel == "direct" else tracker).observed = True
         except Exception as exc:
             record.update(available=False, missing_reason=repr(exc))
             raise
         finally:
             raw.append(record)
+        return record
 
     try:
         from omni.physx import get_physx_simulation_interface
@@ -1411,7 +1475,7 @@ def _init_live_session(
                 tracker.error = repr(exc)
         tracker.subscription = interface.subscribe_contact_report_events(_on_contacts)
     except Exception as exc:
-        tracker.error = repr(exc)
+        callback_setup_error = repr(exc)
 
     orientation_keys = [f"{label}__q{k}" for label in targets for k in "wxyz"]
     tcp_keys = [f"{arm}_tcp_{k}" for arm in ARMS for k in "xyz"]
@@ -1419,6 +1483,12 @@ def _init_live_session(
     extra_columns = ["action_phase", *orientation_keys, *tcp_keys, *tracker.columns,
                      "direct_buffer_available", *callback_cols]
     ring = PhysicsRingBuffer(db, obj_labels, extra_columns=extra_columns)
+    egg_recorder = None
+    if cfg.task == 'fill_egg_holder':
+        from .egg_physics import EggRecorder
+        egg_recorder = EggRecorder(run_dir, stage, SimulationManager.get_physics_sim_view(),
+                                   [r for g in lm.object_records_by_type.values() for r in g.layout_records_by_env[0]],
+                                   cfg.physics_device,cfg.robot,cfg.egg_noise_calibration)
     orig_sim_step = env.sim_step
     action_phase = 0
 
@@ -1447,7 +1517,9 @@ def _init_live_session(
                 raise ValueError("clock changed during contact buffer read")
             counts["direct_headers"] += len(headers)
             attempted_capture = True
-            capture(headers, data, source_step=step_idx, friction=anchors[0] if anchors else None)
+            report = capture(headers, data, source_step=step_idx, friction=anchors[0] if anchors else None)
+            if not report["available"]:
+                raise ValueError(report["missing_reason"])
             direct.subscription = True
             direct_ok = True
             counts["direct_steps"] += 1
@@ -1472,7 +1544,13 @@ def _init_live_session(
                 tcp.extend(pt)
             except Exception:
                 tcp.extend([np.nan]*3)
-        row = [float(step_idx), step_idx * PHYSICS_STEP_S, *opens, contact_peak[0] if tracker.subscription and not tracker.error else np.nan]
+        callback_ok = tracker.subscription is not None and not tracker.error and tracker.observed
+        if not callback_ok:
+            tracker.error = tracker.error or callback_setup_error or "no_verified_callback_delivery_this_step"
+            raw.append(dict(channel="callback_coverage", source_step=None, delivery_step=None,
+                            read_step=step_idx, available=False, action_phase=action_phase,
+                            missing_reason=tracker.error, headers=[]))
+        row = [float(step_idx), step_idx * PHYSICS_STEP_S, *opens, contact_peak[0] if callback_ok else np.nan]
         quaternions = {}
         for lbl in obj_labels:
             try:
@@ -1491,6 +1569,8 @@ def _init_live_session(
         if direct_ok:
             measured[:2] = callback_values[:2]
         ring.append([*row,*tcp,*measured,float(direct_ok),*callback_values])
+        if egg_recorder is not None:
+            egg_recorder.sample(step_idx, action_phase, lambda: int(env.sim.sim.current_time_step_index))
         return res
 
     env.sim_step = _instrumented_sim_step
@@ -1508,8 +1588,8 @@ def _init_live_session(
         db.set_meta("task_contact_recording", {
             "processing_disabled_before_setup":prior_disabled, "processing_enabled_after_setup":contact_processing_enabled,
             "registered_at_spawn":contact_roots, "task_actor_paths":paths, "arm_actor_paths":arm_paths,
-            **counts, "callback_error":tracker.error, "direct_read_error":direct_error,
-            "raw_archive":"private-native-contacts/contacts-*.jsonl.gz",
+            **counts, "callback_setup_error":callback_setup_error, "last_callback_step_error":tracker.error, "callback_error":tracker.error, "direct_read_error":direct_error,
+            "raw_archive":"private-native-contacts/contacts.jsonl.gz", "raw_index":"private-native-contacts/members.jsonl",
             "sampling":"250 Hz; native post-single-step buffer and callback aggregates recorded separately",
         })
         return ring.recorded()
@@ -1519,10 +1599,16 @@ def _init_live_session(
         ring=ring, video=video, sync_wrist_fn=_sync_wrists, sim_step_contact_peak=contact_peak, lock_handle=KIT_LOCK_PATH,
     )
     backend._raw_contacts = raw
+    backend._egg_recorder = egg_recorder
+    if egg_recorder is not None:
+        def evaluate_eggs():
+            raw.flush()
+            return egg_recorder.evaluate()
+        evaluator.egg_evidence = evaluate_eggs
     if video is not None:
         _sync_wrists()
         env.render()
-        video.cache_still_frames(backend._read_raw_camera_rgb())
+        video.cache_still_frames(backend._read_raw_camera_rgb(), source_sim_s=backend.clock()["sim_seconds"])
     inspector = RobodojoSimInspector(env=env, config=cfg, evaluator=evaluator, backend=backend)
     meta = {
         "vulkan": vk_binding, "asset_patches": patch_summary, "settle_diagnostic": settle_diag,

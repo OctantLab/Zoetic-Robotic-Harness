@@ -15,6 +15,7 @@ TASK_OBJECTS: dict[str, tuple[str, ...]] = {
     "stack_blocks_by_language": BLOCKS,
     "stack_blocks_random": BLOCKS,
     "deposit_coin": ("coin0", "piggy_bank"),
+    "fill_egg_holder": ("target0", "target1", "target2", "target3", "egg_holder"),
     "push_T": ("t", "target_t"),
     "push_T_random": ("t", "target_t"),
 }
@@ -153,6 +154,8 @@ class TaskContacts:
         self.reset()
 
     def reset(self):
+        self.error = None
+        self.observed = False
         self.impulses = dict.fromkeys(self.pairs, 0.0)
         self.horizontal = {pair: np.zeros(2) for pair in self.horizontal_pairs}
         self.gaps = dict.fromkeys(self.pairs, np.nan)
@@ -191,7 +194,13 @@ class TaskContacts:
         c0, c1 = self._classify(actors[0]), self._classify(actors[1])
         if c0[0] != "target" and c1[0] != "target":
             if robot_peak:
-                return max((math.hypot(*vec) for vec, _ in points), default=0.)
+                peak = 0.
+                for vec, _ in points:
+                    magnitude = math.hypot(*vec)
+                    if not math.isfinite(magnitude):
+                        raise ValueError("non-finite contact impulse")
+                    peak = max(peak, magnitude)
+                return peak
             return 0.
         names = (
             c0[1] if c0[0] in ("target", "table") else None,
@@ -552,9 +561,18 @@ def _push_t_evidence(task: str, rows: np.ndarray, idx: Mapping[str, int], detail
     return detail
 
 
-def task_evidence(task, rows, columns, meshes, mesh_check, *, max_drift_mm=2.):
+def task_evidence(task, rows, columns, meshes, mesh_check, *, max_drift_mm=2., egg_evidence=None):
     detail = dict(task=task, release=None, withdrawal=None, position_stable=None, support=None,
                   task_geometry=None, support_ratio=None, findings=[], required_window_samples=HOLD)
+    if task == "fill_egg_holder":
+        if egg_evidence is None:
+            detail.update(passed=None, findings=["egg_source_steps_and_visible_meshes_unavailable"])
+            return detail
+        try:
+            return egg_evidence()
+        except (AttributeError, OSError, EOFError, ValueError, ImportError, RuntimeError, KeyError) as exc:
+            detail.update(passed=None, findings=["egg_evidence_unavailable: " + str(exc)])
+            return detail
     if task not in TASK_OBJECTS:
         detail.update(passed=None, findings=["no_task_specific_physical_verifier"])
         return detail

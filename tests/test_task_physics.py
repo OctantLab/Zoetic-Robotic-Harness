@@ -74,6 +74,17 @@ def test_stack_release_carry_withdraw_drop_and_evidence_gaps():
     assert task_evidence("stack_blocks", swapped, columns, {}, mesh_swapped)["passed"] is True
     assert task_evidence("stack_blocks_by_language", swapped, columns, {}, mesh_swapped)["passed"] is False
 
+    missing_native = rows.copy()
+    missing_native[:, [idx[k] for k in collector.columns]] = np.nan
+    missing_report = result(missing_native)
+    assert all(missing_report[k] is None for k in (
+        "release", "withdrawal", "unassisted_final_window", "support", "support_ratio", "passed"))
+    collector.subscription = True
+    collector.error = "nonfinite impulse at previous step"
+    assert all(np.isnan(collector.values()))
+    collector.reset()
+    assert np.isfinite(collector.values()[idx["left:block_2:finger_impulse_Ns"] - idx[collector.columns[0]]])
+
     drop = rows.copy()
     drop[785:, idx["block_2__z"]] -= 0.006
     assert result(drop)["passed"] is False

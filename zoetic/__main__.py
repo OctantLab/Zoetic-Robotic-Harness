@@ -38,6 +38,7 @@ def _build_parser() -> argparse.ArgumentParser:
     r.add_argument("--clean", dest="clean_mode", action=argparse.BooleanOptionalAction, default=True)
     r.add_argument("--single-run-memory", action=argparse.BooleanOptionalAction, default=True)
     r.add_argument("--experience-cards-dir", default=None)
+    r.add_argument("--egg-noise-calibration", help="Host-only named-finger load/no-load receipt in Test")
     r.add_argument("--spatial-guidance", default="off", choices=["off", "pointer", "first"])
     r.add_argument("--depth", dest="depth_enabled", action=argparse.BooleanOptionalAction, default=True)
     r.add_argument("--physics-device", default="cpu", choices=["cpu", "cuda:0"])
@@ -85,6 +86,7 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
         clean_mode=args.clean_mode,
         single_run_memory=args.single_run_memory,
         experience_cards_dir=args.experience_cards_dir,
+        egg_noise_calibration=args.egg_noise_calibration,
         spatial_guidance=args.spatial_guidance,
         depth_enabled=args.depth_enabled,
         physics_device=args.physics_device,

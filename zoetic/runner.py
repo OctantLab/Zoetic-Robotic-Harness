@@ -580,6 +580,7 @@ def execute_run(
     run_id, run_dir = allocate_run_dir(cfg.task, cfg.mode, base_root=base_data_root)
     db = RunDB(run_dir / "run.db")
     backend: RobotBackend | None = None
+    collection_ticket = None
     _signal_state(run_dir, "initializing", run_id)
 
     try:
@@ -605,6 +606,10 @@ def execute_run(
             return summary
         if cfg.mode in ("smoke", "formal"):
             db.set_meta("qualification", require_qualification(cfg))
+        if backend_factory is None and driver_factory is None:
+            from zoetic.collection_v1 import start, VERSIONS
+            collection_ticket = start(run_dir, DATA_MOUNT, version=VERSIONS[1], mode=cfg.mode,
+                                      commit=db.get_meta("git_commit"), clean=db.get_meta("source_clean"))
         if backend_factory is None:
             db.set_meta("robot_public_design", stage_robot(cfg.robot, run_dir / "public/robot"))
 
@@ -689,7 +694,7 @@ def execute_run(
             if acceptance_report is not None:
                 summary["acceptance_results"] = acceptance_report
             write_json_atomic(run_dir / "summary.json", summary)
-            _signal_state(run_dir, "finished", run_id, stop_reason=stop_reason)
+            _signal_state(run_dir, "collecting" if collection_ticket else "finished", run_id, stop_reason=stop_reason)
             return summary
     except BaseException as exc:
         _signal_state(run_dir, "failed", run_id, error=f"{type(exc).__name__}: {exc}")
@@ -700,7 +705,21 @@ def execute_run(
                 backend.close()
             except Exception:
                 pass
+        if collection_ticket:
+            status = subprocess.run(["git", "-C", str(Path(__file__).resolve().parents[1]), "status", "--porcelain"],
+                                    capture_output=True)
+            db.set_meta("source_unchanged_at_end", status.returncode == 0 and not status.stdout and
+                        collection_ticket["commit"] == _current_git_commit())
         db.close()
+        if collection_ticket:
+            from zoetic.collection_run import finish
+            try:
+                finish(run_dir, DATA_MOUNT)
+            except Exception as exc:
+                _signal_state(run_dir, "failed", run_id, error=f"collection: {exc}")
+                raise
+            if (run_dir / "summary.json").is_file():
+                _signal_state(run_dir, "finished", run_id, stop_reason=summary["stop_reason"])
 
 
 def _read_worker_state(path: Path) -> str | None:

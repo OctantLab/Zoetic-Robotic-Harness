@@ -619,10 +619,13 @@ class ToolBox:
             (public / directory).mkdir(parents=True, exist_ok=True)
         cmd = self._build_python_sandbox_cmd(public, timeout_s)
         parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        from .observation_reads import ObservationReadTrace
+        read_trace = ObservationReadTrace(self.run_dir, round_idx, 'generated_program_strace', public_prefix='/public/observations')
         try:
-            proc = subprocess.Popen(cmd, env={}, stdin=child_sock, stdout=subprocess.PIPE,
+            proc = subprocess.Popen(read_trace.wrap(cmd), env={}, stdin=child_sock, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, start_new_session=True)
         except BaseException:
+            read_trace.finish()
             parent_sock.close()
             raise
         finally:
@@ -717,6 +720,7 @@ class ToolBox:
             if proc.poll() is None:
                 proc.kill()
             rc = proc.wait(timeout=5)
+            read_trace.finish()
 
         stdout_s, stderr_s = b"".join(out_chunks).decode("utf-8", "replace"), b"".join(err_chunks).decode("utf-8", "replace")
         if timed_out or done_msg is None:

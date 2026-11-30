@@ -341,20 +341,48 @@ def check_ring_buffer_stability(
             "findings": ["task_scoped_release_and_support_required"]}
 
 
-def collect_scene_visible_meshes(env: Any) -> dict[str, dict[str, Any]]:
-    """Extract local visible meshes and current episode-local poses for scene objects via USD."""
+def collect_scene_visible_meshes(env: Any, *, missing: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
+    """Read visible shapes from USD, resolving independently moving bodies from live PhysX."""
     import omni.usd
-    from pxr import Usd, UsdGeom
+    from pxr import Usd, UsdGeom, UsdPhysics
 
     stage, lm = omni.usd.get_context().get_stage(), env.scene_manager.layout_manager
     records = {row.get("label"): row for grp in lm.object_records_by_type.values() for row in grp.layout_records_by_env[0] if row.get("label")}
     xc, unit_to_m = UsdGeom.XformCache(), float(UsdGeom.GetStageMetersPerUnit(stage))
     out: dict[str, dict[str, Any]] = {}
-    for lbl, rec in records.items():
+    def collect(lbl, rec):
         prim_path = rec.get("prim_path")
         root = stage.GetPrimAtPath(str(prim_path)) if prim_path else None
         if not root or not root.IsValid():
-            continue
+            raise ValueError(f"missing USD root for {lbl}")
+        instance = lm.get_instance_name(0, lbl)
+        articulation = lm.instance_type_by_env[0].get(instance) == "articulation"
+        live_links = {}
+        if articulation:
+            obj = lm.get_scene_object(0, instance)
+            view = getattr(getattr(obj, "_articulation_view", None), "_physics_view", None)
+            if view is None:
+                raise ValueError(f"live articulation link poses unavailable for {lbl}")
+            poses = view.get_link_transforms()
+            poses = np.asarray(poses.detach().cpu() if hasattr(poses, "detach") else poses)[0]
+            live_links = dict(zip(map(str, view.link_paths[0]), poses, strict=True))
+            if not live_links:
+                raise ValueError(f"empty live articulation link poses for {lbl}")
+        else:
+            nested = [x for x in Usd.PrimRange(root) if x != root and x.HasAPI(UsdPhysics.RigidBodyAPI)]
+            if nested:
+                from isaacsim.core.simulation_manager import SimulationManager
+                simulation = SimulationManager.get_physics_sim_view()
+                for body in nested:
+                    path = str(body.GetPath())
+                    view = simulation.create_rigid_body_view(path)
+                    if view is None or view.count != 1 or str(view.prim_paths[0]) != path:
+                        raise ValueError(f"no unique live rigid body for {path}")
+                    poses = view.get_transforms()
+                    live_links[path] = np.asarray(poses.detach().cpu() if hasattr(poses, "detach") else poses)[0]
+        if live_links:
+            origin = lm.scene_manager.env_origins[0]
+            origin = np.asarray(origin.detach().cpu() if hasattr(origin, "detach") else origin)
         rmat = np.asarray(xc.GetLocalToWorldTransform(root))
         rax = rmat[:3, :3] / np.maximum(np.linalg.norm(rmat[:3, :3], axis=1)[:, None], 1e-12)
         verts_all: list[np.ndarray] = []
@@ -367,28 +395,53 @@ def collect_scene_visible_meshes(env: Any) -> dict[str, dict[str, Any]]:
             if pts is None or not counts:
                 continue
             mat = np.asarray(xc.GetLocalToWorldTransform(prim))
-            local_m = (((np.asarray(pts, dtype=np.float64) @ mat[:3, :3] + mat[3, :3]) - rmat[3, :3]) @ rax.T) * unit_to_m
+            authored_points = np.asarray(pts, dtype=float) @ mat[:3, :3] + mat[3, :3]
+            if live_links:
+                ancestor = prim
+                while ancestor and str(ancestor.GetPath()) not in live_links and ancestor != root:
+                    ancestor = ancestor.GetParent()
+                link_path = str(ancestor.GetPath())
+                if link_path not in live_links:
+                    raise ValueError(f"mesh has no measured articulation link: {prim.GetPath()}")
+                link = live_links[link_path]
+                if not np.isfinite(link).all() or abs(np.linalg.norm(link[3:])-1.) > 1e-3:
+                    raise ValueError(f"invalid link pose: {link_path}")
+                frame = np.asarray(xc.GetLocalToWorldTransform(ancestor))
+                axes = frame[:3,:3] / np.linalg.norm(frame[:3,:3], axis=1)[:,None]
+                link_points = ((authored_points - frame[3,:3]) @ axes.T) * unit_to_m
+                local_m = Rotation.from_quat(link[3:]).apply(link_points) + link[:3] - origin
+            else:
+                local_m = ((authored_points - rmat[3,:3]) @ rax.T) * unit_to_m
             k, tris = 0, []
             for n in counts:
                 poly = indices[k : k + int(n)]; k += int(n)
                 tris.extend((poly[0] + v_off, poly[i] + v_off, poly[i + 1] + v_off) for i in range(1, int(n) - 1))
             if tris:
                 verts_all.append(local_m); faces_all.append(np.asarray(tris, dtype=np.int64)); v_off += len(local_m)
-        if verts_all:
-            try:
-                pos, quat = lm.get_instance_pose(0, label=lbl)
-                p = np.asarray(pos.detach().cpu().numpy() if hasattr(pos, "detach") else pos, dtype=np.float64).reshape(-1)[:3]
-                q = np.asarray(quat.detach().cpu().numpy() if hasattr(quat, "detach") else quat, dtype=np.float64).reshape(-1)[:4]
-                out[lbl] = {
-                    "vertices": np.concatenate(verts_all),
-                    "faces": np.concatenate(faces_all),
-                    "position_m": p,
-                    "orientation_wxyz": q,
-                    "physics_type": str((rec.get("physics") or {}).get("type") or "").lower(),
-                    "category": rec.get("category"),
-                }
-            except Exception:
-                continue
+        if not verts_all:
+            raise ValueError(f"no visible triangles for {lbl}")
+        pos, quat = lm.get_instance_pose(0, label=lbl)
+        p = np.asarray(pos.detach().cpu().numpy() if hasattr(pos, "detach") else pos, dtype=np.float64).reshape(-1)[:3]
+        q = np.asarray(quat.detach().cpu().numpy() if hasattr(quat, "detach") else quat, dtype=np.float64).reshape(-1)[:4]
+        vertices = np.concatenate(verts_all)
+        if live_links:
+            # Re-express the measured world mesh in the label root frame.
+            vertices = Rotation.from_quat(q[[1,2,3,0]]).inv().apply(vertices - p)
+        return {
+            "vertices": vertices,
+            "faces": np.concatenate(faces_all),
+            "position_m": p,
+            "orientation_wxyz": q,
+            "physics_type": str((rec.get("physics") or {}).get("type") or "").lower(),
+            "category": rec.get("category"),
+        }
+
+    for lbl, rec in records.items():
+        try:
+            out[lbl] = collect(lbl, rec)
+        except (AttributeError, TypeError, ValueError, IndexError, KeyError, RuntimeError) as exc:
+            if missing is not None:
+                missing[lbl] = repr(exc)
     return out
 
 
@@ -680,8 +733,9 @@ class FourWayEvaluator:
         mesh_res: dict[str, Any] = {"available": False, "passed": None, "max_penetration_mm": None, "penetrating_pairs": []}
         task = getattr(self.env, "task_name", None)
         meshes = {}
+        missing_meshes = {}
         try:
-            meshes = self.mesh_provider() if self.mesh_provider is not None else (collect_scene_visible_meshes(self.env) if hasattr(self.env, "scene_manager") else {})
+            meshes = self.mesh_provider() if self.mesh_provider is not None else (collect_scene_visible_meshes(self.env, missing=missing_meshes) if hasattr(self.env, "scene_manager") else {})
             required = TASK_OBJECTS.get(task, ())
             if task in PUSH_T_TASKS:
                 scoped = dict(meshes)
@@ -691,14 +745,19 @@ class FourWayEvaluator:
                 scoped = dict(meshes)
             if scoped:
                 mesh_res = check_mesh_penetration(scoped)
+            relevant_errors = {k:v for k,v in missing_meshes.items() if not required or task in PUSH_T_TASKS or k in required}
+            if relevant_errors:
+                mesh_res["missing_pose_or_mesh"] = relevant_errors
+                mesh_res["passed"] = conjunction([mesh_res["passed"], None])
             if set(required) - set(meshes):
                 mesh_res["missing_objects"] = sorted(set(required) - set(meshes))
                 mesh_res["passed"] = conjunction([mesh_res["passed"], None])
-        except (RuntimeError, ValueError, KeyError, ImportError) as exc:
+        except (AttributeError, TypeError, RuntimeError, ValueError, KeyError, ImportError) as exc:
             mesh_res["error"] = repr(exc)
 
         rows, cols = self.ring_tail_fn() if self.ring_tail_fn is not None else (None, None)
-        physical = task_evidence(task, rows, cols, meshes, mesh_res)
+        physical = task_evidence(task, rows, cols, meshes, mesh_res,
+                                 egg_evidence=getattr(self, "egg_evidence", None))
         findings = [f"mesh_penetration:{a}<->{b}:{d:.3f}mm>{PENETRATION_LIMIT_MM}mm" for a, b, d in mesh_res["penetrating_pairs"]]
         findings.extend(physical["findings"])
         phys_passed = conjunction([mesh_res["passed"], physical["passed"]])

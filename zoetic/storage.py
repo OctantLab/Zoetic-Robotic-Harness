@@ -216,6 +216,8 @@ CREATE TABLE IF NOT EXISTS model_requests (
     model TEXT NOT NULL,
     http_status INTEGER,
     duration_s REAL NOT NULL,
+    started_unix_s REAL,
+    finished_unix_s REAL,
     input_tokens INTEGER,
     cached_tokens INTEGER,
     output_tokens INTEGER,
@@ -266,6 +268,10 @@ class RunDB:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(SCHEMA_SQL)
+        existing = {row[1] for row in self.conn.execute("PRAGMA table_info(model_requests)")}
+        for column in ("started_unix_s", "finished_unix_s"):
+            if column not in existing:
+                self.conn.execute(f"ALTER TABLE model_requests ADD COLUMN {column} REAL")
         self.conn.commit()
         self._chain_prev = self._load_last_chain_hash()
 
@@ -328,12 +334,14 @@ class RunDB:
             separators=(",", ":"),
         ).encode("utf-8")
         chain_sha = hashlib.sha256(envelope).hexdigest()
+        started = self.conn.execute("SELECT started_unix_s FROM pending_model_requests WHERE id=?",
+                                    (pending_id,)).fetchone()
         self.conn.execute(
             """INSERT INTO model_requests(
                 round_idx, provider, model, http_status, duration_s,
                 input_tokens, cached_tokens, output_tokens, reasoning_tokens,
-                req_sha256, resp_sha256, prev_chain_sha256, chain_sha256, req_blob, resp_blob
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                req_sha256, resp_sha256, prev_chain_sha256, chain_sha256, req_blob, resp_blob, started_unix_s, finished_unix_s
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 round_idx,
                 provider,
@@ -350,6 +358,7 @@ class RunDB:
                 chain_sha,
                 zlib.compress(req_bytes, level=1),
                 zlib.compress(resp_bytes, level=1),
+                started[0] if started else None, time.time(),
             ),
         )
         if pending_id is not None:

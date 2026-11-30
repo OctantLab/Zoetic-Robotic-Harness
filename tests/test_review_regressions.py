@@ -44,12 +44,20 @@ def test_video_time_ignores_command_boundaries(deltas, expected):
     video._motion_sim_s = 0.0
     video._frame_counts = {"head": 0}
     video._last_rgb = {}
+    video._last_capture_s = {}
+    video._time_ranges = {"head": []}
     video.fps = 25
     video._closed = False
     video._procs = {"head": SimpleNamespace(stdin=io.BytesIO())}
+    source_sim_s = 3.376
     for dt in deltas:
-        video.push_frames({"head": np.zeros((2, 2, 3), dtype=np.uint8)}, dt_motion_s=dt)
+        source_sim_s += dt
+        video.push_frames({"head": np.zeros((2, 2, 3), dtype=np.uint8)}, dt_motion_s=dt, source_sim_s=source_sim_s)
     assert video._frame_counts["head"] == expected
+    ranges = video._time_ranges["head"]
+    assert sum(r["end_frame_exclusive"] - r["first_frame"] for r in ranges) == expected
+    if expected:
+        assert ranges[-1]["captured_sim_s"] == source_sim_s
 
 
 def _make_valid_three_way_suite(tmp_path: Path):
@@ -394,9 +402,10 @@ def test_p2_6_native_runtime_libraries_main_non_execve_and_zero_tick_mp4(tmp_pat
         vdir = tmp_path / "videos_0tick"
         vp = VideoPipeManager(vdir, {"head": (64, 48)}, fps=25, crf=18)
         still = np.full((48, 64, 3), 128, dtype=np.uint8)
-        vp.cache_still_frames({"head": still})
+        vp.cache_still_frames({"head": still}, source_sim_s=3.376)
         meta = vp.close()
         assert meta["head"]["frames"] == 1
+        assert json.loads((vdir/"video-time-map.json").read_text())["ranges"]["head"][0]["captured_sim_s"] == 3.376
         assert meta["head"]["size_bytes"] > 0
         probe = subprocess.run(
             [FFMPEG_BIN, "-v", "error", "-i", meta["head"]["path"], "-f", "null", "-"],
