@@ -6,6 +6,8 @@ import io,json,os,subprocess,sys,threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "robodojo_generic"))
+from motion_chunks import open_frame, recover
 _BIN = Path(__file__).resolve().parents[3] / ".tools/cuda128/bin"
 FF = str(_BIN / "ffmpeg")
 FP = str(_BIN / "ffprobe")
@@ -24,7 +26,7 @@ def _font():
     if _FONT_CACHE is None:_FONT_CACHE=ImageFont.truetype(FONT,22)
     return _FONT_CACHE
 def _render_frame(src,text,crop=None):
-    with Image.open(src) as raw:
+    with open_frame(src) as source, Image.open(source) as raw:
         im=raw.convert('RGB')
     if crop:im=im.crop((0,0,im.width,crop))
     s=min(W/im.width,(H-BAR)/im.height)
@@ -76,6 +78,8 @@ def run(run):
     if not (cap/'timeline.jsonl').exists():
         # Recorder motion-frames (640x536 with a native 56 px bar): normalise to the same row schema.
         cap=run;rows=[]
+        if any((run/"motion-frames").glob("chunk-*.sqlite")):
+            recover(run)
         with open(run/'motion-timeline.jsonl') as tl_file:
             for l in tl_file:
                 r=json.loads(l)

@@ -52,6 +52,8 @@ print(json.dumps(value))
     import robot_adapter
     original=robot_adapter.install
     def task_install(composed):
+        from cuda_joint_limits import install_cuda_joint_limits
+        install_cuda_joint_limits(composed.sim.device)
         original(composed)
         if composed.eval_cfg.task_name == "pour_liquid_into_cup":
             from liquid_evaluation import install_cuda_fluid

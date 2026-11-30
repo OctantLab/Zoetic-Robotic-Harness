@@ -1,4 +1,4 @@
-"""Contact corrections for the B601 CPU physics scenes, selected by the assets that are actually in the scene.
+"""Contact corrections for supported B601 physics scenes, selected by the assets that are actually in the scene.
 
 Until v0.5.0 a repair was switched on by layout number. Since v0.5.1 (user 2026-11-29: "从'看布局编号'改成'看场景里实际
 出现的是哪个物体'") it is switched on when the loaded scene holds the asset the repair was made for: same model of the
@@ -222,6 +222,10 @@ def _cross_layout_egg_holder(instance):
     return str(holders[0]["prim_path"])
 
 
+def _supports_device(task, device):
+    return device == "cpu" or (task == "fill_egg_holder" and device == "cuda:0")
+
+
 def status(config):
     """Why a run does or does not get a contact repair (host record; written by the adapter at every reset).
 
@@ -242,7 +246,7 @@ def status(config):
         return dict(out, has_repair_entry=False, selected=False, reason="no contact repair is defined for this task")
     if out["robot"] != "b601":
         reason = "contact repairs are only defined for the B601"
-    elif out["physics_device"] != "cpu":
+    elif not _supports_device(task, out["physics_device"]):
         reason = "contact repairs are only defined for CPU physics"
     elif task == "play_Xylophone" and config.get("layout_schedule"):
         reason = "the xylophone repair is not defined for a layout schedule"
@@ -261,13 +265,18 @@ def reset_record(config, loaded_layout, expected, corrections, detail=None):
         return None
     applied = bool(expected)
     here = tested(why["task"], why["eval_seed"], loaded_layout)
+    if why["task"] == "fill_egg_holder" and why["physics_device"] == "cuda:0":
+        here = False
     if applied:
         note = "applied" if here else "applied; the repair was not tested on this evaluation seed and layout"
     elif not why["selected"]:
         note = why["reason"]
     else:
         note = detail or "the loaded scene holds none of the assets this repair was made for"
-    return {"task": why["task"], "layout": loaded_layout, "eval_seed": why["eval_seed"], "applied": applied,
+    device_note = {}
+    if why["task"] == "fill_egg_holder" and why["physics_device"] == "cuda:0":
+        device_note["scientific_device_comparison"] = "CUDA egg physics is diagnostic. CPU is the reference device for cross-version comparisons. The fixed-load fixture produced different contact forces and empty CUDA native contact headers under confirmed load. Filtered tensor forces are a separate channel."
+    return {**device_note, "task": why["task"], "layout": loaded_layout, "eval_seed": why["eval_seed"], "applied": applied,
             "tested_on_this_eval_seed_and_layout": here, "expected_records": int(expected), "note": note,
             "selection": why, "corrections": corrections}
 
@@ -280,7 +289,7 @@ def for_config(config):
     if task == "play_Xylophone":
         import xylophone_contact_physics
         return xylophone_contact_physics.for_config(config)
-    if task not in TASKS or config.get("robot", "b601") != "b601" or config.get("physics_device") != "cpu":
+    if task not in TASKS or config.get("robot", "b601") != "b601" or not _supports_device(task, config.get("physics_device")):
         return None
     output = Path(config["output_root"])
 

@@ -52,13 +52,20 @@ def main():
     from adapter import make_session
     from formal_execution import ActionChannel,Recorder
     from formal_tools import TaskTools
-    session=None;recorder=None;guard=None;_host_backend=None;calls=[];asked=[];code=1;report={'mode':args.mode,'passed':False}
+    egg_audit=None;session=None;recorder=None;guard=None;_host_backend=None;calls=[];asked=[];code=1;report={'mode':args.mode,'passed':False}
     closing={}   # v0.4.35 (Codex review R02): the timing and progress fields of a model run, also written when it ends on an error
     try:
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
         # T2 backend, forwarding only; attached before any harness object exists (steps 2-3 read time/budget/robot state through it). Host face stays here.
         import backend_isaac;_policy_backend,_host_backend=backend_isaac.attach(session,run,args.mode)
         guard=_host_backend.start_scoring();recorder=Recorder(run,session,_host_backend)
+        if session.config.get('task') == 'fill_egg_holder' and robot_id == 'b601' and session.config.get('contact_diagnostics', True):
+            try:
+                from egg_audit import LiveEggAudit
+                egg_audit = LiveEggAudit(run, session, _host_backend, lambda: recorder.active)
+                recorder.egg_audit = egg_audit
+            except Exception:
+                save(run/'private-egg-audit-error.json', {'stage':'setup', 'error':traceback.format_exc()})
         channel=ActionChannel(run,session);channel.capture=recorder
         # v0.4 host-side motion options. Robot-only; the table plane comes from workstation.py (scene only in a truth run).
         _cfg=session.config;_motion={'line_motion':None}
@@ -219,7 +226,8 @@ def main():
                         'next_action':str(output['report'].get('next_action',''))[:220],
                         'tools':[_pt._brief(f['name'],f['result']) for f in feedback][:12]})
                     save(run/'token-usage.json',calls)
-                    recorder.flush();progress('round_done',turn)
+                    recorder.flush()
+                    progress('round_done',turn)
                     if (tools.control/'policy-finish.json').exists():reason='policy_declaration';break
                     if late:reason='budget_after_inflight_call';break
                     if not output['tool_calls'] and not rejected and not ALL_ROUNDS:reason='model_stopped';break
@@ -330,13 +338,25 @@ def main():
                     except Exception:save(run/'experience-records-status.json',{'built':False,'error':traceback.format_exc()[-1500:],**attempts})
                 except Exception:pass
         if session:
+            diagnostics_flushed = True
+            egg_status = 'setup_failed' if (run/'private-egg-audit-error.json').is_file() else 'not_requested'
             try:
                 import backend_isaac as _bi;(_host_backend or _bi.IsaacHostPrivate(session)).close_diagnostics()
-            except BaseException:traceback.print_exc()
+            except BaseException:
+                diagnostics_flushed = False
+                traceback.print_exc()
+            if egg_audit:
+                try:
+                    egg_audit.publish(final=True)
+                    egg_status = 'published'
+                except Exception:
+                    egg_status = 'failed'
+                    save(run/'private-egg-audit-error.json', {'stage':'final', 'error':traceback.format_exc()})
             # Kit/omni.syntheticdata.plugin can deadlock the C++ GIL on session.close(); exit via os._exit(code) after
             # all recorder/diagnostics/ledger/experience records are flushed above.
             save(run/'shutdown-status.json',{'state':'process_exit_fast_teardown','seconds':0,
-                'evidence_flushed':True,'experiment_completed_before_teardown':not report.get('error'),
+                'evidence_flushed':diagnostics_flushed and egg_status in ('published','not_requested'),
+                'egg_audit_status':egg_status,'experiment_completed_before_teardown':not report.get('error'),
                 'termination':report.get('termination')})
     return code
 

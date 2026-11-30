@@ -3,6 +3,7 @@ import json, shutil, hashlib, sys, time
 from pathlib import Path
 r = Path(sys.argv[1]); mf = r/'motion-frames'
 files = [f for f in mf.iterdir() if f.is_file()] if mf.is_dir() else []
+if any(f.name.startswith('chunk-') for f in files): print('kept: chunk archives contain original motion evidence', r); sys.exit(0)
 if not files: sys.exit(0)
 vr, vm, tl = r/'review-video/video-report.json', r/'review-video/video-time-map.json', r/'motion-timeline.jsonl'
 if not (vr.exists() and vm.exists() and tl.exists()): print('kept: no verified video/map', r); sys.exit(0)

@@ -55,6 +55,9 @@ def main():
     p.add_argument('--bench-trials',type=str,help='cloth_bench only: JSON list of [arm,keypoint,depth_m,opening]')
     p.add_argument('--coarse-link-spheres',action='store_true',help='use the original 30 mm AABB cell spheres for the arm links and palm instead of the manufacturer-mesh fit')
     p.add_argument('--table-plane',choices=('declared','depth_estimate'),default='declared',help='v0.4.9, runs without scene truth: table top for the line executor\'s dip rule. declared = cell constant in workstation.py; depth_estimate = largest horizontal plane in the first head depth image (falls back to declared when the estimate is refused). The planner table slab always uses the declared constant')
+    p.add_argument('--egg-anomaly-review', action=argparse.BooleanOptionalAction, default=None,
+                   help='host-only independent CLI review of egg anomalies (default on for formal egg runs)')
+    p.add_argument('--egg-noise-calibration', type=Path, help='host-only unloaded/loaded bench receipt for the egg contact audit')
     p.add_argument('--no-contact-diagnostics', action='store_true', help='host only: disable contact reports and contact-force views; the private record marks this missing')
     p.add_argument('--private-marker-test',action='store_true',help='v0.4.9 host check (modes without a policy model): tag every row of the private contact, drive, layout, physics and scoring channels with a unique marker and fail the run if it shows up in any tool result or under public/, action-results/, receipts/')
     p.add_argument('--no-line-motion',action='store_true',help='v0.4: keep the stock one-target move executor even when the robot profile enables line motion')
@@ -162,6 +165,13 @@ def main():
     config['table_plane_source']=args.table_plane
     if args.private_marker_test and args.mode not in ('acceptance','v2check','calibration','mechanism'):raise ValueError('--private-marker-test is for host modes without a policy model')
     config['private_marker_test']=bool(args.private_marker_test)
+    config['egg_anomaly_review'] = args.egg_anomaly_review if args.egg_anomaly_review is not None else args.mode == 'formal' and args.task == 'fill_egg_holder'
+    if args.egg_noise_calibration:
+        from isaac_storage import atomic_write_bytes
+        from egg_audit import calibration_path
+        audit = run / 'private-egg-audit'
+        audit.mkdir(mode=0o700, exist_ok=True)
+        atomic_write_bytes(audit/'noise-calibration.json', calibration_path(args.egg_noise_calibration).read_bytes(), mode=0o600)
     config['contact_diagnostics']=not args.no_contact_diagnostics
     config['table_plane']=workstation.for_config(config)
     if args.no_depth and args.model_backends!='disabled':raise ValueError('--no-depth needs --model-backends disabled (SAM3 and the grasp model read depth)')

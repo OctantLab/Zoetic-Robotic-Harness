@@ -33,6 +33,11 @@ def test_only_task_robot_and_physics_device_decide_whether_the_repair_code_is_in
     for options in ({"robot": "arx_x5"}, {"physics_device": "cuda:0"}):
         assert contact_repairs.for_config(dict(cfg, task="arrange_largest_number", layout_id=29, **options)) is None
         assert contact_repairs.for_config(dict(cfg, task="play_Xylophone", layout_id=10, eval_seed=1, **options)) is None
+    gpu_eggs = dict(cfg, task="fill_egg_holder", layout_id=26, physics_device="cuda:0")
+    assert contact_repairs.for_config(gpu_eggs) is not None
+    record = contact_repairs.reset_record(gpu_eggs, 26, 6, {"fingers": []})
+    assert record["applied"] and not record["tested_on_this_eval_seed_and_layout"]
+    assert "CPU is the reference" in record["scientific_device_comparison"]
     # v0.5.0 returned None for layouts outside its table; the layout number no longer decides.
     for task, layout in (("arrange_largest_number", 28), ("sweep_blocks", 5), ("fill_egg_holder", 3), ("insert_tubes", 54),
                          ("press_by_number", 0)):

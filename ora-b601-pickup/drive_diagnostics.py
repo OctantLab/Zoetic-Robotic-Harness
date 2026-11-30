@@ -4,9 +4,10 @@ Stop triggers are facts; possible physical causes remain hypotheses. Contact
 identity and separation stay in this private recorder, never in action receipts.
 """
 from collections import Counter
-import gzip
+from contact_archive import ContactArchive
 import json
 import math
+import sys
 import time
 from pathlib import Path
 from isaac_storage import atomic_write_text
@@ -20,6 +21,21 @@ def _tag(row, channel):
         return private_marker.tag(row, channel)
     except Exception:
         return row
+
+
+def _contact_vector(value, native_type):
+    # Isaac's Float3 state is an owned tuple of the three component values.
+    # Sequence-valued adapters and test fixtures keep their ordinary iteration semantics.
+    if type(value) is native_type:
+        return native_type.__getstate__(value)
+    return list(value)
+
+
+def _write_row(stream, row):
+    if isinstance(stream, ContactArchive):
+        stream.append(row)
+    else:
+        stream.write(json.dumps(row, allow_nan=False) + '\n')
 
 
 def array(value):
@@ -235,9 +251,9 @@ class DriveDiagnostics:
         self.root.mkdir(mode=0o700)
         self.config = readback(session)
         (self.root/'readback.json').write_text(json.dumps(self.config, indent=2))
-        self.stream = gzip.open(self.root/'physics.jsonl.gz', 'wt', compresslevel=1)
+        self.stream = ContactArchive(self.root/'physics.jsonl.gz')
         self.contact_enabled = session.config.get('contact_diagnostics', True)
-        self.source_stream = gzip.open(self.root/'source-contacts.jsonl.gz', 'xt', compresslevel=1) if self.contact_enabled else None
+        self.source_stream = ContactArchive(self.root/'source-contacts.jsonl.gz', exclusive=True) if self.contact_enabled else None
         self.task = session.config.get('task')
         self.distractor_paths = _extract_distractor_paths(session)
         self.totals = {
@@ -309,6 +325,7 @@ class DriveDiagnostics:
             self._defer_non_robot_callback = bool(
                 active and self.contact_enabled and self.source_stream is not None and self.interface is not None
             )
+            self._has_stamped_callback = False
             self._deferred_callback_rows = []
             try:
                 result = original(*args, **kwargs)
@@ -368,7 +385,7 @@ class DriveDiagnostics:
                         act_counts['deduped_to_source_buffer'] += 1
                     continue
             _tag(row, 'contact_report')
-            self.stream.write(json.dumps(row, allow_nan=False)+'\n')
+            _write_row(self.stream, row)
             counts['retained'] += 1
             if act_counts is not None:
                 act_counts['retained'] += 1
@@ -389,6 +406,7 @@ class DriveDiagnostics:
         context = self.context or ({} if direct else getattr(self, 'last_context', None)) or {}
         distractors = getattr(self, 'distractor_paths', ())
         defer_non_robot = (not direct) and bool(getattr(self, '_defer_non_robot_callback', False))
+        native_vector = getattr(sys.modules.get('carb'), 'Float3', None)
         for h in headers:
             actor0, actor1 = self._sdf_path(h.actor0), self._sdf_path(h.actor1)
             if not retain_pair(self.task, (actor0, actor1), distractor_paths=distractors):
@@ -417,16 +435,22 @@ class DriveDiagnostics:
                 c = data[i]
                 separation = getattr(c, 'separation', None)
                 row['contacts'].append({'separation_m': float(separation) if separation is not None and np.isfinite(separation) else None,
-                                        'impulse': list(c.impulse), 'normal': list(c.normal), 'position': list(c.position)})
+                                        'impulse': _contact_vector(c.impulse, native_vector),
+                                        'normal': _contact_vector(c.normal, native_vector),
+                                        'position': _contact_vector(c.position, native_vector)})
             if defer_non_robot and not robot_involved:
-                self._deferred_callback_rows.append((row, getattr(h, 'contact_event_physics_step', None)))
+                reported_step = getattr(h, 'contact_event_physics_step', None)
+                if reported_step is not None:
+                    self._has_stamped_callback = True
+                self._deferred_callback_rows.append((row, reported_step))
                 continue
             _tag(row, 'source_contact' if direct else 'contact_report')
-            stream.write(json.dumps(row, allow_nan=False)+'\n')
+            _write_row(stream, row)
             counts['retained'] += 1
             if act_counts is not None:
                 act_counts['retained'] += 1
-            if direct and written is not None and not robot_involved:
+            if (direct and written is not None and not robot_involved
+                    and getattr(self, '_has_stamped_callback', False)):
                 written[self._contact_key(row, source_step)] += 1
             if not direct and self.context and robot_involved:
                 self.contacts.append(row)
@@ -446,6 +470,7 @@ class DriveDiagnostics:
         # Never assign this stamp to a deferred callback or to a multi-step interval.
         counts = self.totals['current_step_buffer']
         reason = None
+        header_count = None
         if after != before + 1:
             reason = 'physics_clock_did_not_advance_exactly_once'
         elif self.interface is None:
@@ -453,15 +478,19 @@ class DriveDiagnostics:
         else:
             try:
                 headers, data, *_ = self.interface.get_contact_report()
+                header_count = len(headers)
                 if self.session._clock() != after:
                     raise ValueError('physics clock advanced during contact read')
                 self._record_reports(headers, data, source_step=after, written=written)
+                cfg = getattr(self.session, 'config', {})
+                if header_count == 0 and cfg.get('task') == 'fill_egg_holder' and str(cfg.get('physics_device')).startswith('cuda'):
+                    reason = 'empty_native_read_on_cuda_unverified'
             except Exception as exc:
                 reason = repr(exc)
         counts['unavailable_steps' if reason else 'sampled_steps'] += 1
         marker = {'kind': 'source_sample', 'physics_step': after, 'previous_step': before,
-                  'available': reason is None, 'missing_reason': reason}
-        self.source_stream.write(json.dumps(marker)+'\n')
+                  'available': reason is None, 'missing_reason': reason, 'native_header_count': header_count}
+        _write_row(self.source_stream, marker)
         return reason is None
 
     def sample(self):
@@ -491,7 +520,7 @@ class DriveDiagnostics:
                     value['measured_joint_force_unavailable'] = True
                 row['arms'][arm] = value
             self.samples.append(_tag(row, 'drive_sample'))
-            self.stream.write(json.dumps(row, allow_nan=False)+'\n')
+            _write_row(self.stream, row)
             self.count += 1
         except Exception as exc:
             if len(self.errors)<30: self.errors.append({'sample': repr(exc)})
@@ -508,7 +537,7 @@ class DriveDiagnostics:
                  'contacts':[{'normal_force_N':float(forces[k].item()),'position':points[k].tolist(),
                     'normal':normals[k].tolist(),'separation_m':float(separations[k].item())} for k in range(start,end)]}
             self.contacts.append(_tag(row, 'contact_tensor'))
-            self.stream.write(json.dumps(row,allow_nan=False)+'\n')
+            _write_row(self.stream, row)
 
     def receipt(self, value):
         aid = value['action_id']
@@ -540,13 +569,19 @@ class DriveDiagnostics:
     def close(self):
         if self.closed:return
         self.closed = True
-        self._flush_deferred_callbacks()
+        try:
+            self._flush_deferred_callbacks()
+        except Exception as exc:
+            self.errors.append({'deferred_callback_close': repr(exc)})
         subscribed = self.subscription is not None
         self.subscription = None
-        self.stream.close()
-        if self.source_stream:
-            self.source_stream.close()
-        self.write_coverage('finished', subscribed)
+        for archive in (self.stream, self.source_stream):
+            if archive is not None:
+                try:
+                    archive.close()
+                except Exception as exc:
+                    self.errors.append({'archive_close': repr(exc)})
+        self.write_coverage('incomplete' if self.errors else 'finished', subscribed)
         (self.root/'completion.json').write_text(json.dumps({'samples': self.count, 'errors': self.errors,
             'complete': not self.errors, 'private_only': True}, indent=2))
 

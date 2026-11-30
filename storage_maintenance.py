@@ -16,6 +16,7 @@ removing unique depth needs an explicit user command (AGENTS.md, 2026-11-02).
 """
 from __future__ import annotations
 import argparse, collections, concurrent.futures as cf, hashlib, io, json, os, re, shutil, sys, time, uuid, zipfile
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -293,8 +294,44 @@ def stream_key(p):
     return head + '/' + re.sub(r'\d+', '#', base, count=1)
 
 
+@lru_cache(maxsize=4096)
+def _declared_attachments(record_dir):
+    """A camera file named by a hash-bearing observation contract must keep its exact bytes."""
+    names = set()
+    for filename in ('packet.json', 'observation.json'):
+        record = record_dir / filename
+        if not record.is_file():
+            continue
+        with record.open() as stream:
+            data = json.load(stream)
+        cameras = data.get('cameras') if isinstance(data, dict) else None
+        if not isinstance(cameras, dict):
+            continue
+        for camera, info in cameras.items():
+            files = info.get('files') if isinstance(info, dict) else None
+            if not isinstance(files, dict):
+                continue
+            for entry in files.values():
+                if not isinstance(entry, dict) or not entry.get('sha256'):
+                    continue
+                ref = Path(entry['path'])
+                if ref.parent.name == camera:
+                    names.add((camera, ref.name))
+    return names
+
+
+def declared_attachment(p):
+    path = Path(p)
+    if path.parent.name not in ('head', 'left_wrist', 'right_wrist'):
+        return False
+    return (path.parent.name, path.name) in _declared_attachments(path.parent.parent)
+
+
 def is_frame(p):
-    return bool(FRAME_RE.search(p)) and not NOT_FRAME_RE.search(p)
+    # The v0.6.1 motion recorder stores indexed multi-camera archives and recovery journals here.
+    if '/motion-frames/' in p and Path(p).name.startswith(('chunk-', '.chunk-')):
+        return False
+    return bool(FRAME_RE.search(p)) and not NOT_FRAME_RE.search(p) and not declared_attachment(p)
 
 
 def _hash_job(p):
@@ -469,8 +506,8 @@ def is_evidence_png(p):
 
 
 def convert(files, m, dry_run):
-    pngs = [p for s, p in files if is_evidence_png(p)]
-    depths = [p for s, p in files if is_depth(p)]
+    pngs = [p for s, p in files if is_evidence_png(p) and not declared_attachment(p)]
+    depths = [p for s, p in files if is_depth(p) and not declared_attachment(p)]
     with cf.ProcessPoolExecutor(WORKERS) as ex:
         for job, items in ((_png_job, pngs), (_depth_job, depths)):
             for row in ex.map(job, items, [dry_run] * len(items), chunksize=8):
@@ -664,6 +701,25 @@ def resolve_manifests(path, tag=None):
 
 def resolve(path, tag=None):
     """Where an old path's content lives now: frame dedup -> lossless convert -> small-file ZIP."""
+    member = Path(path)
+    archive = member.parent
+    if archive.parent.name == 'motion-frames' and archive.match('chunk-*.zip'):
+        step = dict(step='packed', archive=str(archive), member=member.name, archive_exists=archive.is_file(),
+                    member_in_archive=False)
+        if archive.is_file():
+            try:
+                with zipfile.ZipFile(archive) as z:
+                    timeline = json.loads(z.read('timeline.json'))
+                    rel = str(Path('motion-frames') / archive.name / member.name)
+                    expected = next(row['frame_hashes'][camera] for row in timeline
+                                    for camera, ref in row['paths'].items() if ref == rel)
+                    actual = hashlib.sha256(z.read(member.name)).hexdigest()
+                    step.update(member_in_archive=True, sha256=actual, hash_verified=actual == expected)
+            except (KeyError, StopIteration, ValueError, OSError, zipfile.BadZipFile) as exc:
+                step['error'] = type(exc).__name__
+        return dict(query=str(path), exists=False, steps=[step], current=str(path), current_exists=False,
+                    readable=bool(step.get('hash_verified')), searched='motion chunk index and member bytes',
+                    manifests_read={'frames': 0, 'convert': 0})
     steps = []; where, manifests = resolve_manifests(path, tag); read = {'frames': 0, 'convert': 0}
     def rows(phase, needle):
         for f in manifests[phase]:
@@ -697,7 +753,6 @@ def resolve(path, tag=None):
                 # is opened and asked; a missing archive or a missing member is said, and the lookup does not succeed.
                 archive = d / '_packed-smallfiles.zip'; inside = False
                 if archive.is_file():
-                    import zipfile
                     try:
                         with zipfile.ZipFile(archive) as z: inside = rel in z.namelist()
                     except Exception: inside = False
