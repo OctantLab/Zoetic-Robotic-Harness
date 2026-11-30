@@ -1,5 +1,6 @@
 """Independent review & P0-P2 closing regressions for Zoetic v2."""
 from dataclasses import replace
+import hashlib
 import io
 import json
 import os
@@ -19,7 +20,7 @@ import zoetic.native_runtime as native_runtime
 from zoetic.prompts import DEPTH_TOOL_NAMES, build_system_prompt, spatial_guidance_block
 from zoetic.protocol import PairwiseLockViolation, RunConfig, verify_pairwise_suite
 from zoetic.sim_robodojo import FFMPEG_BIN, SimRobodojoBackend, VideoPipeManager, _ffmpeg_env
-from zoetic.storage import RunDB, write_atomic
+from zoetic.storage import RunDB, write_atomic, write_json_atomic
 from zoetic.tools import ToolBox
 
 
@@ -64,13 +65,25 @@ def _make_valid_three_way_suite(tmp_path: Path):
             db.execute("create table metadata(key text, value_json text)")
             db.execute("create table rounds(round_idx integer primary key)")
             db.execute("insert into rounds values (0)")
+            qdir = tmp_path / "qualification-ok"
+            qdir.mkdir()
+            core = {"git_commit": "b" * 40, "dirty": False, "model": "gpt-6.2-astra",
+                    "robot": "b601", "policy_kind": "codex_cli"}
+            fp = {**core, "configuration": {"single_run_memory": True, "depth_enabled": True},
+                  "fingerprint_sha256": hashlib.sha256(json.dumps(core, sort_keys=True).encode()).hexdigest()}
+            proof = write_json_atomic(qdir / "qualification-proof.json", {
+                "run_id": qdir.name, "passed": True, "fingerprint": fp})
+            finish = {"run_id": path.name, "stop_reason": "model_declared_finished"}
+            evaluation = {"original_reward": 0.0, "physical_verification_passed": False}
+            write_json_atomic(path / "summary.json", {**finish, "rounds_executed": 1, "eval_readout": evaluation})
+            write_json_atomic(path / "runtime/state.json", {**finish, "state": "finished"})
             values = dict(
                 config=RunConfig("deposit_coin", layout_id=33).as_dict(),
                 git_commit="b" * 40,
                 layout_sha256=digest,
                 run_id=path.name,
                 source_clean=True,
-                qualification={"run_id": "qualification-ok", "sha256": "c" * 64},
+                qualification={"run_id": qdir.name, "path": str(proof), "sha256": hashlib.sha256(proof.read_bytes()).hexdigest()},
                 run_outcome={"stop_reason": "model_declared_finished", "rounds_executed": 1},
                 eval_readout={"original_reward": 0.0, "physical_verification_passed": False},
             )
@@ -93,10 +106,18 @@ def _make_valid_three_way_suite(tmp_path: Path):
                 task_time_limit={"rule": "none"}, policy_time_counts="model",
             )
             trial_report = dict(
-                passed=True, harness_checks_passed=True, model_calls=3,
+                passed=True, harness_checks_passed=True, model_calls=3, model_calls_started=3, termination="model_stopped",
+                harness_commit=cfg["harness_commit"], fingerprint={"worker": "c" * 64},
                 admission_waived=False, offline_evaluation={"original_reward": 0.0},
             )
-            (path / "config.json").write_text(json.dumps(cfg))
+            write_json_atomic(path / "qualification-binding.json", {"passed": True, "robot_design": "b601",
+                "model": cfg["policy_model"], "fingerprint": trial_report["fingerprint"]})
+            write_json_atomic(path / "model-attempts.json", {"rounds_started": [0, 1, 2],
+                "model_calls_returned": 3, "model_calls_started": 3, "termination": "model_stopped",
+                "round_without_reply": None, "run_error": False})
+            write_json_atomic(path / "trial-status.json", {"state": "round_done", "round": 2, "model_calls": 3})
+            write_json_atomic(path / "token-usage.json", [{}, {}, {}])
+            write_json_atomic(path / "config.json", cfg)
             (path / "request.json").write_text(json.dumps(request))
             (path / "trial-report.json").write_text(json.dumps(trial_report))
     return {"cells": [cell], "runs": runs}, runs
@@ -114,19 +135,19 @@ def test_recorded_three_way_suite_reads_actual_settings_and_rejects_confounders_
     orig_rep = json.loads((a_dir / "trial-report.json").read_text())
 
     # Flip depth_camera -> caught as arm mismatch
-    (a_dir / "config.json").write_text(json.dumps({**orig_cfg, "depth_camera": False}))
+    write_json_atomic(a_dir / "config.json", {**orig_cfg, "depth_camera": False})
     with pytest.raises(PairwiseLockViolation, match="depth"):
         verify_recorded_suite(suite)
 
     # Check all Route A auxiliary confounders
     for bad_flag in ("protocol_notes", "tell_policy_time", "reach_map_tool", "thin_object_tools", "grasp_journal", "waive_admission"):
-        (a_dir / "config.json").write_text(json.dumps({**orig_cfg, bad_flag: True}))
+        write_json_atomic(a_dir / "config.json", {**orig_cfg, bad_flag: True})
         with pytest.raises(PairwiseLockViolation, match=bad_flag):
             verify_recorded_suite(suite)
-    (a_dir / "config.json").write_text(json.dumps({**orig_cfg, "policy_time_counts": "wall"}))
+    write_json_atomic(a_dir / "config.json", {**orig_cfg, "policy_time_counts": "wall"})
     with pytest.raises(PairwiseLockViolation, match="policy_time_counts"):
         verify_recorded_suite(suite)
-    (a_dir / "config.json").write_text(json.dumps(orig_cfg))
+    write_json_atomic(a_dir / "config.json", orig_cfg)
 
     (a_dir / "admission-waiver.json").write_text("{}")
     with pytest.raises(PairwiseLockViolation, match="waive_admission"):
@@ -140,10 +161,10 @@ def test_recorded_three_way_suite_reads_actual_settings_and_rejects_confounders_
         {**orig_rep, "model_calls": 0},
         {**orig_rep, "admission_waived": True},
     ):
-        (a_dir / "trial-report.json").write_text(json.dumps(bad_rep))
+        write_json_atomic(a_dir / "trial-report.json", bad_rep)
         with pytest.raises(PairwiseLockViolation, match="did not complete cleanly"):
             verify_recorded_suite(suite)
-    (a_dir / "trial-report.json").write_text(json.dumps(orig_rep))
+    write_json_atomic(a_dir / "trial-report.json", orig_rep)
     assert verify_recorded_suite(suite)["verified"]
 
     # Check Route B crashed / 0-round / missing qualification rejection
@@ -151,10 +172,43 @@ def test_recorded_three_way_suite_reads_actual_settings_and_rejects_confounders_
     for bad_outcome in (
         {"stop_reason": "policy_driver_failed", "rounds_executed": 1},
         {"stop_reason": "model_declared_finished", "rounds_executed": 0},
+        {"stop_reason": "model_declared_finished", "rounds_executed": 2},
     ):
         with sqlite3.connect(b_dir / "run.db") as conn:
             conn.execute("update metadata set value_json=? where key='run_outcome'", (json.dumps(bad_outcome),))
         with pytest.raises(PairwiseLockViolation, match="did not complete cleanly"):
+            verify_recorded_suite(suite)
+
+
+@pytest.mark.parametrize("defect", ["missing_sha", "stale_path", "wrong_revision", "changed_hash", "missing_summary",
+                                    "wrong_final_state", "a_round_count", "a_proof_binding"])
+def test_archived_comparison_evidence(tmp_path, defect):
+    suite, runs = _make_valid_three_way_suite(tmp_path)
+    a_dir, b_dir = Path(runs[0]["run_dir"]), Path(runs[2]["run_dir"])
+    with sqlite3.connect(b_dir / "run.db") as db:
+        receipt = json.loads(db.execute("select value_json from metadata where key='qualification'").fetchone()[0])
+        if defect == "missing_sha":
+            del receipt["sha256"]
+        elif defect == "stale_path":
+            receipt["path"] = "/old/archive/qualification-ok/qualification-proof.json"
+        elif defect == "changed_hash":
+            receipt["sha256"] = "0" * 64
+        elif defect == "wrong_revision":
+            db.execute("update metadata set value_json=? where key='git_commit'", (json.dumps("d" * 40),))
+        elif defect == "missing_summary":
+            (b_dir / "summary.json").unlink()
+        elif defect == "wrong_final_state":
+            write_json_atomic(b_dir / "runtime/state.json", {"state": "failed"})
+        elif defect == "a_round_count":
+            write_json_atomic(a_dir / "token-usage.json", [{}, {}])
+        elif defect == "a_proof_binding":
+            p = a_dir / "qualification-binding.json"
+            write_json_atomic(p, {**json.loads(p.read_bytes()), "fingerprint": {"worker": "0" * 64}})
+        db.execute("update metadata set value_json=? where key='qualification'", (json.dumps(receipt),))
+    if defect == "stale_path":
+        assert verify_recorded_suite(suite)["verified"]
+    else:
+        with pytest.raises(PairwiseLockViolation):
             verify_recorded_suite(suite)
 
 
@@ -399,6 +453,13 @@ def test_p2_7_admission_fingerprint_and_treatment_arm_qualification(tmp_path, mo
     ).validated()
     res = admission.require_qualification(treatment_cfg)
     assert res["run_id"] == qdir.name
+    assert res["qualified_configuration"]["info_mode"] == "sensor_only"
+    assert res["effective_configuration"]["info_mode"] == "spatial_open"
+    cards = tmp_path / "cards"
+    cards.mkdir()
+    write_atomic(cards / "note.txt", "example")
+    with pytest.raises(ValueError, match="experience mount"):
+        admission.require_qualification(replace(treatment_cfg, experience_cards_dir=str(cards)))
 
     # Mismatched robot or model MUST be rejected
     with pytest.raises(ValueError, match="fingerprint"):

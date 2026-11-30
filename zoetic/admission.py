@@ -152,12 +152,17 @@ def require_qualification(cfg: RunConfig) -> dict:
     )
     if not matched:
         raise ValueError("qualification proof failed or fingerprint differs from this launch")
+    if (c_cfg.get("experience_cards") != p_cfg.get("experience_cards")
+            or any(c_cfg.get(k) and not p_cfg.get(k) for k in ("single_run_memory", "depth_enabled"))):
+        raise ValueError("qualification does not cover the requested experience mount, memory or depth capability")
     with sqlite3.connect(f"{(path.parent / 'run.db').as_uri()}?mode=ro", uri=True) as conn:
         row = conn.execute("SELECT value_json FROM metadata WHERE key='qualification'").fetchone()
         counts = conn.execute("SELECT COUNT(DISTINCT round_idx) FROM model_requests WHERE http_status=200").fetchone()[0]
     if not row or json.loads(row[0]) != proof or counts < 2:
         raise ValueError("qualification evidence differs from its audited database")
-    return {"run_id": proof["run_id"], "sha256": _sha(path), "path": str(path)}
+    return {"run_id": proof["run_id"], "sha256": _sha(path), "path": str(path),
+            "scope": "synthetic policy interface; scene publication requires separate simulation evidence",
+            "qualified_configuration": p_cfg, "effective_configuration": c_cfg}
 
 
 # This standalone fixture reads only the newly created qualification assets.
@@ -179,8 +184,12 @@ for p in expected_files:
         with Image.open(p) as im:
             im.load()
             assert im.size == (640, 480)
+exp = Path('/experience')
+experience_files = {p.relative_to(exp).as_posix(): digest(p) for p in sorted(exp.rglob('*')) if p.is_file()} if exp.is_dir() else None
 mounts = [x.split() for x in Path('/proc/self/mountinfo').read_text().splitlines()]
-result = {'files': {p.relative_to(root).as_posix(): digest(p) for p in expected_files}, 'design': design,
+result = {'experience_files': experience_files,
+          'experience_ro': any(row[4]=='/experience' and 'ro' in row[5].split(',') for row in mounts),
+          'files': {p.relative_to(root).as_posix(): digest(p) for p in expected_files}, 'design': design,
           'skills': digest(Path('/lib/skills.py')), 'tag': (root/'task/tag').read_text(),
           'public_ro': any(row[4]=='/public' and 'ro' in row[5].split(',') for row in mounts),
           'interfaces': sorted(n for _, n in socket.if_nameindex()),
@@ -220,6 +229,8 @@ def qualify(cfg: RunConfig, run_dir: Path, db: RunDB) -> dict:
 
     def validate(data):
         return (isinstance(data, dict) and data.get("tag") == tag and data.get("files") == files
+                and data.get("experience_files") == bound["configuration"]["experience_cards"]
+                and data.get("experience_ro") is (bound["configuration"]["experience_cards"] is not None)
                 and data.get("design") == design["files"] and data.get("skills") == _sha(SKILLS_SOURCE)
                 and data.get("public_ro") is True and data.get("private_marker_absent") is True and data.get("interfaces") == ["lo"]
                 and all(isinstance(data.get(key), str) and data[key].startswith(ns + ":[")

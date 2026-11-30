@@ -33,6 +33,12 @@ def layout_digests(configs):
     return {cell: layout_digest(*cell) for cell in cells}
 
 
+def _json_file(path):
+    if not path.is_file():
+        raise PairwiseLockViolation(f"Missing archive evidence: {path}")
+    return json.loads(path.read_bytes())
+
+
 def _read_a(path: Path):
     config = json.loads((path / "config.json").read_text(encoding="utf-8"))
     request = json.loads((path / "request.json").read_text(encoding="utf-8"))
@@ -64,11 +70,34 @@ def _read_a(path: Path):
         or bool(report.get("error"))
         or report.get("termination") == "run_error"
         or bool(report.get("admission_waived"))
-        or int(report.get("model_calls") or 0) < 1
+        or type(report.get("model_calls")) is not int or report["model_calls"] < 1
         or not isinstance(report.get("offline_evaluation"), dict)
         or bool(report["offline_evaluation"].get("after_run_error"))
     ):
         raise PairwiseLockViolation(f"Route A run {path.name} did not complete cleanly")
+
+    attempts = _json_file(path / "model-attempts.json")
+    calls = _json_file(path / "token-usage.json")
+    status = _json_file(path / "trial-status.json")
+    n = report["model_calls"]
+    if (type(n) is not int or status.get("state") != "round_done" or status.get("round") != n - 1
+            or status.get("model_calls") != n or report.get("model_calls_started") != n):
+        raise PairwiseLockViolation(f"Route A {path.name} last round status disagrees with trial-report")
+    allowed = {"policy_declaration", "model_stopped", "model_call_budget", "new_call_time_budget",
+               "budget_after_inflight_call", "native_action_budget_exhausted"}
+    if (report.get("termination") not in allowed or attempts.get("termination") != report["termination"]
+            or attempts.get("run_error") is not False or attempts.get("round_without_reply") is not None
+            or attempts.get("rounds_started") != list(range(n))
+            or attempts.get("model_calls_returned") != n or attempts.get("model_calls_started") != n
+            or not isinstance(calls, list) or len(calls) != n):
+        raise PairwiseLockViolation(f"Route A {path.name} round records or termination disagree")
+    proof = _json_file(path / "qualification-binding.json")
+    held = proof.get("fingerprint") or {}
+    used = report.get("fingerprint") or {}
+    if (proof.get("passed") is not True or proof.get("model") != config["policy_model"]
+            or proof.get("robot_design") != config["robot"] or report.get("harness_commit") != source
+            or not used or any(held.get(key) != digest for key, digest in used.items())):
+        raise PairwiseLockViolation(f"Route A {path.name} qualification or version binding differs")
 
     info = "sensor_only"
     if config["privileged_scene_info"]:
@@ -114,15 +143,49 @@ def _read_b(path: Path):
     if (
         not isinstance(outcome, dict)
         or outcome.get("stop_reason") not in _VALID_ROUTE_B_STOP_REASONS
-        or int(outcome.get("rounds_executed") or 0) < 1
-        or (round_rows is not None and round_rows < 1)
+        or type(outcome.get("rounds_executed")) is not int or outcome["rounds_executed"] < 1
         or meta.get("policy_error") is not None
         or not isinstance(meta.get("eval_readout"), dict)
     ):
         raise PairwiseLockViolation(f"Route B run {path.name} did not complete cleanly")
-    state_file = path / "runtime/state.json"
-    if state_file.is_file() and json.loads(state_file.read_text(encoding="utf-8")).get("state") != "finished":
-        raise PairwiseLockViolation(f"Route B run {path.name} runtime state is not 'finished'")
+    if round_rows != outcome["rounds_executed"]:
+        raise PairwiseLockViolation(
+            f"Route B {path.name} did not complete cleanly: run_outcome declares "
+            f"{outcome['rounds_executed']} rounds, rounds table contains {round_rows}"
+        )
+    summary = _json_file(path / "summary.json")
+    state = _json_file(path / "runtime/state.json")
+    if (state.get("state") != "finished" or state.get("run_id") != path.name
+            or summary.get("run_id") != path.name or summary.get("rounds_executed") != round_rows
+            or summary.get("stop_reason") != outcome["stop_reason"] or state.get("stop_reason") != outcome["stop_reason"]
+            or summary.get("eval_readout") != meta["eval_readout"]):
+        raise PairwiseLockViolation(f"Route B {path.name} summary or final state disagrees with run.db")
+    qid = qual["run_id"]
+    if (not isinstance(qid, str) or not re.fullmatch(r"qualification-[A-Za-z0-9_-]+", qid)
+            or not re.fullmatch(r"[0-9a-f]{64}", qual.get("sha256") or "")):
+        raise PairwiseLockViolation(f"Route B {path.name} missing qualification ID or SHA-256")
+    recorded = Path(qual.get("path") or "")
+    name = "qualification-proof.json"
+    candidates = [path.parent / qid / name, *path.parent.parent.glob(f"*/{qid}/{name}")]
+    if recorded.name == name and recorded.parent.name == qid:
+        candidates.append(recorded if recorded.is_absolute() else path / recorded)
+    for candidate in candidates:
+        if candidate.is_file() and hashlib.sha256(raw := candidate.read_bytes()).hexdigest() == qual["sha256"]:
+            proof = json.loads(raw)
+            break
+    else:
+        raise PairwiseLockViolation(f"Route B {path.name} cannot locate SHA-256-matching proof {qid}")
+    fp = proof.get("fingerprint") or {}
+    core = {key: value for key, value in fp.items() if key not in ("configuration", "fingerprint_sha256")}
+    core_sha = hashlib.sha256(json.dumps(core, sort_keys=True).encode()).hexdigest()
+    qualified = fp.get("configuration") or {}
+    if (fp.get("fingerprint_sha256") != core_sha
+            or any(c[k] and not qualified.get(k) for k in ("depth_enabled", "single_run_memory"))
+            or qualified.get("experience_cards") is not None
+            or proof.get("passed") is not True or proof.get("run_id") != qid or fp.get("dirty") is not False
+            or fp.get("git_commit") != meta["git_commit"]
+            or any(fp.get(k) != c[k] for k in ("robot", "model", "policy_kind"))):
+        raise PairwiseLockViolation(f"Route B {path.name} qualification ID or version binding differs")
 
     conditions = dict(
         mode=c["mode"], model=c["model"], effort="high", speed=c["speed"], robot=c["robot"],
