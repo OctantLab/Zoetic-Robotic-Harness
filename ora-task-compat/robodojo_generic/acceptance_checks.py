@@ -302,7 +302,8 @@ def egg_pick_place(session, tools, recorder, h, objects):
             return tip_pose,tip_rot,tip,e,lowest,lid_shape,swept,free,travel,ratio
         history = []
         def finish(reason,center=None):
-            h['record']('egg_destination', {'socket':idx,'aperture_center_m':center.tolist() if center is not None else None,
+            h['record']('egg_destination', {'passed':center is not None,'socket':idx,
+                       'aperture_center_m':center.tolist() if center is not None else None,
                        'reason':reason,'observations':history,'source':'swept full-open finger meshes, live lid, tray and eggs'})
             return {'reason':reason,'center':center}
         for attempt in range(2):
