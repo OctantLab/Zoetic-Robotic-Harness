@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 import uuid
 
 from zoetic.protocol import (
@@ -552,6 +552,11 @@ def _run_model_loop(
         if tools.finish_declared():
             stop_reason = "model_declared_finished"
             final_self_check = {key: report.get(key) for key in ("target", "target_state", "previous_step_check", "uncertainty")}
+            fin_payload = getattr(tools, "finish_payload", None)
+            if isinstance(fin_payload, Mapping):
+                for k, v in fin_payload.items():
+                    if v is not None:
+                        final_self_check[k] = v
             break
 
     return stop_reason, rounds_executed, cumulative_model_own_s, final_self_check

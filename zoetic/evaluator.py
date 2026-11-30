@@ -3,13 +3,17 @@ from __future__ import annotations
 
 from copy import deepcopy
 from itertools import combinations
+import re
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .protocol import EvalReadout
-from .task_physics import TASK_OBJECTS, conjunction, task_evidence
+from .task_physics import PUSH_T_TASKS, TASK_OBJECTS, conjunction, task_evidence
+
+_STATIC_FIXTURE_NAMES = frozenset({"camera_stand", "table", "wall", "room", "ground", "background"})
+_SELF_CHECK_BOOL_KEYS = ("claimed_success", "task_completed", "goal_achieved", "satisfied", "success", "self_check_passed")
 
 HOME_FUNCS = frozenset({"all_robot_back_to_origin", "is_robot_back_to_origin"})
 STATEFUL_FUNCS = frozenset({
@@ -232,13 +236,78 @@ def _pair_penetration_mm(ga: Mapping[str, Any], tfa: tuple[np.ndarray, np.ndarra
     return max(0.0, max_depth)
 
 
+def _is_decal_mesh(name: str, item: Mapping[str, Any]) -> bool:
+    cat = str(item.get("category") or "").lower()
+    if cat == "t_cushion":
+        return True
+    if name == "target_t":
+        ptype = str(item.get("physics_type") or "").lower()
+        if ptype == "geometry":
+            return True
+        scale = float(item.get("scale_to_mm", 1000.0))
+        verts = np.asarray(item["vertices"], dtype=np.float64).reshape(-1, 3) * scale
+        if len(verts) and float(np.ptp(verts[:, 2])) <= 0.5:
+            return True
+    return False
+
+
+def _is_static_mesh(name: str, item: Mapping[str, Any]) -> bool:
+    ptype = str(item.get("physics_type") or "").lower()
+    if ptype in ("rigid", "dynamic", "articulation"):
+        return False
+    if ptype in ("geometry", "static", "fixture"):
+        return True
+    cat = str(item.get("category") or "").lower()
+    return name.lower() in _STATIC_FIXTURE_NAMES or cat in _STATIC_FIXTURE_NAMES
+
+
+def _extract_claimed_success(model_final_self_check: Mapping[str, Any] | None) -> bool | None:
+    if not isinstance(model_final_self_check, Mapping):
+        return None
+    for key in _SELF_CHECK_BOOL_KEYS:
+        if isinstance(model_final_self_check.get(key), bool):
+            return model_final_self_check[key]
+    nested = model_final_self_check.get("self_check")
+    if isinstance(nested, Mapping):
+        for key in _SELF_CHECK_BOOL_KEYS:
+            if isinstance(nested.get(key), bool):
+                return nested[key]
+    psc = model_final_self_check.get("previous_step_check")
+    if not isinstance(psc, str) and isinstance(nested, Mapping):
+        psc = nested.get("previous_step_check")
+    if isinstance(psc, str) and psc.strip():
+        head = re.split(r"[\s,:;(\[]+", psc.strip().lower(), maxsplit=1)[0]
+        if head == "met":
+            return True
+        if head == "not_met":
+            return False
+    return None
+
+
 def check_mesh_penetration(meshes_with_poses: Mapping[str, Mapping[str, Any]], *, threshold_mm: float = PENETRATION_LIMIT_MM) -> dict[str, Any]:
-    """Run final-state hppfcl pairwise penetration check across visible rigid/static meshes."""
+    """Run final-state hppfcl pairwise penetration check across visible solid meshes (skipping static-vs-static pairs)."""
     if len(meshes_with_poses) < 2:
         return {"available": False, "passed": None, "max_penetration_mm": None, "penetrating_pairs": []}
+    solid_items = {k: v for k, v in meshes_with_poses.items() if not _is_decal_mesh(k, v)}
+    candidate_pairs = [
+        (a, b) for a, b in combinations(sorted(solid_items), 2)
+        if not (_is_static_mesh(a, solid_items[a]) and _is_static_mesh(b, solid_items[b]))
+    ]
+    has_movable = any(not _is_static_mesh(k, v) for k, v in solid_items.items())
+    if not candidate_pairs:
+        if has_movable and len(solid_items) == 1:
+            return {
+                "available": True, "passed": True, "max_penetration_mm": 0.0, "penetrating_pairs": [],
+                "geometry": {next(iter(solid_items)): "single_solid_actor"}, "pairs": [],
+                "threshold_mm": threshold_mm, "scope": "single solid movable object with non-colliding target decal",
+            }
+        return {"available": False, "passed": None, "max_penetration_mm": None, "penetrating_pairs": []}
+
+    active_names = sorted({n for pair in candidate_pairs for n in pair})
     geoms: dict[str, dict[str, Any]] = {}
     tfs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-    for name, item in meshes_with_poses.items():
+    for name in active_names:
+        item = solid_items[name]
         scale = float(item.get("scale_to_mm", 1000.0))
         verts = np.asarray(item["vertices"], dtype=np.float64).reshape(-1, 3) * scale
         faces = np.asarray(item["faces"], dtype=np.int64).reshape(-1, 3)
@@ -252,13 +321,13 @@ def check_mesh_penetration(meshes_with_poses: Mapping[str, Mapping[str, Any]], *
     unknown = False
     max_mm = 0.0
     bad_pairs: list[tuple[str, str, float]] = []
-    for a, b in combinations(sorted(meshes_with_poses), 2):
+    for a, b in candidate_pairs:
         depth = _pair_penetration_mm(geoms[a], tfs[a], geoms[b], tfs[b])
         dist = hppfcl.distance(
             hppfcl.CollisionObject(geoms[a]["bvh"], hppfcl.Transform3f(*tfs[a])),
             hppfcl.CollisionObject(geoms[b]["bvh"], hppfcl.Transform3f(*tfs[b])),
             hppfcl.DistanceRequest(), hppfcl.DistanceResult())
-        pairs.append({"objects": [a,b], "triangle_surface_distance_mm": max(0., float(dist)),
+        pairs.append({"objects": [a, b], "triangle_surface_distance_mm": max(0., float(dist)),
                       "penetration_estimate_mm": float(depth) if np.isfinite(depth) else None})
         if not np.isfinite(depth):
             unknown = True
@@ -270,7 +339,7 @@ def check_mesh_penetration(meshes_with_poses: Mapping[str, Mapping[str, Any]], *
             "max_penetration_mm": None if unknown else float(max_mm), "penetrating_pairs": bad_pairs,
             "geometry": {name: "verified_convex_hull" if g["convex"] is not None else "visible_triangles"
                          for name, g in geoms.items()}, "pairs": pairs, "threshold_mm": threshold_mm,
-            "scope": "terminal sampled poses; concave depth is a sampled vertex-to-surface estimate; unquantified transverse intersections are unknown"}
+            "scope": "terminal sampled poses; static-vs-static pairs skipped; concave depth is a sampled vertex-to-surface estimate"}
 
 
 def check_ring_buffer_stability(
@@ -320,7 +389,14 @@ def collect_scene_visible_meshes(env: Any) -> dict[str, dict[str, Any]]:
                 pos, quat = lm.get_instance_pose(0, label=lbl)
                 p = np.asarray(pos.detach().cpu().numpy() if hasattr(pos, "detach") else pos, dtype=np.float64).reshape(-1)[:3]
                 q = np.asarray(quat.detach().cpu().numpy() if hasattr(quat, "detach") else quat, dtype=np.float64).reshape(-1)[:4]
-                out[lbl] = {"vertices": np.concatenate(verts_all), "faces": np.concatenate(faces_all), "position_m": p, "orientation_wxyz": q}
+                out[lbl] = {
+                    "vertices": np.concatenate(verts_all),
+                    "faces": np.concatenate(faces_all),
+                    "position_m": p,
+                    "orientation_wxyz": q,
+                    "physics_type": str((rec.get("physics") or {}).get("type") or "").lower(),
+                    "category": rec.get("category"),
+                }
             except Exception:
                 continue
     return out
@@ -616,28 +692,28 @@ class FourWayEvaluator:
         try:
             meshes = self.mesh_provider() if self.mesh_provider is not None else (collect_scene_visible_meshes(self.env) if hasattr(self.env, "scene_manager") else {})
             required = TASK_OBJECTS.get(task, ())
-            scoped = {k:meshes[k] for k in required if k in meshes} if required else meshes
+            if task in PUSH_T_TASKS:
+                scoped = dict(meshes)
+            elif required:
+                scoped = {k: meshes[k] for k in required if k in meshes}
+            else:
+                scoped = dict(meshes)
             if scoped:
                 mesh_res = check_mesh_penetration(scoped)
-            if set(required) - set(scoped):
-                mesh_res["missing_objects"] = sorted(set(required)-set(scoped))
-                mesh_res["passed"] = conjunction([mesh_res["passed"],None])
+            if set(required) - set(meshes):
+                mesh_res["missing_objects"] = sorted(set(required) - set(meshes))
+                mesh_res["passed"] = conjunction([mesh_res["passed"], None])
         except (RuntimeError, ValueError, KeyError, ImportError) as exc:
             mesh_res["error"] = repr(exc)
 
-        rows, cols = self.ring_tail_fn() if self.ring_tail_fn is not None else (None,None)
+        rows, cols = self.ring_tail_fn() if self.ring_tail_fn is not None else (None, None)
         physical = task_evidence(task, rows, cols, meshes, mesh_res)
-        findings = [f"mesh_penetration:{a}<->{b}:{d:.3f}mm>{PENETRATION_LIMIT_MM}mm" for a,b,d in mesh_res["penetrating_pairs"]]
+        findings = [f"mesh_penetration:{a}<->{b}:{d:.3f}mm>{PENETRATION_LIMIT_MM}mm" for a, b, d in mesh_res["penetrating_pairs"]]
         findings.extend(physical["findings"])
-        phys_passed = conjunction([mesh_res["passed"],physical["passed"]])
+        phys_passed = conjunction([mesh_res["passed"], physical["passed"]])
         wo_passed = wo_home["passed"]
         arms_only = bool(orig_reward is not None and orig_reward < 1.0 and wo_passed is True)
-        claimed = None
-        if isinstance(model_final_self_check, Mapping):
-            for key in ("claimed_success", "task_completed", "goal_achieved", "satisfied", "success", "self_check_passed"):
-                if isinstance(model_final_self_check.get(key),bool):
-                    claimed = model_final_self_check[key]
-                    break
+        claimed = _extract_claimed_success(model_final_self_check)
         self_matches = None if claimed is None or phys_passed is None else claimed == phys_passed
 
         return EvalReadout(
@@ -646,8 +722,8 @@ class FourWayEvaluator:
             unmet_original_conditions=unmet_orig, without_arms_home_passed=wo_passed,
             arms_home_was_only_blocker=arms_only, without_arms_home_unmet=list(wo_home["unmet"]),
             physical_verification_passed=phys_passed, max_mesh_penetration_mm=mesh_res["max_penetration_mm"],
-            open_gripper_support_ratio=None, physical_findings=findings,
+            open_gripper_support_ratio=physical.get("support_ratio"), physical_findings=findings,
             model_declared_finished=bool(model_declared_finished),
             model_final_self_check=deepcopy(model_final_self_check) if model_final_self_check is not None else None,
-            self_check_matches_physical=self_matches, physical_evidence={"task":physical,"visible_mesh":mesh_res},
+            self_check_matches_physical=self_matches, physical_evidence={"task": physical, "visible_mesh": mesh_res},
         )

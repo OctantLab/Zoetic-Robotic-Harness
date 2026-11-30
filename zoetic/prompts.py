@@ -17,7 +17,7 @@ EXPLORATION_DECLARATION = (
     "A way of doing a step that is not in these records has not been tried here; "
     "it is not ruled out. If you do a step in another way, it is recorded like any other."
 )
-DEPTH_TOOL_NAMES = ("mark_point", "geometry_query", "align_plan")
+DEPTH_TOOL_NAMES = ("depth_query",)
 
 REPORT_FIELD_SPECS: tuple[tuple[str, str], ...] = (
     ("observation", "Factual observations from current cameras, depth, and proprioception, citing observation IDs."),
@@ -162,7 +162,7 @@ def build_system_prompt(config: RunConfig, task_instruction: str, *, offered_too
     lines = [
         f"You control two simulated {robot_label} in an isolated workspace.",
         f"TASK: {task_instruction.strip()}",
-        "Observations are under `/public/observations/latest.json` (`head`, `left_wrist`, `right_wrist` native 640x480 RGB JPEG quality 75, plus `calibration.json` and `packet.json`). " + depth_line,
+        "Observation pointer `/public/observations/latest.json` gives `obs_id` and `packet_path` (`/public/observations/<obs_id>/packet.json`), which indexes `head`, `left_wrist`, and `right_wrist` native 640x480 RGB JPEG quality 75 (`rgb.jpg`) and `calibration.json` (the full `packet.json` is also supplied as `latest_observation` in each round prompt). " + depth_line,
         "Robot URDF and link meshes are read-only in `/public/robot`. Write your own scripts or derived data in `/work` and notes in `/memory`.",
         "Transparent, readable Python helper functions are provided in `/lib/skills.py` inside the sandbox; you may inspect `/lib/skills.py`, copy and modify helpers in `/work`, or write new methods directly.",
         f"Physics advances only during executed robot actions (1 control tick = {CONTROL_PERIOD_S} s) and pauses while waiting for your reply. "

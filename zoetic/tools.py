@@ -139,6 +139,7 @@ class ToolBox:
         self._latest_cameras: dict[str, dict[str, Any]] = {}
         self._estimated_table_z: float | None = None
         self._finish_declared = False
+        self.finish_payload: dict[str, Any] | None = None
         self._action_seq = 0
         self._last_finger_targets: dict[str, float] = {}
         self._specs = self._build_specs()
@@ -227,7 +228,15 @@ class ToolBox:
             "cameras": cam_records, "image_paths": image_paths, "proprioception": proprio,
         }
         write_json_atomic(obs_root / "packet.json", packet)
-        write_json_atomic(self.run_dir / "public/observations/latest.json", {"obs_id": obs_id, "sequence": self._obs_seq, "packet_path": f"public/observations/{obs_id}/packet.json"})
+        write_json_atomic(
+            self.run_dir / "public/observations/latest.json",
+            {
+                "obs_id": obs_id,
+                "sequence": self._obs_seq,
+                "obs_dir": f"/public/observations/{obs_id}",
+                "packet_path": f"/public/observations/{obs_id}/packet.json",
+            },
+        )
         self._latest_cameras, self._last_obs, self._obs_dirty = mem_cams, packet, False
         return packet
 
@@ -243,10 +252,16 @@ class ToolBox:
         ee_in = raw.get("end_effectors") if isinstance(raw.get("end_effectors"), Mapping) else {}
         default_q = [0.0, -1.0, -1.2, 0.0, 0.0, 0.0] if self.cfg.robot == "b601" else [0.0] * self.kin.dof
         arms_out: dict[str, Any] = {}
+        from_sim_link_pose = False
         for arm in ("left", "right"):
             src = dict(ee_in.get(arm) or raw.get(arm) or {})
             q = [float(v) for v in src.get("joints_rad", src.get("arm_joint_qpos", default_q))[: self.kin.dof]]
-            pose = [float(v) for v in src.get("pose_xyz_xyzw", self.kin.fk(arm, q)["pose_xyz_xyzw"])]
+            raw_pose = src.get("pose_xyz_xyzw")
+            if raw_pose is not None:
+                pose = [float(v) for v in raw_pose]
+                from_sim_link_pose = True
+            else:
+                pose = [float(v) for v in self.kin.fk(arm, q)["pose_xyz_xyzw"]]
             fingers = [float(v) for v in src.get("finger_positions_m", src.get("gripper_qpos", [0.05, 0.05]))]
             fgap = float(src["finger_gap_m"]) if src.get("finger_gap_m") is not None else float(sum(fingers))
             ftgt = src.get("finger_target_sum_m", self._last_finger_targets.get(arm))
@@ -261,11 +276,15 @@ class ToolBox:
                 "finger_excess_over_target_m": None if fexc is None else round(fexc, 6),
             }
         clr = self.kin.clearance(arms_out["left"]["joints_rad"], arms_out["right"]["joints_rad"], table_top_z_m=self._active_table_z())
-        extra = {k: v for k, v in raw.items() if k not in ("end_effectors", "left", "right")}
+        extra = {k: v for k, v in raw.items() if k not in ("end_effectors", "left", "right", "measurement_source")}
+        meas_source = str(
+            raw.get("measurement_source")
+            or ("simulator_link_pose_and_joint_encoders" if from_sim_link_pose else "robot_joint_encoders_and_urdf_fk")
+        )
         return {
             **extra, "end_effectors": arms_out,
             "clearance": {**clr, "left_pair": list(clr["left_pair"]), "right_pair": list(clr["right_pair"]), "inter_pair": list(clr["inter_pair"])},
-            "measurement_source": "robot_joint_encoders_and_urdf_fk",
+            "measurement_source": meas_source,
         }
 
     def _record_physical_receipt(self, receipt: ActionReceipt, round_idx: int | None) -> dict[str, Any]:
@@ -295,7 +314,8 @@ class ToolBox:
 
     def _tool_move_line(self, args: dict[str, Any], round_idx: int | None) -> dict[str, Any]:
         arm = str(args["arm"])
-        state = self._enrich_proprio(self.backend.read_proprio() or {})["end_effectors"]
+        proprio = self._enrich_proprio(self.backend.read_proprio() or {})
+        state = proprio["end_effectors"]
         if arm not in state:
             raise ValueError(f"Invalid arm {arm!r}; expected 'left' or 'right'")
         other = "right" if arm == "left" else "left"
@@ -304,7 +324,8 @@ class ToolBox:
         open_jaws = bool(args["open_jaws"]) if "open_jaws" in args else (state[arm]["finger_gap_m"] >= 0.04)
 
         plan = self.kin.plan_line(
-            arm, start_q, other_q, tgt_xyz, tgt_quat, speed_scale=float(args.get("speed_scale", 1.0)),
+            arm, start_q, other_q, tgt_xyz, tgt_quat, current_pose_xyz_xyzw=cur_pose,
+            speed_scale=float(args.get("speed_scale", 1.0)),
             elbow_min_m=self.cfg.elbow_clearance_min_m, inter_arm_min_m=self.cfg.inter_arm_clearance_min_m,
             table_top_z_m=self._active_table_z(), open_jaws=open_jaws,
         )
@@ -321,7 +342,8 @@ class ToolBox:
                 finger_excess_over_target_m=state[arm]["finger_excess_over_target_m"],
                 min_self_clearance_m=plan["min_self_clearance_m"], closest_link_pair=tuple(plan["closest_link_pair"]),
                 min_inter_arm_clearance_m=plan["min_inter_arm_clearance_m"], measured_pose_xyz_xyzw=cur_pose,
-                measured_joints_rad=start_q, detail=f"planned_fraction={plan['planned_fraction']:.4f}; jaw_flipped_180={plan['jaw_flipped_180']}",
+                measured_joints_rad=start_q, measurement_source=proprio["measurement_source"],
+                detail=f"planned_fraction={plan['planned_fraction']:.4f}; jaw_flipped_180={plan['jaw_flipped_180']}",
             )
             return self._record_physical_receipt(rcpt, round_idx)
 
@@ -387,10 +409,13 @@ class ToolBox:
         all_wps, min_self, min_inter, closest_pair, stop_reason = [q_cur], float("inf"), float("inf"), ("none", "none"), "completed_trajectory"
 
         for _ in range(n_segs):
+            prev_r = r_step
             dr = Rotation.from_rotvec(axis_vec * seg_rad)
             r_step = (r_step * dr) if frame == "local" else (dr * r_step)
             sp = self.kin.plan_line(
-                arm, q_cur, other_q, pos_xyz, r_step.as_quat(), speed_scale=float(args.get("speed_scale", 1.0)),
+                arm, q_cur, other_q, pos_xyz, r_step.as_quat(),
+                current_pose_xyz_xyzw=[*pos_xyz, *prev_r.as_quat().tolist()],
+                speed_scale=float(args.get("speed_scale", 1.0)),
                 elbow_min_m=self.cfg.elbow_clearance_min_m, inter_arm_min_m=self.cfg.inter_arm_clearance_min_m,
                 table_top_z_m=self._active_table_z(), open_jaws=False,
             )
@@ -462,7 +487,8 @@ class ToolBox:
             return {"arm": arm, "fk": self.kin.fk(arm, qc), "clearance": clr}
         tgt_xyz, tgt_quat = self._extract_pose_arg(args, cur_pose)
         lr = self.kin.plan_line(
-            arm, start_q, other_q, tgt_xyz, tgt_quat, speed_scale=float(args.get("speed_scale", 1.0)),
+            arm, start_q, other_q, tgt_xyz, tgt_quat, current_pose_xyz_xyzw=cur_pose,
+            speed_scale=float(args.get("speed_scale", 1.0)),
             elbow_min_m=self.cfg.elbow_clearance_min_m, inter_arm_min_m=self.cfg.inter_arm_clearance_min_m,
             table_top_z_m=self._active_table_z(), open_jaws=bool(args.get("open_jaws", False)),
         )
@@ -548,8 +574,21 @@ class ToolBox:
 
     def _tool_finish_episode(self, args: dict[str, Any], round_idx: int | None) -> dict[str, Any]:
         self._finish_declared = True
-        out_path = write_json_atomic(self.run_dir / "public/control/policy-finish.json", {"declared_finished": True, "round_idx": round_idx, "clock": self.backend.clock(), "summary": str(args.get("summary") or ""), "self_check": args.get("self_check")})
-        return {"declared_finished": True, "path": str(out_path.relative_to(self.run_dir))}
+        payload: dict[str, Any] = {
+            "declared_finished": True,
+            "round_idx": round_idx,
+            "clock": self.backend.clock(),
+            "summary": str(args.get("summary") or ""),
+            "self_check": args.get("self_check"),
+        }
+        if isinstance(args.get("claimed_success"), bool):
+            payload["claimed_success"] = args["claimed_success"]
+        self.finish_payload = {
+            k: v for k, v in args.items()
+            if k in ("summary", "self_check", "claimed_success") and v is not None
+        }
+        write_json_atomic(self.run_dir / "public/control/policy-finish.json", payload)
+        return {"declared_finished": True, "path": "/public/control/policy-finish.json"}
 
     def _tool_scene_read(self, _args: dict[str, Any], _round_idx: int | None) -> dict[str, Any]:
         if self.inspector is None:
@@ -561,19 +600,24 @@ class ToolBox:
             raise RuntimeError("SimInspector is not attached")
         return self.inspector.scene_export_all(self.run_dir / "public/task/scene_read_all")
 
+    def _build_python_sandbox_cmd(self, public: Path, timeout_s: float) -> list[str]:
+        cmd, path_env, py_path = public_sandbox(public)
+        if self.cfg.experience_cards_dir and (exp_dir := Path(self.cfg.experience_cards_dir).resolve()).is_dir():
+            cmd += ["--ro-bind", str(exp_dir), "/experience"]
+        return cmd + [
+            "--clearenv", "--setenv", "PATH", path_env, "--setenv", "PYTHONPATH", py_path,
+            "--setenv", "HOME", "/work", "--setenv", "OPENBLAS_NUM_THREADS", "1",
+            "--chdir", "/work", "--", "python3", "-B", "-u", "-c", _CHILD_RUNNER,
+            "0", "/lib", str(int(math.ceil(timeout_s))),
+        ]
+
     def _tool_run_python(self, args: dict[str, Any], round_idx: int | None) -> dict[str, Any]:
         code, timeout_s = str(args.get("code") or ""), max(1.0, min(120.0, float(args.get("timeout_s", 30.0))))
         allowed = sorted(name for name, sp in self._active_specs().items() if sp.atomic_for_python)
         public = self.run_dir / "public"
         for directory in ("work", "memory"):
             (public / directory).mkdir(parents=True, exist_ok=True)
-        cmd, path_env, py_path = public_sandbox(public)
-        cmd += [
-            "--clearenv", "--setenv", "PATH", path_env, "--setenv", "PYTHONPATH", py_path,
-            "--setenv", "HOME", "/work", "--setenv", "OPENBLAS_NUM_THREADS", "1",
-            "--chdir", "/work", "--", "python3", "-B", "-u", "-c", _CHILD_RUNNER,
-            "0", "/lib", str(int(math.ceil(timeout_s))),
-        ]
+        cmd = self._build_python_sandbox_cmd(public, timeout_s)
         parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             proc = subprocess.Popen(cmd, env={}, stdin=child_sock, stdout=subprocess.PIPE,
@@ -702,7 +746,7 @@ class ToolBox:
             ToolSpec("project_camera", "Project 3D world points to RGB pixels or cast calibrated RGB pixel rays (no depth required).", {"type": "object", "properties": {"camera": {"type": "string"}, "points_world": {"type": "array", "items": num_arr}, "pixels_uv": {"type": "array", "items": num_arr}, "plane_z_m": {"type": "number"}}, "required": ["camera"]}, self._tool_project_camera),
             ToolSpec("depth_query", "Back-project pixel or bounding-box metric depth to 3D world points, centroid, and local plane normal.", {"type": "object", "properties": {"camera": {"type": "string"}, "pixel_uv": num_arr, "bbox_uv": num_arr, "patch_radius_px": {"type": "integer"}}, "required": ["camera"]}, self._tool_depth_query, requires=("depth_camera",)),
             ToolSpec("step_opponent", "Advance scripted opponent turn in interactive tasks.", {"type": "object", "properties": {"max_ticks": {"type": "integer"}}}, self._tool_step_opponent, requires=("scripted_opponent",)),
-            ToolSpec("finish_episode", "Write policy completion declaration to public/control/policy-finish.json.", {"type": "object", "properties": {"summary": {"type": "string"}, "self_check": {"type": "object"}}}, self._tool_finish_episode, atomic_for_python=False),
+            ToolSpec("finish_episode", "Write policy completion declaration to /public/control/policy-finish.json.", {"type": "object", "properties": {"summary": {"type": "string"}, "self_check": {"type": "object"}, "claimed_success": {"type": "boolean"}}}, self._tool_finish_episode, atomic_for_python=False),
             ToolSpec("run_python", "Execute closed-loop Python script in isolated RLIMIT subprocess (up to 80 atomic calls).", {"type": "object", "properties": {"code": {"type": "string"}, "timeout_s": {"type": "number"}}, "required": ["code"]}, self._tool_run_python, atomic_for_python=False),
         ]
         if self.cfg.info_mode != "sensor_only":

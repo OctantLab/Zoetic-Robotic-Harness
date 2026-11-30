@@ -37,7 +37,7 @@ def _robot_files(robot: str):
     files = {}
     for mesh in tree.findall(".//mesh"):
         src = (source.parent / mesh.attrib["filename"]).resolve(strict=True)
-        if not src.is_relative_to(mesh_dir.resolve()) or src.suffix.lower() not in {".stl", ".dae", ".obj"}:
+        if not src.is_relative_to(mesh_dir.resolve()) or src.suffix.lower() not in {".stl", ".dae", ".obj", ".glb"}:
             raise ValueError("robot design contains an unapproved mesh")
         if src.name in files and src != files[src.name]:
             raise ValueError("ambiguous robot mesh basename")
@@ -73,6 +73,7 @@ def stage_robot(robot: str, dest: Path) -> dict:
 
 def fingerprint(cfg: RunConfig) -> dict:
     pkg = Path(__file__).resolve().parent
+    repo = pkg.parent
     source, _, meshes = _robot_files(cfg.robot)
     binding = {key: getattr(cfg, key) for key in (
         "robot", "model", "policy_kind", "speed", "local_endpoint", "single_run_memory",
@@ -82,16 +83,42 @@ def fingerprint(cfg: RunConfig) -> dict:
     if cfg.experience_cards_dir:
         cards = Path(cfg.experience_cards_dir).resolve(strict=True)
         binding["experience_cards"] = {str(p.relative_to(cards)): _sha(p) for p in sorted(cards.rglob("*")) if p.is_file()}
-    rev = subprocess.check_output(["git", "-C", str(pkg), "rev-parse", "HEAD"], text=True).strip()
-    return {"version": 1, "commit": rev, "configuration": binding,
-            "source": {str(p.relative_to(pkg)): _sha(p) for p in sorted(pkg.rglob("*"))
-                       if p.suffix in {".py", ".json"} and "__pycache__" not in p.parts},
-            "cli": _sha(DEFAULT_CODEX_BINARY) if cfg.policy_kind == "codex_cli" else None,
-            "model_catalog": _sha(MODEL_CATALOG), "bwrap": _sha(BWRAP_BINARY),
-            "cli_runner_python": _sha(Path("/usr/bin/python3")),
-            "numeric_python": _sha(NUMERIC_ROOT / "env/bin/python"),
-            "shared_asset_publisher": _sha(WORKSPACE_ROOT / "work/isaac_storage.py"), "robot_urdf": _sha(source),
-            "meshes": {name: _sha(p) for name, p in meshes.items()}}
+    rev = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True, check=False)
+    dirty = bool(status.returncode != 0 or status.stdout.strip())
+    b601_usdc = WORKSPACE_ROOT / "work/ora-b601-pickup/robot/b601-flat-v1.usdc"
+    lib_noble_dir = WORKSPACE_ROOT / "claude-work/runtime/lib-noble"
+    lib_noble = {
+        p.name: _sha(p)
+        for p in sorted(lib_noble_dir.iterdir())
+        if p.is_file() and (p.suffix == ".so" or ".so." in p.name)
+    } if lib_noble_dir.is_dir() else {}
+    codex_sha = _sha(DEFAULT_CODEX_BINARY) if cfg.policy_kind == "codex_cli" else None
+    core = {
+        "version": 2,
+        "commit": rev,
+        "git_commit": rev,
+        "dirty": dirty,
+        "robot": cfg.robot,
+        "model": cfg.model,
+        "policy_kind": cfg.policy_kind,
+        "local_endpoint": cfg.local_endpoint,
+        "source": {str(p.relative_to(pkg)): _sha(p) for p in sorted(pkg.rglob("*"))
+                   if p.suffix in {".py", ".json"} and "__pycache__" not in p.parts},
+        "cli": codex_sha,
+        "codex_binary_sha256": codex_sha,
+        "model_catalog": _sha(MODEL_CATALOG),
+        "bwrap": _sha(BWRAP_BINARY),
+        "cli_runner_python": _sha(Path("/usr/bin/python3")),
+        "numeric_python": _sha(NUMERIC_ROOT / "env/bin/python"),
+        "shared_asset_publisher": _sha(WORKSPACE_ROOT / "work/isaac_storage.py"),
+        "robot_urdf": _sha(source),
+        "b601_flat_v1_usdc": _sha(b601_usdc) if b601_usdc.is_file() else None,
+        "meshes": {name: _sha(p) for name, p in meshes.items()},
+        "lib_noble": lib_noble,
+    }
+    fp_sha256 = hashlib.sha256(json.dumps(core, sort_keys=True).encode("utf-8")).hexdigest()
+    return {**core, "fingerprint_sha256": fp_sha256, "configuration": binding}
 
 
 def require_qualification(cfg: RunConfig) -> dict:
@@ -101,8 +128,29 @@ def require_qualification(cfg: RunConfig) -> dict:
     if path.name != "qualification-proof.json" or not path.parent.name.startswith("qualification-") or not path.is_relative_to(DATA_MOUNT):
         raise ValueError("qualification proof must be the host artifact of a Test-container qualification run")
     proof = json.loads(path.read_bytes())
-    if (proof.get("passed") is not True or proof.get("run_id") != path.parent.name
-            or proof.get("fingerprint") != fingerprint(cfg)):
+    pfp = proof.get("fingerprint")
+    cur = fingerprint(cfg)
+    if not isinstance(pfp, dict) or not isinstance(cur, dict):
+        raise ValueError("qualification proof failed or fingerprint differs from this launch")
+    p_cfg = pfp.get("configuration") if isinstance(pfp.get("configuration"), dict) else {}
+    c_cfg = cur.get("configuration") if isinstance(cur.get("configuration"), dict) else {}
+    p_commit = pfp.get("git_commit", pfp.get("commit"))
+    c_commit = cur.get("git_commit", cur.get("commit"))
+    matched = (
+        proof.get("passed") is True
+        and proof.get("run_id") == path.parent.name
+        and pfp.get("dirty") is False
+        and cur.get("dirty") is False
+        and bool(p_commit)
+        and p_commit == c_commit
+        and bool(pfp.get("fingerprint_sha256"))
+        and pfp.get("fingerprint_sha256") == cur.get("fingerprint_sha256")
+        and pfp.get("robot", p_cfg.get("robot")) == cur.get("robot", c_cfg.get("robot"))
+        and pfp.get("model", p_cfg.get("model")) == cur.get("model", c_cfg.get("model"))
+        and pfp.get("policy_kind", p_cfg.get("policy_kind")) == cur.get("policy_kind", c_cfg.get("policy_kind"))
+        and pfp.get("codex_binary_sha256", pfp.get("cli")) == cur.get("codex_binary_sha256", cur.get("cli"))
+    )
+    if not matched:
         raise ValueError("qualification proof failed or fingerprint differs from this launch")
     with sqlite3.connect(f"{(path.parent / 'run.db').as_uri()}?mode=ro", uri=True) as conn:
         row = conn.execute("SELECT value_json FROM metadata WHERE key='qualification'").fetchone()

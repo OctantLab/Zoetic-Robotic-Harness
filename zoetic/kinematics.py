@@ -547,7 +547,8 @@ class RobotKinematics:
 
     def plan_line(
         self, arm: str, start_q: Sequence[float], other_arm_q: Sequence[float], target_xyz: Sequence[float],
-        target_quat_xyzw: Sequence[float], *, speed_scale: float = 1.0, elbow_min_m: float = 0.0003,
+        target_quat_xyzw: Sequence[float], *, current_pose_xyz_xyzw: Sequence[float] | None = None,
+        speed_scale: float = 1.0, elbow_min_m: float = 0.0003,
         inter_arm_min_m: float = 0.005, table_top_z_m: float | None = 0.765, open_jaws: bool = False,
     ) -> dict[str, Any]:
         self._validate_arm(arm)
@@ -558,13 +559,28 @@ class RobotKinematics:
         qt = qt / float(np.linalg.norm(qt))
         step_lim = 0.05 * max(0.05, min(2.0, float(speed_scale)))
 
-        primary = self._plan_single_target(arm, qs, oq, pt, qt, max_step_rad=step_lim, elbow_min_m=elbow_min_m, inter_arm_min_m=inter_arm_min_m, table_top_z_m=table_top_z_m)
+        pt_fk, qt_fk = pt, qt
+        if current_pose_xyz_xyzw is not None:
+            cur_arr = np.asarray(current_pose_xyz_xyzw, dtype=np.float64).reshape(7)
+            p_cur, q_cur = cur_arr[:3], cur_arr[3:7]
+            q_cur = q_cur / float(np.linalg.norm(q_cur))
+            fk0 = self.fk(arm, qs)["pose_xyz_xyzw"]
+            p_fk0 = np.asarray(fk0[:3], dtype=np.float64)
+            q_fk0 = np.asarray(fk0[3:7], dtype=np.float64)
+            pt_fk = p_fk0 + (pt - p_cur)
+            r_delta = Rotation.from_quat(qt) * Rotation.from_quat(q_cur).inv()
+            qt_fk = (r_delta * Rotation.from_quat(q_fk0)).as_quat()
+
+        primary = self._plan_single_target(arm, qs, oq, pt_fk, qt_fk, max_step_rad=step_lim, elbow_min_m=elbow_min_m, inter_arm_min_m=inter_arm_min_m, table_top_z_m=table_top_z_m)
+        primary["target_pose_xyz_xyzw"] = [*pt.tolist(), *qt.tolist()]
         primary["jaw_flipped_180"] = False
         if not open_jaws or primary["planned_fraction"] >= 1.0 - 1e-6:
             return primary
 
-        q_flip = (Rotation.from_quat(qt) * Rotation.from_rotvec([math.pi, 0.0, 0.0])).as_quat()
-        alt = self._plan_single_target(arm, qs, oq, pt, q_flip, max_step_rad=step_lim, elbow_min_m=elbow_min_m, inter_arm_min_m=inter_arm_min_m, table_top_z_m=table_top_z_m)
+        q_flip_out = (Rotation.from_quat(qt) * Rotation.from_rotvec([math.pi, 0.0, 0.0])).as_quat()
+        q_flip_fk = (Rotation.from_quat(qt_fk) * Rotation.from_rotvec([math.pi, 0.0, 0.0])).as_quat()
+        alt = self._plan_single_target(arm, qs, oq, pt_fk, q_flip_fk, max_step_rad=step_lim, elbow_min_m=elbow_min_m, inter_arm_min_m=inter_arm_min_m, table_top_z_m=table_top_z_m)
+        alt["target_pose_xyz_xyzw"] = [*pt.tolist(), *q_flip_out.tolist()]
         alt["jaw_flipped_180"] = True
         return alt if alt["planned_fraction"] > primary["planned_fraction"] + 1e-6 else primary
 

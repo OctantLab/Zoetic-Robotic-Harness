@@ -149,8 +149,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps({"dry_run": True, "validated_config": cfg.as_dict()}, indent=2, ensure_ascii=False))
                 return 0
             if cfg.mode != "qualification":
-                from zoetic.native_runtime import prepare_cli
-                prepare_cli(tokens)
+                from zoetic.native_runtime import check_libraries, prepare_cli
+                if argv is None:
+                    prepare_cli(tokens, is_process_entry=True)
+                else:
+                    check_libraries()
             summary = execute_run(cfg, base_data_root=args.base_data_root)
             print(json.dumps(summary, indent=2, ensure_ascii=False))
             return 2 if summary.get("stop_reason") in ("acceptance_failed", "qualification_failed", "policy_driver_failed") or summary.get("passed") is False else 0
