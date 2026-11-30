@@ -78,6 +78,23 @@ def test_closed_registry_and_old_run_cannot_be_registered(tmp_path):
         c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True)
 
 
+def test_interface_success_and_physical_task_failure_have_different_goals(tmp_path):
+    run, cfg = fixture(tmp_path, c.VERSIONS[0], "smoke")
+    c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True)
+    r = c.Record(run, cfg)
+    cfg["launch_config_ref"] = r.ref("config.json")
+    c.publish(run / "physical-observation.json", {"stack_complete": False})
+    physical_observation = r.ref("physical-observation.json")
+    r.result.update(self_report_met=True, physical_goal_met=False, physical_evidence_ids=[physical_observation])
+    r.write(tmp_path)
+    report = (run / c.REPORT).read_text()
+    assert "模型自评接口检查通过 是。宿主核实的完整任务物理结果 否。" in report
+    assert "模型自评与宿主物理核验不一致" not in report
+    assert c.read(run / "collection-summary.json")["self_assessment_scope"] == "interface_check"
+    formal_report = c.render(c.read(run / "record.json"), {"self_assessment_scope": "task_goal"})
+    assert "模型自评与宿主物理核验不一致" in formal_report
+
+
 def test_failed_task_admitted_only_if_input_is_verifiable(tmp_path):
     run, cfg = fixture(tmp_path, c.VERSIONS[1], "formal")
     with c.locked_registry(tmp_path) as registry:

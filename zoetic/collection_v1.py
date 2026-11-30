@@ -205,7 +205,9 @@ class Record:
         self.images = defaultdict(list)
         self.observations = {}
         self.usage = []
-        self.stats = {}
+        self.stats = {
+            "self_assessment_scope": {"smoke": "interface_check", "formal": "task_goal"}.get(self.ticket["mode"])
+        }
         self.config = config
         self.result = dict(
             termination="runtime_error",
@@ -565,6 +567,9 @@ def render(record, stats):
         return "、".join(e["evidence_ids"]) or "无"
 
     counts = Counter(e["kind"] for e in record["events"])
+    interface_check = stats.get("self_assessment_scope") == "interface_check"
+    assessment = "模型自评接口检查通过" if interface_check else "模型自评达成"
+    physical = "宿主核实的完整任务物理结果" if interface_check else "宿主核实的物理完成情况"
     lines = [
         "# 任务运行报告",
         "",
@@ -572,7 +577,7 @@ def render(record, stats):
         "",
         "M11 宿主私有评估与诊断、M14 回放与报告。",
         "",
-        f"结束方式 {terms[r['termination']]}。模型自评达成 {show(r['self_report_met'])}。宿主核实的物理完成情况 {show(r['physical_goal_met'])}。",
+        f"结束方式 {terms[r['termination']]}。{assessment} {show(r['self_report_met'])}。{physical} {show(r['physical_goal_met'])}。",
         f"原版奖励 {show(r['original_reward'])}。去掉手臂回原位条件 {show(r['without_arms_home_met'])}。在原版时限内达成 {show(r['within_original_limit'])}。",
         "",
         "## 二、任务配置",
@@ -616,7 +621,8 @@ def render(record, stats):
     ]
     lines.extend(stats.get("findings", []))
     if (
-        r["physical_goal_met"] is not None
+        not interface_check
+        and r["physical_goal_met"] is not None
         and r["self_report_met"] is not None
         and r["self_report_met"] != r["physical_goal_met"]
     ):
