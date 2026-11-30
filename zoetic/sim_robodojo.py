@@ -974,6 +974,9 @@ def _check_tic_tac_toe_opponent(env: Any) -> None:
                         )
 
 
+_LIVE_KIT_REFS: list[Any] = []
+
+
 def create_sim_session(config: RunConfig, run_dir: Path, db: RunDB) -> tuple[RobotBackend, SimInspector, dict[str, Any]]:
     """Launch isolated headless Isaac Sim + RoboDojo session returning (RobotBackend, SimInspector, startup_meta)."""
     cfg = config.validated()
@@ -1022,13 +1025,8 @@ def create_sim_session(config: RunConfig, run_dir: Path, db: RunDB) -> tuple[Rob
     with _ipc_lock(KIT_LOCK_PATH):
         launcher = AppLauncher(headless=True, enable_cameras=True, fast_shutdown=True, device=cfg.physics_device, experience=str(exp_file), kit_args=kit_args)
         app = launcher.app
-    try:
-        return _init_live_session(cfg=cfg, run_dir=run_dir, db=db, app=app, rt_dir=rt_dir, privacy_file=privacy_file, vk_binding=vk_binding, vk_paths=vk_paths)
-    except BaseException:
-        done = threading.Event()
-        threading.Thread(target=lambda: (app.close(), done.set()), daemon=True).start()
-        done.wait(timeout=3.0)
-        raise
+    _LIVE_KIT_REFS.append((launcher, app))
+    return _init_live_session(cfg=cfg, run_dir=run_dir, db=db, app=app, rt_dir=rt_dir, privacy_file=privacy_file, vk_binding=vk_binding, vk_paths=vk_paths)
 
 
 def _init_live_session(
