@@ -658,6 +658,39 @@ def render_from_evidence(run, record):
     return render(record, stats)
 
 
+def smoke_action_chain(record):
+    """Trace one received three-camera observation through a request, action and fresh observation."""
+    observation_images = defaultdict(dict)
+    for ref in record["evidence"]:
+        path = Path(ref["path"])
+        if path.name == "rgb.jpg" and path.parent.name in CAMERAS and path.parts[:2] == ("public", "observations"):
+            observation_images[path.parent.parent][path.parent.name] = ref["id"]
+    triplets = [set(refs.values()) for refs in observation_images.values() if set(refs) == set(CAMERAS)]
+    inputs, commands = {}, {}
+    after_response, after_feedback = set(), set()
+    for event in record["events"]:  # validated parent-before-child order
+        eid, kind = event["id"], event["kind"]
+        parents = set(event["parent_ids"])
+        if kind == "request_input" and event["visibility"] == "sent_to_model":
+            if any(rgb.issubset(event["evidence_ids"]) for rgb in triplets):
+                inputs[eid] = event["request_id"]
+        if kind == "request_output" and event["visibility"] == "host_only":
+            if any(parent in inputs and inputs[parent] == event["request_id"] for parent in parents):
+                after_response.add(eid)
+        if parents & after_response:
+            after_response.add(eid)
+        if kind == "action_command" and event["action_id"] and eid in after_response:
+            commands[eid] = event["action_id"]
+        if kind == "action_feedback" and event["action_id"]:
+            if any(commands.get(parent) == event["action_id"] for parent in parents):
+                after_feedback.add(eid)
+        if parents & after_feedback:
+            after_feedback.add(eid)
+            if kind == "observation":
+                return True
+    return False
+
+
 def accept_format(run, mount):
     """Verify a newly ticketed, qualified, unmixed real smoke before opening either route."""
     run = Path(run).resolve(strict=True)
@@ -682,24 +715,14 @@ def accept_format(run, mount):
     if (run / REPORT).read_text() != render_from_evidence(run, record) + "\n":
         raise ValueError("report differs from the common renderer and signed record")
     events = record["events"]
-    shaids = {r["id"] for r in record["evidence"] if r["path"].endswith("/rgb.jpg")}
-    images = max(
-        (
-            len(shaids.intersection(e["evidence_ids"]))
-            for e in events
-            if e["kind"] == "request_input" and e["visibility"] == "sent_to_model"
-        ),
-        default=0,
-    )
     kinds = {e["kind"] for e in events}
     if (
-        images < 3
+        not smoke_action_chain(record)
         or len({e["id"] for e in events if e["kind"] == "observation"}) < 2
-        or not {"action_feedback", "action_command", "request_output", "file_read", "offline_evaluation"}
-        <= kinds
+        or not {"file_read", "offline_evaluation"} <= kinds
     ):
         raise ValueError(
-            "smoke lacks verified sent RGBs, fresh observation, verified file read, action closure or evaluation"
+            "smoke lacks a three-camera request to action to observation chain, verified file read or evaluation"
         )
     paths = {item["path"] for item in record["evidence"]}
     video_dir = "review-video" if ticket["version"] == VERSIONS[0] else "videos"

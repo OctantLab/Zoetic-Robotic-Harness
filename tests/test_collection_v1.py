@@ -112,6 +112,28 @@ def test_failed_task_admitted_only_if_input_is_verifiable(tmp_path):
     assert state["registered_run_ids"] == [run.name] and state["eligible_run_ids"] == []
 
 
+def test_smoke_requires_one_camera_set_and_a_connected_action(tmp_path):
+    run, cfg = fixture(tmp_path, c.VERSIONS[0], "smoke")
+    c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True)
+    r = c.Record(run, cfg)
+    imgs = [{"id": camera, "path": f"public/observations/obs-0/{camera}/rgb.jpg"} for camera in c.CAMERAS]
+    req = r.event("request_input", "sent_to_model", refs=c.CAMERAS, req="request-1")
+    resp = r.event("request_output", "host_only", req="request-1", parents=[req])
+    cmd = r.event("action_command", "host_only", action="a1", parents=[resp])
+    feedback = r.event("action_feedback", "host_only", action="a1", parents=[cmd])
+    obs = r.event("observation", "published", parents=[feedback])
+    record = {"evidence": imgs, "events": r.ordered()}
+    assert c.smoke_action_chain(record)
+    imgs[-1]["path"] = imgs[-1]["path"].replace("obs-0", "obs-1")
+    assert not c.smoke_action_chain(record)
+    imgs[-1]["path"] = imgs[-1]["path"].replace("obs-1", "obs-0")
+    r.events[feedback]["action_id"] = "a2"
+    assert not c.smoke_action_chain(record)
+    r.events[feedback]["action_id"] = "a1"
+    r.events[obs]["parent_ids"] = [r.start_event]
+    assert not c.smoke_action_chain(record)
+
+
 def test_inspection_preserves_raw_database_hash(tmp_path):
     from zoetic.__main__ import _inspect_db
     from zoetic.storage import RunDB
