@@ -60,12 +60,14 @@ def main():
     session = None; code = 1
     try:
         from adapter import make_session
+        import backend_isaac
         import torch
         from truth_tools import scene_truth
         t0 = time.time(); c0 = os.times()
         session = make_session(cfg, run); session.start()
         t1 = time.time(); c1 = os.times()
         out['startup'] = {'wall_s': t1 - t0, 'cpu_s': (c1.user + c1.system) - (c0.user + c0.system), **sampler.window(t0, t1)}
+        policy, host = backend_isaac.attach(session, run, 'acceptance')
         env = session.environment
         try:
             import carb
@@ -188,10 +190,9 @@ def main():
         phase('D_idle', req['idle_seconds'], False, 0)
         # Time the production action recorder on the same scripted motion in a host-only fixture.
         if req.get('motion_recorder'):
-            import backend_isaac, isaac_storage
+            import isaac_storage
             from formal_execution import Recorder
             from PIL import Image
-            policy, host = backend_isaac.attach(session, run, 'acceptance')
             measure(Recorder, 'on_step', 'recorder_inclusive')
             measure(Recorder, 'take', 'motion_frame_inclusive')
             measure(host, 'camera_frames', 'video_render_and_readback')
