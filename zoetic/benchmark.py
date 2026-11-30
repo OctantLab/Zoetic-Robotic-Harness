@@ -44,25 +44,25 @@ def _read_a(path: Path):
     request = json.loads((path / "request.json").read_text(encoding="utf-8"))
     source = config["harness_commit"]
     if source.get("dirty") is not False or config["model_backends"] != "disabled":
-        raise PairwiseLockViolation("Route A needs a recorded clean revision and disabled external perception")
+        raise PairwiseLockViolation("ZRH v0.6.1 needs a recorded clean revision and disabled external perception")
     if config["todos_run_memory_hindsight"] or request["task_time_limit"]["rule"] != "none":
         raise PairwiseLockViolation("Three-arm baseline requires no experience or simulation tick limit")
 
-    # Enforce strict equivalence on all Route A auxiliary switches absent from Route B.
+    # Enforce strict equivalence on all ZRH v0.6.1 auxiliary switches absent from ZRH v2.0.0.
     for bool_flag in ("protocol_notes", "tell_policy_time", "reach_map_tool", "thin_object_tools", "grasp_journal", "waive_admission", "run_all_rounds"):
         if bool(config.get(bool_flag, False)) or bool(request.get(bool_flag, False)):
-            raise PairwiseLockViolation(f"Route A confounder enabled: {bool_flag}")
+            raise PairwiseLockViolation(f"ZRH v0.6.1 confounder enabled: {bool_flag}")
     if (path / "admission-waiver.json").exists():
-        raise PairwiseLockViolation("Route A confounder enabled: waive_admission (admission-waiver.json present)")
+        raise PairwiseLockViolation("ZRH v0.6.1 confounder enabled: waive_admission (admission-waiver.json present)")
     if config.get("policy_time_counts", "model") != "model" or request.get("policy_time_counts", "model") != "model":
-        raise PairwiseLockViolation("Route A confounder: policy_time_counts must be 'model'")
+        raise PairwiseLockViolation("ZRH v0.6.1 confounder: policy_time_counts must be 'model'")
     if config.get("self_check_report", True) is not True:
-        raise PairwiseLockViolation("Route A confounder: self_check_report must be enabled")
+        raise PairwiseLockViolation("ZRH v0.6.1 confounder: self_check_report must be enabled")
 
     # Enforce clean run completion (reject crashed, admission-waived, or incomplete 0-round formal runs).
     report_path = path / "trial-report.json"
     if not report_path.is_file():
-        raise PairwiseLockViolation(f"Route A run {path.name} missing trial-report.json (incomplete or crashed)")
+        raise PairwiseLockViolation(f"ZRH v0.6.1 run {path.name} missing trial-report.json (incomplete or crashed)")
     report = json.loads(report_path.read_text(encoding="utf-8"))
     if (
         report.get("passed") is not True
@@ -74,7 +74,7 @@ def _read_a(path: Path):
         or not isinstance(report.get("offline_evaluation"), dict)
         or bool(report["offline_evaluation"].get("after_run_error"))
     ):
-        raise PairwiseLockViolation(f"Route A run {path.name} did not complete cleanly")
+        raise PairwiseLockViolation(f"ZRH v0.6.1 run {path.name} did not complete cleanly")
 
     attempts = _json_file(path / "model-attempts.json")
     calls = _json_file(path / "token-usage.json")
@@ -82,7 +82,7 @@ def _read_a(path: Path):
     n = report["model_calls"]
     if (type(n) is not int or status.get("state") != "round_done" or status.get("round") != n - 1
             or status.get("model_calls") != n or report.get("model_calls_started") != n):
-        raise PairwiseLockViolation(f"Route A {path.name} last round status disagrees with trial-report")
+        raise PairwiseLockViolation(f"ZRH v0.6.1 {path.name} last round status disagrees with trial-report")
     allowed = {"policy_declaration", "model_stopped", "model_call_budget", "new_call_time_budget",
                "budget_after_inflight_call", "native_action_budget_exhausted"}
     if (report.get("termination") not in allowed or attempts.get("termination") != report["termination"]
@@ -90,14 +90,14 @@ def _read_a(path: Path):
             or attempts.get("rounds_started") != list(range(n))
             or attempts.get("model_calls_returned") != n or attempts.get("model_calls_started") != n
             or not isinstance(calls, list) or len(calls) != n):
-        raise PairwiseLockViolation(f"Route A {path.name} round records or termination disagree")
+        raise PairwiseLockViolation(f"ZRH v0.6.1 {path.name} round records or termination disagree")
     proof = _json_file(path / "qualification-binding.json")
     held = proof.get("fingerprint") or {}
     used = report.get("fingerprint") or {}
     if (proof.get("passed") is not True or proof.get("model") != config["policy_model"]
             or proof.get("robot_design") != config["robot"] or report.get("harness_commit") != source
             or not used or any(held.get(key) != digest for key, digest in used.items())):
-        raise PairwiseLockViolation(f"Route A {path.name} qualification or version binding differs")
+        raise PairwiseLockViolation(f"ZRH v0.6.1 {path.name} qualification or version binding differs")
 
     info = "sensor_only"
     if config["privileged_scene_info"]:
@@ -131,13 +131,13 @@ def _read_b(path: Path):
         db.close()
 
     if meta.get("run_id") != path.name or meta.get("source_clean") is not True:
-        raise PairwiseLockViolation("Route B needs a bound run ID and a recorded clean revision")
+        raise PairwiseLockViolation("ZRH v2.0.0 needs a bound run ID and a recorded clean revision")
     c = meta["config"]
     if c["policy_kind"] != "codex_cli" or c["run_all_rounds"] or c["task_time_limit_ticks"] is not None or c["experience_cards_dir"]:
-        raise PairwiseLockViolation("Route B differs from the native CLI baseline budget or experience setting")
+        raise PairwiseLockViolation("ZRH v2.0.0 differs from the native CLI baseline budget or experience setting")
     qual = meta.get("qualification")
     if not isinstance(qual, dict) or not qual.get("run_id"):
-        raise PairwiseLockViolation(f"Route B run {path.name} missing verified qualification receipt")
+        raise PairwiseLockViolation(f"ZRH v2.0.0 run {path.name} missing verified qualification receipt")
 
     outcome = meta.get("run_outcome")
     if (
@@ -147,10 +147,10 @@ def _read_b(path: Path):
         or meta.get("policy_error") is not None
         or not isinstance(meta.get("eval_readout"), dict)
     ):
-        raise PairwiseLockViolation(f"Route B run {path.name} did not complete cleanly")
+        raise PairwiseLockViolation(f"ZRH v2.0.0 run {path.name} did not complete cleanly")
     if round_rows != outcome["rounds_executed"]:
         raise PairwiseLockViolation(
-            f"Route B {path.name} did not complete cleanly: run_outcome declares "
+            f"ZRH v2.0.0 {path.name} did not complete cleanly: run_outcome declares "
             f"{outcome['rounds_executed']} rounds, rounds table contains {round_rows}"
         )
     summary = _json_file(path / "summary.json")
@@ -159,11 +159,11 @@ def _read_b(path: Path):
             or summary.get("run_id") != path.name or summary.get("rounds_executed") != round_rows
             or summary.get("stop_reason") != outcome["stop_reason"] or state.get("stop_reason") != outcome["stop_reason"]
             or summary.get("eval_readout") != meta["eval_readout"]):
-        raise PairwiseLockViolation(f"Route B {path.name} summary or final state disagrees with run.db")
+        raise PairwiseLockViolation(f"ZRH v2.0.0 {path.name} summary or final state disagrees with run.db")
     qid = qual["run_id"]
     if (not isinstance(qid, str) or not re.fullmatch(r"qualification-[A-Za-z0-9_-]+", qid)
             or not re.fullmatch(r"[0-9a-f]{64}", qual.get("sha256") or "")):
-        raise PairwiseLockViolation(f"Route B {path.name} missing qualification ID or SHA-256")
+        raise PairwiseLockViolation(f"ZRH v2.0.0 {path.name} missing qualification ID or SHA-256")
     recorded = Path(qual.get("path") or "")
     name = "qualification-proof.json"
     candidates = [path.parent / qid / name, *path.parent.parent.glob(f"*/{qid}/{name}")]
@@ -174,7 +174,7 @@ def _read_b(path: Path):
             proof = json.loads(raw)
             break
     else:
-        raise PairwiseLockViolation(f"Route B {path.name} cannot locate SHA-256-matching proof {qid}")
+        raise PairwiseLockViolation(f"ZRH v2.0.0 {path.name} cannot locate SHA-256-matching proof {qid}")
     fp = proof.get("fingerprint") or {}
     core = {key: value for key, value in fp.items() if key not in ("configuration", "fingerprint_sha256")}
     core_sha = hashlib.sha256(json.dumps(core, sort_keys=True).encode()).hexdigest()
@@ -185,7 +185,7 @@ def _read_b(path: Path):
             or proof.get("passed") is not True or proof.get("run_id") != qid or fp.get("dirty") is not False
             or fp.get("git_commit") != meta["git_commit"]
             or any(fp.get(k) != c[k] for k in ("robot", "model", "policy_kind"))):
-        raise PairwiseLockViolation(f"Route B {path.name} qualification ID or version binding differs")
+        raise PairwiseLockViolation(f"ZRH v2.0.0 {path.name} qualification ID or version binding differs")
 
     conditions = dict(
         mode=c["mode"], model=c["model"], effort="high", speed=c["speed"], robot=c["robot"],

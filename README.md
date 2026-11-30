@@ -58,7 +58,7 @@ python -m zoetic verify-suite --suite-json suite.json --vary-axis info_mode
 python -m zoetic inspect-db /path/to/run.db --section eval
 ```
 
-M01 运行管理读取 `--config-json` 时，全部任务参数来自这份文件。对照输入应保存实际运行配置。单路线的 `verify-suite` 要求每个任务、种子、布局都包含相同的一组不同参数值；独立重复请分别验证。跨路线用 `--vary-axis route_skill` 读一份含 `cells` 和 `runs` 的清单。每个 cell 写 `task, eval_seed, layout_id, replicate`，每个 run 写 `replicate, arm, run_dir`，组名为 `a_atomic, a_legacy_composite, b_atomic`。校验器读取运行目录的配置、提交与布局摘要，成功表示配置满足对照条件。
+M01 运行管理读取 `--config-json` 时，全部任务参数来自这份文件。对照输入应保存实际运行配置。同一版本的 `verify-suite` 要求每个任务、种子、布局都包含相同的一组不同参数值；独立重复请分别验证。跨版本用 `--vary-axis route_skill` 读一份含 `cells` 和 `runs` 的清单。每个 cell 写 `task, eval_seed, layout_id, replicate`，每个 run 写 `replicate, arm, run_dir`，组名依次为 `a_atomic`（ZRH v0.6.1 原子工具）、`a_legacy_composite`（ZRH v0.6.1 组合工具）和 `b_atomic`（ZRH v2.0.0 原子工具）。校验器读取运行目录的配置、提交与布局摘要，成功表示配置满足对照条件。
 
 ## 四维离线评估规范
 
