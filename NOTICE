@@ -1,0 +1,5 @@
+# NOTICE — Zoetic v2
+
+Zoetic is an independent robotics rehearsal and dataset-construction harness, originally forked in concept from the ORA framework (`hao-ai-lab/ORA`, UCSD Hao AI Lab, Apache License 2.0).
+
+`work/zoetic-v2/` is a clean-slate, standalone rewrite containing zero source files copied from `ORA/`, while preserving the Apache License 2.0 attribution and notice requirements per project policy.

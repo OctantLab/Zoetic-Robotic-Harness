@@ -1,0 +1,162 @@
+"""Clean CLI entry point for Zoetic v2 (`python -m zoetic`)."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any, Sequence
+
+from zoetic.protocol import ALLOWED_CLI_MODELS, PairwiseLockViolation, RunConfig, verify_pairwise_suite
+from zoetic.runner import execute_run
+from zoetic.storage import RunDB
+
+
+def _opt_int_or_none(value: str) -> int | None:
+    if value.strip().lower() in ("none", "null", "off", ""):
+        return None
+    return int(value)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="python -m zoetic", description="Zoetic v2 clean-slate robotics harness CLI")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    r = sub.add_parser("run", help="Validate or execute one isolated task run")
+    r.add_argument("--config-json", type=Path, help="Load RunConfig fields from JSON file")
+    r.add_argument("--task", help="Task name (required unless --config-json is provided)")
+    r.add_argument("--mode", default="formal", choices=["formal", "smoke", "acceptance", "settle_check"])
+    r.add_argument("--eval-seed", type=int, default=0, choices=[0, 1, 2])
+    r.add_argument("--layout-id", type=int, default=10)
+    r.add_argument("--robot", default="b601", choices=["b601", "arx_x5"])
+    r.add_argument("--info-mode", default="sensor_only", choices=["sensor_only", "spatial_open", "full_feasibility"])
+    r.add_argument("--policy-kind", default="codex_cli", choices=["codex_cli", "local_http"])
+    r.add_argument("--model", default="gpt-6.2-astra", help=f"CLI models: {', '.join(ALLOWED_CLI_MODELS)}")
+    r.add_argument("--speed", default="standard", choices=["standard", "fast"])
+    r.add_argument("--local-endpoint", default=None)
+    r.add_argument("--clean", dest="clean_mode", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--single-run-memory", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--experience-cards-dir", default=None)
+    r.add_argument("--spatial-guidance", default="off", choices=["off", "pointer", "first"])
+    r.add_argument("--depth", dest="depth_enabled", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--physics-device", default="cpu", choices=["cpu", "cuda:0"])
+    r.add_argument("--table-plane-mode", default="declared", choices=["declared", "depth_estimate"])
+    r.add_argument("--max-rounds", type=int, default=40)
+    r.add_argument("--run-all-rounds", action=argparse.BooleanOptionalAction, default=False)
+    r.add_argument("--policy-time-limit-s", type=_opt_int_or_none, default=3600)
+    r.add_argument("--task-time-limit-ticks", type=_opt_int_or_none, default=None)
+    r.add_argument("--elbow-clearance-min-m", type=float, default=0.0003)
+    r.add_argument("--inter-arm-clearance-min-m", type=float, default=0.0050)
+    r.add_argument("--parallel", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--record-video", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--experience-records", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--base-data-root", type=Path, default=None)
+    r.add_argument("--dry-run", action="store_true", help="Validate RunConfig and print resolved JSON without running")
+
+    v = sub.add_parser("verify-suite", help="Verify pairwise comparison lock on a JSON list of RunConfig specs")
+    v.add_argument("--suite-json", type=Path, required=True)
+    v.add_argument("--vary-axis", required=True)
+
+    i = sub.add_parser("inspect-db", help="Inspect one RunDB SQLite file")
+    i.add_argument("db_path", type=Path)
+    i.add_argument("--section", default="all", choices=["all", "meta", "eval", "tokens", "rounds", "actions", "experience"])
+    return p
+
+
+def _config_from_args(args: argparse.Namespace) -> RunConfig:
+    if args.config_json is not None:
+        raw = json.loads(args.config_json.read_text(encoding="utf-8"))
+        return RunConfig(**raw).validated()
+    if not args.task:
+        raise ValueError("--task is required when --config-json is not provided")
+    return RunConfig(
+        task=args.task,
+        mode=args.mode,
+        eval_seed=args.eval_seed,
+        layout_id=args.layout_id,
+        robot=args.robot,
+        info_mode=args.info_mode,
+        policy_kind=args.policy_kind,
+        model=args.model,
+        speed=args.speed,
+        local_endpoint=args.local_endpoint,
+        clean_mode=args.clean_mode,
+        single_run_memory=args.single_run_memory,
+        experience_cards_dir=args.experience_cards_dir,
+        spatial_guidance=args.spatial_guidance,
+        depth_enabled=args.depth_enabled,
+        physics_device=args.physics_device,
+        table_plane_mode=args.table_plane_mode,
+        max_rounds=args.max_rounds,
+        run_all_rounds=args.run_all_rounds,
+        policy_time_limit_s=args.policy_time_limit_s,
+        task_time_limit_ticks=args.task_time_limit_ticks,
+        elbow_clearance_min_m=args.elbow_clearance_min_m,
+        inter_arm_clearance_min_m=args.inter_arm_clearance_min_m,
+        parallel=args.parallel,
+        record_video=args.record_video,
+        experience_records=args.experience_records,
+    ).validated()
+
+
+def _inspect_db(db_path: Path, section: str) -> dict[str, Any]:
+    if not db_path.is_file():
+        raise FileNotFoundError(f"RunDB file not found: {db_path}")
+    db = RunDB(db_path)
+    try:
+        meta = db.all_meta()
+        tokens = db.token_summary()
+        round_rows = db.conn.execute("SELECT round_idx, obs_id, model_own_s, reply_wait_s FROM rounds ORDER BY round_idx").fetchall()
+        action_rows = db.conn.execute("SELECT seq, round_idx, action_id, tool, arm, stop_reason, ticks_executed, sim_seconds FROM actions ORDER BY seq").fetchall()
+        exp_rows = db.conn.execute("SELECT round_idx, record_json FROM experience_records ORDER BY round_idx").fetchall()
+        payload: dict[str, Any] = {
+            "db_path": str(db_path),
+            "meta": meta,
+            "eval_readout": meta.get("eval_readout"),
+            "tokens": tokens,
+            "rounds": [{"round_idx": r[0], "obs_id": r[1], "model_own_s": r[2], "reply_wait_s": r[3]} for r in round_rows],
+            "actions": [
+                {"seq": a[0], "round_idx": a[1], "action_id": a[2], "tool": a[3], "arm": a[4], "stop_reason": a[5], "ticks": a[6], "sim_s": a[7]}
+                for a in action_rows
+            ],
+            "experience": {e[0]: json.loads(e[1]) for e in exp_rows},
+        }
+        if section == "all":
+            return payload
+        if section == "eval":
+            return {"db_path": str(db_path), "eval_readout": payload["eval_readout"]}
+        return {"db_path": str(db_path), section: payload[section]}
+    finally:
+        db.close()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    try:
+        if args.command == "run":
+            cfg = _config_from_args(args)
+            if args.dry_run:
+                print(json.dumps({"dry_run": True, "validated_config": cfg.as_dict()}, indent=2, ensure_ascii=False))
+                return 0
+            summary = execute_run(cfg, base_data_root=args.base_data_root)
+            print(json.dumps(summary, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "verify-suite":
+            raw_list = json.loads(args.suite_json.read_text(encoding="utf-8"))
+            configs = [RunConfig(**item) for item in raw_list]
+            res = verify_pairwise_suite(configs, vary_axis=args.vary_axis)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+        if args.command == "inspect-db":
+            res = _inspect_db(args.db_path, args.section)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+    except (ValueError, PairwiseLockViolation, FileNotFoundError) as exc:
+        print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
