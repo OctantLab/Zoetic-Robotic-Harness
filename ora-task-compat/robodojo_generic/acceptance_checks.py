@@ -109,7 +109,7 @@ def basic_checks(session, tools, h):
     return T
 
 
-def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name):
+def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name, *, socket_read=None, basket_clearance=None):
     """Scripted vertical pinch of `label` (centre, then 4 wall points for hollow parts), grasp_and_verify, place_and_release."""
     T = h['truth'](); o = T[label]; bot, top, w = h['bottom_top'](o); call = h['call']
     c = np.asarray(o['position_m']); arm = 'left' if c[0] < 0 else 'right'
@@ -146,7 +146,8 @@ def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name):
         call('set_gripper', {'targets': {arm: 'open'}})
         att['descend'] = h['st'](call('move_pose', h['pose_target'](arm, ctrl, q, 'contact_approach')))
         tools.composite.interrupt_round = None
-        g = call('grasp_and_verify', {'arm': arm, 'lift_m': .05, 'hold_ticks': 8})
+        lift = .05 if basket_clearance is None else min(.12, max(.05, .015-basket_clearance()))
+        g = call('grasp_and_verify', {'arm': arm, 'lift_m': lift, 'hold_ticks': 8})
         z1 = h['block'](label); pose_now = h['ee'](arm)['pose_xyz_xyzw']
         tipxy = np.array(pose_now[:2]) + h['tip']*Rotation.from_quat(pose_now[3:]).as_matrix()[:2, 0]
         att['grip_state'] = g.get('grip_state'); att['object_rise_mm'] = round(float(z1[2] - z0[2]) * 1000, 1)
@@ -159,7 +160,15 @@ def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name):
     if offset is None:
         h['record'](name, {'passed': False, **result}); return result
     result['grasp_and_verify'] = {k: g.get(k) for k in ('grip_state', 'lift_achieved_m', 'finger_sum_m')}
+    if basket_clearance is not None:
+        clearance = basket_clearance()
+        result['egg_bottom_above_basket_rim_m'] = clearance
+        if clearance < .01:
+            h['record'](name, {'passed': False, 'reason': 'insufficient_basket_clearance', **result})
+            return result
     below = max(0., float(tipz - bot))
+    if socket_read is not None:
+        dest_xy = np.asarray(dest_xy) - offset
     p = call('place_and_release', {'arm': arm, 'target_xy': [float(x) for x in dest_xy], 'support_surface_z_m': float(support_z), 'clearance_m': .004,
                                    'held_below_fingertip_m': round(below, 4)})
     z2 = h['block'](label); expected = np.asarray(dest_xy) + offset
@@ -169,6 +178,11 @@ def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name):
     result['object_xy_error_mm'] = round(float(np.linalg.norm(z2[:2] - expected)) * 1000, 1)
     result['object_height_error_mm'] = round((float(z2[2]) - float(support_z) - (float(z0[2]) - float(bot))) * 1000, 1)
     passed = p.get('gripper_opened', p.get('released')) is True and result['object_xy_error_mm'] < 30 and abs(result['object_height_error_mm']) < 15
+    if socket_read is not None:
+        result['final_socket'] = socket_read()
+        passed = (p.get('gripper_opened') is True and p.get('retreated') is True
+                  and result['final_socket'].get('inside') is True
+                  and result['final_socket'].get('socket_id') == result['final_socket'].get('expected'))
     h['record'](name, {'passed': bool(passed), **result})
     return result
 
@@ -185,6 +199,73 @@ def model_tools_check(tools, h, text):
                         'compiler': (plan.get('compiler') or {}).get('id'), 'candidates': len(plan.get('candidates') or [])}
     out['passed'] = bool(refs) and any(isinstance(out.get(a), dict) and out[a].get('success') is not False and out[a].get('status') for a in ('left', 'right'))
     h['record']('model_grasp_tools_for_robot', out)
+
+
+def egg_pick_place(session, tools, recorder, h, objects):
+    """Bench-only slot selection, basket clearance and post-release shell section."""
+    from egg_pose_audit import _fixed_basket, array, seat_at_plane, socket_contours
+    from tube_evaluation import visible_mesh
+    from isaacsim.core.simulation_manager import SimulationManager
+    import omni.usd
+
+    label = session.config.get('acceptance_object') or 'target0'
+    records = session.environment.scene_manager.layout_manager.object_records_by_type
+    holder = next(row for group in records.values() for row in group.layout_records_by_env[0]
+                  if row.get('label') == 'egg_holder')
+    view = SimulationManager.get_physics_sim_view().create_articulation_view(str(holder['prim_path']))
+    base = list(view.shared_metatype.link_names).index('E_body_5')
+    if view.max_dofs != 1:
+        h['record']('pick_place_object', {'passed': False, 'reason': 'lid_angle_unavailable'})
+        return
+    lo,hi = array(view.get_dof_limits())[0,0]
+    angle = float(array(view.get_dof_positions())[0,0])
+    if not np.isfinite([angle,lo,hi]).all() or hi <= lo or (angle-lo)/(hi-lo) > .1:
+        h['record']('pick_place_object', {'passed': False, 'reason': 'tray_lid_not_confirmed_open'})
+        return
+    pose = array(view.get_link_transforms())[0, base]
+    height, holes = socket_contours(omni.usd.get_context().get_stage(), str(view.link_paths[0][base]))
+    rotation = Rotation.from_quat(pose[3:])
+    centers = [pose[:3] + rotation.apply([hole.centroid.x, hole.centroid.y, height]) * .001
+               for hole in holes]
+    egg = h['block'](label)
+    other_eggs = [h['block'](key) for key in objects if key.startswith('target') and key != label]
+    free = [(idx, center) for idx, center in enumerate(centers)
+            if all(np.linalg.norm(pos[:2] - center[:2]) > .03 for pos in other_eggs)]
+    if not free:
+        h['record']('pick_place_object', {'passed': False, 'reason': 'no_empty_egg_socket'})
+        return
+    idx, center = min(free, key=lambda item: np.linalg.norm(item[1][:2] - egg[:2]))
+    h['record']('egg_destination', {'socket': idx, 'aperture_center_m': center.tolist(),
+                                     'source': 'visible tray apertures and live base link pose'})
+    egg_record = next(row for group in records.values() for row in group.layout_records_by_env[0]
+                      if row.get('label') == label)
+    egg_path = str(egg_record['prim_path'])
+    egg_view = SimulationManager.get_physics_sim_view().create_rigid_body_view(egg_path)
+    mesh = visible_mesh(omni.usd.get_context().get_stage(), egg_path)
+    vertices, faces = np.unique(mesh.reshape(-1,3), axis=0, return_inverse=True)
+    basket_paths = {str(row['prim_path']) for group in records.values() for row in group.layout_records_by_env[0]
+                    if '/egg_basket/' in str(row.get('prim_path'))}
+    if len(basket_paths) != 1:
+        raise ValueError('expected one calibrated egg basket')
+    basket_path = basket_paths.pop()
+    stage = omni.usd.get_context().get_stage()
+    basket = _fixed_basket(stage,basket_path)
+    basket_vertices = visible_mesh(stage,basket_path).reshape(-1,3)
+    rim = basket[2]+np.max(basket_vertices @ Rotation.from_quat(basket[3:]).as_matrix()[2])*.001
+    def basket_clearance():
+        egg_pose = array(egg_view.get_transforms())[0]
+        low = np.min(vertices @ Rotation.from_quat(egg_pose[3:]).as_matrix()[2])
+        return float(egg_pose[2]+low*.001-rim)
+    def read_socket():
+        tray = array(view.get_link_transforms())[0,base]
+        e = array(egg_view.get_transforms())[0]
+        inv = Rotation.from_quat(tray[3:]).inv()
+        local = (inv * Rotation.from_quat(e[3:])).apply(vertices) + inv.apply(e[:3]-tray[:3])*1000
+        result = seat_at_plane(local,faces.reshape(-1,3),height,holes)
+        result['expected'] = f'socket_{idx}'
+        return result
+    pick_place(session, tools, recorder, label, center[:2], center[2], h, 'pick_place_object',
+               socket_read=read_socket, basket_clearance=basket_clearance)
 
 
 def scenario(run, session, publisher, tools, channel, recorder):
@@ -210,6 +291,8 @@ def scenario(run, session, publisher, tools, channel, recorder):
         h['record']('end_turn_opponent_moves', {'passed': bool(e.get('opponent_moved')) and max(moved.values() or [0]) > 30,
                                                 'end_turn': {k: e.get(k) for k in ('ticks_advanced', 'opponent_moved', 'opponent_queue_empty')},
                                                 'opponent_piece_displacement_mm': moved})
+    elif task == 'fill_egg_holder':
+        egg_pick_place(session, tools, recorder, h, T)
     else:
         rigid = [k for k, v in T.items() if v.get('type') == 'rigid']
         label = session.config.get('acceptance_object') or rigid[0]

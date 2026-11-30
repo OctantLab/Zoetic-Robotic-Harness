@@ -34,7 +34,8 @@ def fingerprint(robot=None):
         paths.extend((ROOT/folder).glob('*.py'))
     paths.extend((ROOT/'ORA/ora').rglob('*.py'))
     paths.extend(p for p in (ROOT/'ORA/ora/policy/tool_surfaces').rglob('*') if p.is_file())
-    paths += [ROOT/'work/isaac_storage.py']
+    paths += [ROOT/'work/isaac_storage.py', ROOT/'work/storage_maintenance.py', HERE.parent/'tools/egg_anomaly_review.py',
+              HERE/'zrh-collection-v1.schema.json', HERE.parent/'tools/render_review_video.py']
     paths += [ROOT/'work/ora-codex-cli/runtime'/n for n in ('run_access.py','executor.py','audit.py')]
     if robot in (None,'b601'):
         paths.extend(HERE / name for name in ('egg_contact_profile.json', 'egg_tray_contact_profile.json'))
@@ -46,6 +47,7 @@ def fingerprint(robot=None):
         paths.append(ROOT/'ORA/ora/policy/embodiments/arx-x5/descriptor-public-geometry-v5.json')
         paths.extend((x5/m.attrib['filename']).resolve() for m in ET.parse(x5/'X5A.urdf').findall('.//mesh'))
         paths += [x5/n for n in ('X5A.urdf','robot_config.yml','curobo.yml')]
+    if Path('/usr/bin/strace').is_file():paths.append(Path('/usr/bin/strace'))
     paths += [Path('/usr/lib/chatgpt/resources/codex'),Path('/usr/bin/bwrap'),
               ROOT/'work/ora-codex-cli/runtime/model_catalog.json']
     return {str(p):_cached_sha(p) for p in sorted(set(paths))}
@@ -134,8 +136,10 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
     # be sent the full input again, with the notice that the conversation was restarted. rebuild() returns that input.
     built_for_continued=conversation is not None and conversation.continued()
     def resend_in_full(job):
+        nonlocal images
         if not (built_for_continued and rebuild is not None and not conversation.continued()):return job,False
         system2,prompt2,images2=rebuild()
+        images=images2
         return dict(job,system=system2,prompt=prompt2,images=[{'mime_type':'image/jpeg' if p.suffix=='.jpg' else 'image/png',
             'data_b64':base64.b64encode(p.read_bytes()).decode(),'label':p.name} for p in images2]),True
     def _attempt_budget_exhausted(before_audits,new_events,exc):
@@ -162,7 +166,12 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
                 # Single-run memory (memory_modes.Conversation): the call continues this run's CLI conversation. A voided or
                 # failed attempt is rolled back to the state after the last finished round before the retry.
                 if conversation is not None:job=dict(job,conversation=conversation.request())
-                try:result=NativeCodexSession(audit_dir,run_root=public).run(job)
+                from observation_reads import ObservationReadTrace
+                image_aliases = [(f'/workspace/approved-image-{i}.' + ('jpg' if p.suffix == '.jpg' else 'png'), p)
+                                 for i, p in enumerate(images)]
+                read_trace = ObservationReadTrace(run, round_index, 'native_cli_strace',
+                                                  public_prefix='/observations', images=image_aliases)
+                try:result=NativeCodexSession(audit_dir,run_root=public,read_trace=read_trace).run(job)
                 except BaseException:
                     ws_snapshot.restore()
                     if conversation is not None:conversation.restore()

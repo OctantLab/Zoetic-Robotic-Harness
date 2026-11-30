@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "robodojo_generic"))
-from motion_chunks import open_frame, recover
+from motion_chunks import journals, open_frame, recover
 _BIN = Path(__file__).resolve().parents[3] / ".tools/cuda128/bin"
 FF = str(_BIN / "ffmpeg")
 FP = str(_BIN / "ffprobe")
@@ -78,7 +78,7 @@ def run(run):
     if not (cap/'timeline.jsonl').exists():
         # Recorder motion-frames (640x536 with a native 56 px bar): normalise to the same row schema.
         cap=run;rows=[]
-        if any((run/"motion-frames").glob("chunk-*.sqlite")):
+        if journals(run/"motion-frames"):
             recover(run)
         with open(run/'motion-timeline.jsonl') as tl_file:
             for l in tl_file:

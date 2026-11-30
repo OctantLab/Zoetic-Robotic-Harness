@@ -233,7 +233,7 @@ def test_formal_cli_oom_budget_session_exhaustion_and_capacity_isolation(tmp_pat
     attempts = []
 
     class FakeSessionOOM:
-        def __init__(self, audit_dir, run_root=None):
+        def __init__(self, audit_dir, run_root=None, read_trace=None):
             self.audit_dir = Path(audit_dir)
 
         def run(self, job):
@@ -276,7 +276,7 @@ def test_formal_cli_oom_budget_session_exhaustion_and_capacity_isolation(tmp_pat
         fail_log.unlink()
 
     class BudgetExhaustedThenOk:
-        def __init__(self, audit_dir, run_root=None):
+        def __init__(self, audit_dir, run_root=None, read_trace=None):
             self.audit_dir = Path(audit_dir)
 
         def run(self, job):
@@ -323,6 +323,9 @@ def test_fingerprint_coverage_and_cache():
 # ---------------------------------------------------------------------------
 
 def test_launch_formal_defaults_reach_map_and_fail_closed_robot_design(tmp_path, monkeypatch):
+    # This launcher fixture inspects option parsing only. Registration is tested against an isolated registry.
+    import collection_v1
+    monkeypatch.setattr(collection_v1, "start", lambda *args, **kwargs: None)
     import formal_cli
     import gpu_lease
     import isaac_storage

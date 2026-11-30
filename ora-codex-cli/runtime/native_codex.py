@@ -1001,8 +1001,9 @@ def process_tree_rss(root_pid):
 
 class NativeCodexSession:
     def __init__(self, audit_root, *, transport=upstream_transport, auth_loader=load_chatgpt_auth,
-                 binary=CODEX_BINARY, timeout=None, run_root=None):
+                 binary=CODEX_BINARY, timeout=None, run_root=None, read_trace=None):
         self.run_root = run_root
+        self.read_trace = read_trace
         self.audit_root = Path(audit_root)
         self.transport, self.auth_loader = transport, auth_loader
         if timeout is not None:
@@ -1091,8 +1092,11 @@ class NativeCodexSession:
             process = None
             try:
                 with (root / 'bootstrap.log').open('wb') as log:
-                    process = subprocess.Popen(sandbox_command(workspace, gateway_socket, token, binary=self.binary, run_root=self.run_root,
-                                                               conversation_home=conversation_home),
+                    command = sandbox_command(workspace, gateway_socket, token, binary=self.binary, run_root=self.run_root,
+                                              conversation_home=conversation_home)
+                    if self.read_trace is not None:
+                        command = self.read_trace.wrap(command)
+                    process = subprocess.Popen(command,
                                                env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
                                                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                                close_fds=True, start_new_session=True)
@@ -1132,6 +1136,8 @@ class NativeCodexSession:
                     process.wait()
                 gateway.shutdown()
                 gateway.server_close()
+                if self.read_trace is not None:
+                    self.read_trace.finish()
 
 
 class NativeCodexClient:

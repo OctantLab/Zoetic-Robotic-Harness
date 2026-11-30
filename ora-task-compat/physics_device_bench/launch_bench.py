@@ -34,6 +34,7 @@ def main():
     ap.add_argument('--render-seconds', type=float, default=8.0, help='phase B: arm motion, render every native tick')
     ap.add_argument('--idle-seconds', type=float, default=10.0, help='phase D: no motion, physics only')
     ap.add_argument('--observes', type=int, default=10, help='phase C: full harness observe() calls')
+    ap.add_argument('--motion-recorder', action='store_true', help='add an equal-length scripted motion with the production recorder')
     args = ap.parse_args()
     ensure_storage(min_free_gib=8)
     layout = ROOT / f'ora-runtime/robodojo-runtime/assets/Assets/Eval_Layout/RoboDojo/arx_x5/0/{args.task}_{args.layout_id}.json'
@@ -62,7 +63,9 @@ def main():
         dx, dy, dz = [float(v) for v in off]
         config['robot_base_offset_m'] = {'left': [dx, dy, dz], 'right': [-dx, dy, dz]}
     bench = dict(device=args.device, physics_seconds=args.physics_seconds, render_seconds=args.render_seconds,
-                 idle_seconds=args.idle_seconds, observes=args.observes)
+                 idle_seconds=args.idle_seconds, observes=args.observes, motion_recorder=args.motion_recorder)
+    from launch_formal import NO_SETTLE_GATE_TASKS
+    config['accept_unsettled_layout'] = args.task in NO_SETTLE_GATE_TASKS
     save(run / 'config.json', config); save(run / 'bench-request.json', bench)
     save(run / 'storage-binding.json', {'mount': mount_info(run), 'storage_uuid': STORAGE_UUID, 'fallback': False})
     print('RUN', run, flush=True)

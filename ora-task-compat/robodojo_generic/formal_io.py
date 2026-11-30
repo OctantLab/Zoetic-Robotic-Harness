@@ -201,7 +201,7 @@ class Publisher:
         save(path,index)
 
 
-def read_artifact(public, name, max_bytes=65536):
+def read_artifact(public, name, max_bytes=65536, *, read_receipt=None):
     """openat/O_NOFOLLOW for every component also blocks writable-dir races."""
     if not isinstance(name,str) or not name.startswith('/') or '\\' in name:
         raise ValueError('absolute sandbox path required')
@@ -220,11 +220,14 @@ def read_artifact(public, name, max_bytes=65536):
         if not stat.S_ISREG(st.st_mode):raise ValueError('regular files only')
         if name.endswith('.npz'):
             if st.st_size>2_000_000:raise ValueError('depth compressed size limit')
-            data=os.read(fd,2_000_001);a=read_depth_bytes(data)
+            data=os.read(fd,2_000_001)
+            if data and read_receipt is not None:read_receipt(len(data))
+            a=read_depth_bytes(data)
             import numpy as np
             return {'path':name,'sha256':hashlib.sha256(data).hexdigest(),'shape':list(a.shape),'dtype':str(a.dtype),
                     'finite_fraction':float(np.isfinite(a).mean()),'full_array_available_to_cli':True}
         if st.st_size>max_bytes:raise ValueError('artifact exceeds requested read limit; use CLI on approved path')
         data=os.read(fd,max_bytes+1)
+        if data and read_receipt is not None:read_receipt(len(data))
         return {'path':name,'sha256':hashlib.sha256(data).hexdigest(),'text':data.decode('utf-8')}
     finally:os.close(fd)

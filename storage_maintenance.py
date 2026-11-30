@@ -310,6 +310,13 @@ def _declared_attachments(record_dir):
         for camera, info in cameras.items():
             files = info.get('files') if isinstance(info, dict) else None
             if not isinstance(files, dict):
+                # ZRH v2 cameras bind their native bytes with these public paths.
+                if isinstance(info, dict):
+                    for key in ('rgb_path', 'depth_path', 'calibration_path'):
+                        if isinstance(info.get(key), str):
+                            ref = Path(info[key])
+                            if ref.parent.name == camera and ref.parent.parent.name == record_dir.name:
+                                names.add((camera, ref.name))
                 continue
             for entry in files.values():
                 if not isinstance(entry, dict) or not entry.get('sha256'):
@@ -659,12 +666,20 @@ def phase_finalize_run(args):
     refs = live_references()
     if referenced(run, refs):
         raise SystemExit(f'run still referenced by a live process: {run}')
+    # Sealed collection evidence is byte-addressed. Re-encoding a referenced file
+    # would invalidate the report even when its decoded contents were identical.
+    record = run / "record.json"
+    protected = set()
+    if record.is_file():
+        data = json.loads(record.read_bytes())
+        if data.get("format_version") == 1 and data.get("report_type") == "任务运行报告":
+            protected = {str(run / item["path"]) for item in data["evidence"]}
     out = {'caches': phase_caches(args, roots=[run])}
-    files = list(walk_files(run))
+    files = [(size, path) for size,path in walk_files(run) if path not in protected]
     m = Manifest(args.tag, 'frames')
     dedup_frames(files, m, args.dry_run)
     out['frames'] = m.close(phase='frames', run=str(run), dry_run=args.dry_run)
-    files = list(walk_files(run))
+    files = [(size, path) for size,path in walk_files(run) if path not in protected]
     m = Manifest(args.tag, 'convert')
     convert(files, m, args.dry_run)
     out['convert'] = m.close(phase='convert', run=str(run), dry_run=args.dry_run)

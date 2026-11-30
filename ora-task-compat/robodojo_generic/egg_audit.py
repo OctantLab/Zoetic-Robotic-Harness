@@ -432,6 +432,68 @@ def build(run, snap, calibration=None, state=None):
 
 
 
+def drain_child(process, role, status_path, idle_limit_s=600, interval_s=5):
+    """Bound stalled host work. A live native model process has no deadline."""
+    import psutil
+    import subprocess
+    import time
+
+    last_activity = time.monotonic()
+    previous = None
+    previous_state = None
+    while True:
+        try:
+            return process.wait(timeout=interval_s), None
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            parent = psutil.Process(process.pid)
+            children = parent.children(recursive=True)
+            processes = [parent, *children]
+            active_cli = role == "reviewer" and any(
+                child.name() in {"codex", "native-codex"} and child.status() != psutil.STATUS_ZOMBIE
+                for child in children)
+            fingerprint = tuple((child.pid, child.cpu_times()[:2]) for child in processes)
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.AccessDenied:
+            # A namespace permission error cannot establish that a model call is idle.
+            if previous_state != "process_activity_unobservable":
+                previous_state = "process_activity_unobservable"
+                dump(status_path, {"role": role, "state": previous_state, "pid": process.pid})
+            continue
+        state = "native_model_active_without_deadline" if active_cli else "draining_host_work"
+        if state != previous_state:
+            dump(status_path, {"role": role, "state": state, "pid": process.pid})
+            previous_state = state
+        now = time.monotonic()
+        if active_cli or fingerprint != previous:
+            previous, last_activity = fingerprint, now
+            continue
+        if now - last_activity < idle_limit_s:
+            continue
+        reason = f"{role} had no live model subprocess or process CPU progress for {idle_limit_s}s"
+        dump(status_path, {"role": role, "state": "idle_host_process_failed", "reason": reason})
+        for child in reversed(children):
+            try:
+                child.terminate()
+            except psutil.NoSuchProcess:
+                pass
+        process.terminate()
+        try:
+            code = process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            code = process.wait()
+        _, remaining = psutil.wait_procs(children, timeout=5)
+        for child in remaining:
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
+        return code, reason
+
+
 class LiveEggAudit:
     """Keep the private diagnosis independent from the robot and its model."""
     def __init__(self, run, session, host, active):
@@ -457,14 +519,28 @@ class LiveEggAudit:
         else:
             self.pose.flush()
             self.host.flush_diagnostics()
-        dump(self.root/"checkpoint.json", snapshot(self.run, final))
+        import private_marker
+        checkpoint = private_marker.tag(snapshot(self.run, final), "egg_audit")
+        dump(self.root/"checkpoint.json", checkpoint)
         if self.worker is None or self.worker.poll() is not None:
             self.worker = self.start_process(Path(__file__), "detector.log")
-        if self.review and self.reviewer is None:
+        if self.review and (self.reviewer is None or self.reviewer.poll() is not None):
             cli = Path(__file__).resolve().parents[1] / "tools/egg_anomaly_review.py"
             self.reviewer = self.start_process(cli, "reviewer.log")
-        if final and self.worker.wait() != 0:
-            raise RuntimeError("egg detector failed; see status.json and detector.log")
+        if final:
+            status_path = self.root / "drain-status.json"
+            detector_code, detector_error = drain_child(self.worker, "detector", status_path)
+            if detector_code and self.reviewer is not None and self.reviewer.poll() is None:
+                # Let any in-flight native CLI finish before the watch process exits.
+                dump(self.root / "status.json", {"final": True, "ok": False,
+                                                 "error": f"detector exit {detector_code}"})
+            reviewer_code, reviewer_error = (drain_child(self.reviewer, "reviewer", status_path)
+                                             if self.reviewer is not None else (None, None))
+            self.shutdown = {"detector_exit_code": detector_code, "reviewer_exit_code": reviewer_code,
+                             "reviewer_requested": self.review, "detector_error": detector_error,
+                             "reviewer_error": reviewer_error}
+            if detector_code or reviewer_code or detector_error or reviewer_error:
+                raise RuntimeError(f"egg audit shutdown failed: {self.shutdown}")
 
 def main():
     import time
@@ -502,6 +578,8 @@ def main():
                     out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     dump(out, report)
                     return
+                if "private_marker" in snap:
+                    report["private_marker"] = snap["private_marker"]
                 dump(audit/"audit.json", report)
                 packet = {"final":snap["final"], "findings":report["findings"]}
                 key = publication_id(snap)

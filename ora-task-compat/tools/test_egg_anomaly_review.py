@@ -76,7 +76,7 @@ def test_trace_and_verified_chunk_thumbnail(tmp_path):
               "frame_hashes":{"head":hashlib.sha256(payload).hexdigest()},
               "rgb_sha256":{"head":hashlib.sha256(rgb.tobytes()).hexdigest()}}
     review.write_json_atomic(tmp_path / "temp.json", motion)
-    from zoetic.storage import write_atomic
+    from isaac_storage import atomic_write_bytes as write_atomic
     write_atomic(tmp_path / "motion-timeline.jsonl", review.encoded(motion) + b"\n")
     attachments = review.attach_references(tmp_path, dest, packet)
     assert attachments[0].is_file() and packet[0]["visual_reference"][0]["delta_simulation_seconds"] == -.004

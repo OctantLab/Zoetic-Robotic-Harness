@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import struct
 import uuid
 from zipfile import ZipFile
 
@@ -33,12 +34,51 @@ def digest(payload):
     return hashlib.sha256(payload).hexdigest()
 
 
-def pack(run, journal):
+HEADER = struct.Struct(">4sI32s")
+
+
+def journals(folder):
+    return sorted((*folder.glob("chunk-*.sqlite"), *folder.glob("chunk-*.rgbjournal")))
+
+
+def samples(journal, *, recover_tail=False):
+    if journal.suffix == ".sqlite":
+        with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as db:
+            yield from db.execute("SELECT metadata,head,left_wrist,right_wrist FROM samples ORDER BY id")
+        return
+    with journal.open("rb") as src:
+        while header := src.read(HEADER.size):
+            if len(header) != HEADER.size:
+                if recover_tail:
+                    return
+                raise EOFError("partial motion sample header")
+            magic, length, checksum = HEADER.unpack(header)
+            if magic != b"RGB1" or not 0 < length <= 1024 * 1024:
+                raise ValueError("invalid motion sample header")
+            metadata = src.read(length)
+            if len(metadata) < length and recover_tail:
+                return
+            if hashlib.sha256(metadata).digest() != checksum:
+                raise ValueError("motion sample metadata checksum failed")
+            row = json.loads(metadata)
+            pixels = []
+            for camera in CAMERAS:
+                w, h = row["sizes"][camera]
+                raw = src.read(w * h * 3)
+                if len(raw) < w * h * 3:
+                    if recover_tail:
+                        return
+                    raise EOFError("partial motion sample pixels")
+                pixels.append(raw)
+            yield metadata, *pixels
+
+
+def pack(run, journal, *, recover_tail=False):
     archive = journal.with_suffix('.zip')
     tmp = archive.with_name(f'.{archive.name}.{uuid.uuid4().hex}.tmp')
     rows = []
-    with closing(sqlite3.connect(f'{journal.as_uri()}?mode=ro', uri=True)) as db, ZipFile(tmp, 'w') as z:
-        for metadata, head, left, right in db.execute('SELECT metadata,head,left_wrist,right_wrist FROM samples ORDER BY id'):
+    with ZipFile(tmp, 'w') as z:
+        for metadata, head, left, right in samples(journal, recover_tail=recover_tail):
             row = json.loads(metadata)
             row['paths'], row['frame_hashes'] = {}, {}
             for camera, raw in zip(CAMERAS, (head, left, right)):
@@ -101,7 +141,7 @@ class MotionWriter:
         self.lock = writer_lock(self.folder)
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='motion-chunks')
         self.jobs = deque()
-        self.db = None
+        self.stream = None
         self.count = 0
         self.failure = None
 
@@ -119,20 +159,27 @@ class MotionWriter:
             raise self.failure
         if self.jobs and self.jobs[0].done():
             self.wait_first()
-        if self.db is None:
+        if self.stream is None:
             if len(self.jobs) >= MAX_PENDING_CHUNKS:
                 self.wait_first()
-            self.journal = self.folder / f'chunk-{row["index"]:010d}.sqlite'
-            self.db = sqlite3.connect(self.journal)
-            self.db.execute('PRAGMA synchronous=FULL')
-            self.db.execute('CREATE TABLE samples(id INTEGER PRIMARY KEY,metadata TEXT,head BLOB,left_wrist BLOB,right_wrist BLOB)')
+            self.journal = self.folder / f'chunk-{row["index"]:010d}.rgbjournal'
+            self.stream = self.journal.open("xb")
             sync_directory(self.folder)
             self.count = 0
         row['sizes'] = {cam: im.size for cam, im in frames.items()}
         pixels = {cam: frames[cam].tobytes() for cam in CAMERAS}
         row['rgb_sha256'] = {cam: digest(rgb) for cam, rgb in pixels.items()}
-        with self.db:
-            self.db.execute('INSERT INTO samples VALUES(?,?,?,?,?)', (row['index'], json.dumps(row), *(pixels[c] for c in CAMERAS)))
+        metadata = json.dumps(row).encode()
+        try:
+            self.stream.write(HEADER.pack(b"RGB1", len(metadata), hashlib.sha256(metadata).digest()))
+            self.stream.write(metadata)
+            for camera in CAMERAS:
+                self.stream.write(pixels[camera])
+            self.stream.flush()
+            os.fsync(self.stream.fileno())
+        except Exception as exc:
+            self.failure = exc
+            raise
         self.count += 1
         if self.count >= FRAMES_PER_CHUNK:
             self.submit()
@@ -149,15 +196,15 @@ class MotionWriter:
         sync_directory(self.folder)
 
     def submit(self):
-        if self.db is not None:
-            self.db.close()
-            self.db = None
+        if self.stream is not None:
+            self.stream.close()
+            self.stream = None
             self.jobs.append(self.pool.submit(self.finish_chunk, self.journal))
 
     def flush(self):
-        self.submit()
         if self.failure is not None:
             raise self.failure
+        self.submit()
         while self.jobs:
             self.wait_first()
 
@@ -165,6 +212,8 @@ class MotionWriter:
         try:
             self.flush()
         finally:
+            if self.stream is not None:
+                self.stream.close()
             self.pool.shutdown(wait=True)
             os.close(self.lock)
 
@@ -177,8 +226,11 @@ def recover(run):
         return
     lock = writer_lock(folder)
     try:
-        journals = sorted(folder.glob('chunk-*.sqlite'))
-        for journal in journals:
+        pending = journals(folder)
+        for journal in pending:
+            if journal.suffix == '.rgbjournal':
+                pack(run, journal, recover_tail=True)
+                continue
             # Opening read-write permits SQLite to roll back an interrupted transaction.
             with closing(sqlite3.connect(journal)) as db:
                 tables = db.execute("SELECT name FROM sqlite_master WHERE name='samples'").fetchall()
@@ -204,7 +256,7 @@ def recover(run):
             os.fsync(out.fileno())
         os.replace(tmp, run / 'motion-timeline.jsonl')
         sync_directory(run)
-        for journal in journals:
+        for journal in pending:
             journal.unlink()
         sync_directory(folder)
     finally:

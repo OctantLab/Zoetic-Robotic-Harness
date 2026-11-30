@@ -328,7 +328,18 @@ class TaskTools:
         return handler(name,arguments)
 
     # -- handlers of the tools the harness defines itself (one registry row each) ------------------------------------
-    def _artifact_read(self,name,arguments):return read_artifact(self.publisher.public,arguments['path'])
+    def _artifact_read(self, name, arguments):
+        path = arguments['path']
+        rnd = getattr(self, 'collection_round', None)
+        if rnd is None or not isinstance(path, str) or not path.startswith('/observations/'):
+            return read_artifact(self.publisher.public, path)
+        from observation_reads import approved_source, _append
+        def receipt(size):
+            source = approved_source(self.run, self.publisher.public / path.lstrip('/'))
+            if source is not None:
+                _append(self.run, 'file-reads.jsonl', dict(round=rnd, path=source, bytes=size,
+                        unix_s=_time.time(), source='artifact_read_sdk', syscall='read'))
+        return read_artifact(self.publisher.public, path, read_receipt=receipt)
 
     def _align_plan(self,name,arguments):
         import numpy as np

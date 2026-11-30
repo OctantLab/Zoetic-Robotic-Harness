@@ -1,0 +1,95 @@
+"""Registration, evidence hashes and honest missing data across normal/failed task endings."""
+
+import json
+
+import pytest
+
+import collection_v1 as c
+
+
+def fixture(tmp_path, version, mode):
+    path = c.registry_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        c.publish(
+            path,
+            {
+                "batch_id": c.BATCH,
+                "schema_sha256": c.digest(c.SCHEMA),
+                "historical_runs_eligible": False,
+                "acceptance_verified": dict.fromkeys(c.VERSIONS, False),
+                "collection_status": "awaiting_format_acceptance",
+                "registered_run_ids": [],
+                "eligible_run_ids": [],
+            },
+        )
+    run = tmp_path / (mode + "-fixture")
+    run.mkdir()
+    c.publish(run / "config.json", {"test": True})
+    config = dict(
+        zrh_version=version,
+        source_commit="b" * 40,
+        task="fill_egg_holder",
+        layout=26,
+        seed=0,
+        robot="b601",
+        model=None,
+        information_mode="仅传感器模式",
+        depth_enabled=True,
+        physics_device="cpu",
+    )
+    return run, config
+
+
+@pytest.mark.parametrize("version", c.VERSIONS)
+@pytest.mark.parametrize(
+    "termination", ["runtime_error", "cancelled", "controller_finished", "model_finished"]
+)
+def test_export_unknowns_and_isolation(tmp_path, version, termination):
+    run, config = fixture(tmp_path, version, "acceptance")
+    c.start(run, tmp_path, version=version, mode="acceptance", commit="b" * 40, clean=True)
+    r = c.Record(run, config)
+    config["launch_config_ref"] = r.ref("config.json")
+    r.result["termination"] = termination
+    r.write(tmp_path)
+    record = c.read(run / "record.json")
+    assert record["result"]["token_counts"]["input"] is None
+    assert record["result"]["physical_goal_met"] is None
+    assert len([ln for ln in (run / c.REPORT).read_text().splitlines() if ln.startswith("## ")]) == 6
+    assert c.read(c.registry_path(tmp_path))["eligible_run_ids"] == []
+    with pytest.raises(ValueError):
+        c.accept_format(run, tmp_path)
+    with pytest.raises(ValueError):
+        c.safe_file(run, "private-cli-home/payload")
+    c.publish(run / "config.json", {"tampered": True})
+    with pytest.raises(ValueError, match="hash"):
+        c.validate(run, record)
+
+
+def test_closed_registry_and_old_run_cannot_be_registered(tmp_path):
+    run, cfg = fixture(tmp_path, c.VERSIONS[0], "formal")
+    with pytest.raises(RuntimeError, match="verified format"):
+        c.start(
+            run, tmp_path, version=c.VERSIONS[0], mode="formal", commit=cfg["source_commit"], clean=True
+        )
+    assert not (run / "collection-start.json").exists()
+    c.publish(run / "trial-report.json", {})
+    with pytest.raises(ValueError, match="fresh run"):
+        c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True)
+
+
+def test_failed_task_admitted_only_if_input_is_verifiable(tmp_path):
+    run, cfg = fixture(tmp_path, c.VERSIONS[1], "formal")
+    with c.locked_registry(tmp_path) as registry:
+        registry.update(
+            acceptance_verified=dict.fromkeys(c.VERSIONS, True),
+            collection_status="open",
+            format_receipts={c.VERSIONS[1]: {"commit": cfg["source_commit"]}},
+        )
+    c.start(run, tmp_path, version=c.VERSIONS[1], mode="formal", commit=cfg["source_commit"], clean=True)
+    r = c.Record(run, cfg)
+    cfg["launch_config_ref"] = r.ref("config.json")
+    r.gap("request_input", "无法确认送达", hold=True)
+    r.write(tmp_path)
+    state = c.read(c.registry_path(tmp_path))
+    assert state["registered_run_ids"] == [run.name] and state["eligible_run_ids"] == []

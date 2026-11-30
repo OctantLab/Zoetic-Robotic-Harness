@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
-from motion_chunks import open_frame, recover
+from motion_chunks import journals, open_frame, recover
 HERE=Path(__file__).resolve().parent;ROOT=HERE.parents[2]
 sys.path.insert(0,str(ROOT/'work'))
 from isaac_storage import require_data_path
@@ -18,7 +18,7 @@ def main():
     from bootstrap import bind_process_paths
     from formal_io import save
     save(run/'video-process-paths.json',bind_process_paths(run/'runtime/video'))
-    if any((run/"motion-frames").glob("chunk-*.sqlite")):
+    if journals(run/"motion-frames"):
         recover(run)
     rows=[json.loads(line) for line in (run/'motion-timeline.jsonl').read_text().splitlines()]
     groups={}

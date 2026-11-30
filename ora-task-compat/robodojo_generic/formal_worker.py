@@ -142,6 +142,7 @@ def main():
             conversation=memory_modes.Conversation(run) if memory_modes.switches(session.config)[memory_modes.SINGLE] else None
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 for turn in range(40):
+                    tools.collection_round = turn
                     if elapsed()>=BUDGET_S:reason='new_call_time_budget';break
                     if session.is_terminal:
                         reason='native_action_budget_exhausted' if session.abort_reason=='native_action_budget_exhausted' else 'runtime_fault'
@@ -284,12 +285,31 @@ def main():
         report['passed_means']='harness run checks only (started, model called, expected stop reason, sources unchanged); NOT task success - the task outcome is in offline_evaluation'
     finally:
         if recorder:recorder.close()
-        if private_marker.STATE['marker']:
+        if session:
             try:
-                _host_backend.close_diagnostics()  # complete gzip trailers before scanning the private controls
-            except Exception:
+                final_clock = session.backend.clock()
+                report['final_source_clock'] = {'physics_step': final_clock.physics_step,
+                                                'simulation_seconds': final_clock.backend_s}
+            except (AttributeError, RuntimeError, ValueError):
+                report['final_source_clock'] = None
+            diagnostics_flushed = True
+            egg_status = 'setup_failed' if (run/'private-egg-audit-error.json').is_file() else 'not_requested'
+            try:
+                import backend_isaac as _bi;(_host_backend or _bi.IsaacHostPrivate(session)).close_diagnostics()
+            except BaseException:
+                diagnostics_flushed = False
                 report['passed'] = False
                 report['diagnostics_close_error'] = traceback.format_exc()[-1500:]
+                traceback.print_exc()
+            if egg_audit:
+                try:
+                    egg_audit.publish(final=True)
+                    egg_status = 'published'
+                except Exception:
+                    egg_status = 'failed'
+                    report['passed'] = False
+                    save(run/'private-egg-audit-error.json', {'stage':'final', 'error':traceback.format_exc()})
+        if private_marker.STATE['marker']:
             # v0.4.46 (Codex review item 05): a scan that raises counts as not passed
             try:report['private_marker_test']=private_marker.scan(run)
             except BaseException:report['private_marker_test']={'passed':False,'error':traceback.format_exc()[-1500:]}
@@ -338,25 +358,11 @@ def main():
                     except Exception:save(run/'experience-records-status.json',{'built':False,'error':traceback.format_exc()[-1500:],**attempts})
                 except Exception:pass
         if session:
-            diagnostics_flushed = True
-            egg_status = 'setup_failed' if (run/'private-egg-audit-error.json').is_file() else 'not_requested'
-            try:
-                import backend_isaac as _bi;(_host_backend or _bi.IsaacHostPrivate(session)).close_diagnostics()
-            except BaseException:
-                diagnostics_flushed = False
-                traceback.print_exc()
-            if egg_audit:
-                try:
-                    egg_audit.publish(final=True)
-                    egg_status = 'published'
-                except Exception:
-                    egg_status = 'failed'
-                    save(run/'private-egg-audit-error.json', {'stage':'final', 'error':traceback.format_exc()})
             # Kit/omni.syntheticdata.plugin can deadlock the C++ GIL on session.close(); exit via os._exit(code) after
             # all recorder/diagnostics/ledger/experience records are flushed above.
             save(run/'shutdown-status.json',{'state':'process_exit_fast_teardown','seconds':0,
                 'evidence_flushed':diagnostics_flushed and egg_status in ('published','not_requested'),
-                'egg_audit_status':egg_status,'experiment_completed_before_teardown':not report.get('error'),
+                'egg_audit_status':egg_status,'egg_processes':getattr(egg_audit,'shutdown',None),'experiment_completed_before_teardown':not report.get('error'),
                 'termination':report.get('termination')})
     return code
 

@@ -14,10 +14,17 @@ import time
 import uuid
 from zipfile import BadZipFile, ZipFile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "zoetic-v2"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "robodojo_generic"))
-from zoetic.agent_host import CodexCLIDriver, RunConfig
-from zoetic.storage import DATA_MOUNT, IPC_ROOT, RunDB, verify_test_storage, write_json_atomic
+from formal_cli import call, initialize_imports
+from isaac_storage import MOUNT as DATA_MOUNT, atomic_write_text, ensure_storage as verify_test_storage
+
+IPC_ROOT = Path("/run/user") / str(os.getuid()) / "isaac-ipc/egg-review"
+
+
+def write_json_atomic(path, value):
+    atomic_write_text(path, json.dumps(value, ensure_ascii=False, allow_nan=False), mode=0o600)
+
 
 MODEL = "gpt-6.2-astra"
 ROOT = DATA_MOUNT / "work/egg-anomaly-reviews"
@@ -240,48 +247,46 @@ def attach_references(run, directory, packet):
 
 
 def native_review(run, directory, packet):
-    db = RunDB(directory / "requests.sqlite")
-    driver = None
-    try:
-        driver = CodexCLIDriver(RunConfig(task="egg_anomaly_review", single_run_memory=False,
-                                         model=MODEL), directory, db)
-        package_path = driver.public_dir / "task/findings.json"
-        evidence = [dict(row) for row in packet]
-        image_paths = attach_references(run, directory, evidence)
-        if len(encoded(evidence)) > 32 * 1024:
-            raise ValueError("enriched review packet exceeds 32 KiB")
-        write_json_atomic(package_path, evidence)
-        # Exercise this driver's mount command before opening a gateway or calling the CLI.
-        sentinel = directory / "private-probe"
-        sentinel.touch(mode=0o600)
-        cmd = driver._build_bwrap_cmd(driver.work_dir, sentinel, "preflight")
-        split = cmd.index("--")
-        script = ("import json,os,sys;"
-                  "assert all(not os.path.exists(p) for p in sys.argv[1:]);"
-                  "assert sorted(os.listdir('/task'))==['findings.json'];"
-                  "assert not os.listdir('/observations') and not os.listdir('/robot');"
-                  "assert all(not os.listdir(p) for p in ('/work','/memory','/codexhome'));"
-                  "print('verified')")
-        probe = subprocess.run(cmd[:split + 1] + ["/usr/bin/python3", "-c", script, str(run),
-                               str(sentinel), str(Path.home() / ".codex"), "/actions", "/score"],
-                               capture_output=True, text=True, check=True)
-        write_json_atomic(directory / "isolation.json", {"probe": probe.stdout.strip(), "packet_sha256": digest(evidence),
-                          "model": MODEL, "effort": "high", "single_run_memory": False,
-                          "source_run_mounted": False, "controls_mounted": False,
-                          "private_home": str(driver.cli_home), "binary": str(driver.codex_binary)})
-        turn = driver.run_round(round_idx=0,
-            system_prompt="你是宿主侧鸡蛋接触异常复核员。仅依据给出的观测数据，用中文简评证据、缺测和不确定性。每条只引用其自身 ID。没有动作权限。",
-            user_prompt="请用原生 shell 工具执行 cat /task/findings.json 读取证据包。normal_force_N 是独立 GPU 张量未经阈值校准的法向载荷读数。trace 为同一物理来源通道的逐步冲量，null 表示缺测。附图如有，仅作视觉参考；参考与异常步有时间差，不能据图确认同一步测量。为每个 ID 写一条简短中文意见。",
-            image_paths=image_paths, output_schema=schema([row["id"] for row in packet]))
-        reviews = validate(json.loads(turn.raw_text), [r["id"] for r in packet])
-        write_json_atomic(directory / "review.json", {"reviews": reviews, "usage": turn.usage,
-                          "attachments": [{"file": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()} for p in image_paths],
-                          "trace_samples": {r["id"]: len(r.get("trace", ())) for r in evidence},
-                          "elapsed_s": turn.reply_wait_s, "model": MODEL, "reasoning_effort": "high"})
-    finally:
-        if driver:
-            driver.close()
-        db.close()
+    initialize_imports()
+    from native_codex import sandbox_command
+    from run_access import READ_ONLY, WRITABLE
+
+    public = directory / "public"
+    public.mkdir(mode=0o700)
+    for name in READ_ONLY + WRITABLE:
+        (public / name).mkdir(mode=0o700)
+    evidence = [dict(row) for row in packet]
+    image_paths = attach_references(run, directory, evidence)
+    if len(encoded(evidence)) > 32 * 1024:
+        raise ValueError("enriched review packet exceeds 32 KiB")
+    write_json_atomic(public / "task/findings.json", evidence)
+    write_json_atomic(directory / "request.json", {"model": MODEL})
+    sentinel = directory / "private-probe"
+    sentinel.touch(mode=0o600)
+    cmd = sandbox_command(public / "work", sentinel, "probe", run_root=public)
+    probe = ("import os,sys;"
+             "assert all(not os.path.exists(p) for p in sys.argv[1:]);"
+             "assert os.listdir('/task') == ['findings.json'];"
+             "assert all(not os.listdir(p) for p in ('/robot','/observations','/history','/memory','/codexhome'));"
+             "print('verified')")
+    result = subprocess.run(cmd[:cmd.index("--") + 1] + ["/usr/bin/python3", "-c", probe,
+        str(run), str(directory), str(Path.home() / ".codex"), "/actions", "/score"],
+        capture_output=True, text=True, check=True)
+    write_json_atomic(directory / "isolation.json", {"probe": result.stdout.strip(),
+        "packet_sha256": digest(evidence), "model": MODEL, "effort": "high",
+        "single_run_memory": False, "cli_home": "fresh sandbox /codexhome",
+        "source_run_mounted": False, "controls_mounted": False})
+    ids = [row["id"] for row in packet]
+    turn = call(directory, public,
+        "请用原生 shell 执行 cat /task/findings.json。normal_force_N 是未经阈值校准的法向载荷，trace 的 null 表示缺测。附图存在时间差，每条仅引用自身 ID，以中文简评证据和不确定性。",
+        system="你是宿主侧鸡蛋接触异常复核员。仅依据提供的测量与图像复核。没有动作权限。",
+        images=image_paths, schema=schema(ids))
+    message = turn["message"]
+    reviews = validate(json.loads(message["content"]), ids)
+    write_json_atomic(directory / "review.json", {"reviews": reviews, "usage": message["usage"],
+        "attachments": [{"file": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()} for p in image_paths],
+        "trace_samples": {r["id"]: len(r.get("trace", ())) for r in evidence},
+        "elapsed_s": message["call_timing"]["elapsed_seconds"], "model": MODEL, "reasoning_effort": "high"})
 
 
 def consume(run, root, audit, reviewer=native_review):
@@ -358,6 +363,7 @@ def main():
                 if not isinstance(batch, str) or not TOKEN.fullmatch(batch):
                     raise ValueError("invalid final batch ID")
                 final = published / "batches" / (batch + ".json")
+                paths = sorted((published / "batches").glob("*.json"))
                 if final not in paths:
                     paths.append(final)
         for path in paths:
@@ -381,7 +387,7 @@ def main():
             latest = json.loads(status_path.read_text()) if status_path.exists() else {}
             if latest.get("final") and final is None:
                 continue
-            return
+            raise RuntimeError("audit owner exited before final detector publication")
         time.sleep(args.interval)
 
 

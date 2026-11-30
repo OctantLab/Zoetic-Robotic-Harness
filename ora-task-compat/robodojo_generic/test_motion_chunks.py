@@ -126,3 +126,38 @@ def test_storage_resolve_verifies_member_sha(tmp_path, monkeypatch):
     assert not sm.resolve(member.with_name('missing.webp'))['readable']
     member.parent.unlink()
     assert not sm.resolve(member)['readable']
+
+
+def test_partial_record_preserves_prior_acknowledgement(tmp_path):
+    script = """
+import os, signal, sys
+from pathlib import Path
+from motion_chunks import MotionWriter
+from test_motion_chunks import append
+writer = MotionWriter(Path(sys.argv[1]))
+append(writer, 0)
+writer.stream.write(b'RGB1')
+writer.stream.flush()
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent))
+    assert subprocess.run([sys.executable, '-c', script, str(tmp_path)], env=env).returncode == -signal.SIGKILL
+    chunks.recover(tmp_path)
+    verify(tmp_path, 1)
+
+
+def test_legacy_sqlite_motion_journal(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    folder = tmp_path / 'motion-frames'
+    folder.mkdir()
+    pixels = [Image.new('RGB', (32, 24), (0, i, 120)).tobytes() for i in range(3)]
+    row = {'index': 0, 'action_id': 'fixture', 'simulation_seconds': 0, 'project_wall_seconds': 0,
+           'sizes': dict.fromkeys(chunks.CAMERAS, [32, 24]),
+           'rgb_sha256': dict(zip(chunks.CAMERAS, map(chunks.digest, pixels)))}
+    with closing(sqlite3.connect(folder / 'chunk-0000000000.sqlite')) as db:
+        db.execute('CREATE TABLE samples(id INTEGER PRIMARY KEY,metadata TEXT,head BLOB,left_wrist BLOB,right_wrist BLOB)')
+        with db:
+            db.execute('INSERT INTO samples VALUES(?,?,?,?,?)', (0, json.dumps(row), *pixels))
+    chunks.recover(tmp_path)
+    verify(tmp_path, 1)

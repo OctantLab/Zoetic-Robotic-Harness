@@ -104,3 +104,54 @@ def test_incremental_members_keep_absolute_line_numbers(tmp_path):
     events,_,_ = contacts(rows(source,source.stat().st_size,len(fragments[0])),actors,state=state)
     reference,_,_ = contacts(rows(source),actors)
     assert events == reference and events[9,"target0",L]["lines"] == [2]
+
+
+def test_final_egg_publication_restarts_exited_reviewer_and_drains(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import egg_audit
+    import private_marker
+
+    audit = object.__new__(egg_audit.LiveEggAudit)
+    audit.root = tmp_path / 'private-egg-audit'
+    audit.root.mkdir()
+    audit.run = tmp_path
+    audit.pose = SimpleNamespace(close=lambda: None)
+    exits = []
+    audit.worker = SimpleNamespace(poll=lambda: None, wait=lambda **kwargs: exits.append('detector') or 0)
+    audit.reviewer = SimpleNamespace(poll=lambda: 2)
+    audit.review = True
+    audit.start_process = lambda *args: SimpleNamespace(wait=lambda **kwargs: exits.append('reviewer') or 0)
+    monkeypatch.setattr(egg_audit, 'snapshot', lambda *args: {'final': True})
+    monkeypatch.setattr(private_marker, 'STATE', dict(marker=None, tagged={}, boundary_checked=0, boundary_hits=[]))
+    private_marker.enable(tmp_path)
+    audit.publish(final=True)
+    assert exits == ['detector', 'reviewer'] and audit.shutdown['reviewer_exit_code'] == 0
+    checkpoint = json.loads((audit.root / 'checkpoint.json').read_text())
+    private_marker.check_result('read', {'result': 'ok'})
+    assert not private_marker.scan(tmp_path)['passed']
+    egg_audit.dump(audit.root / 'audit.json', {'private_marker': checkpoint['private_marker']})
+    assert private_marker.scan(tmp_path)['passed']
+
+
+def test_inactive_host_detector_exits_with_record(tmp_path):
+    import subprocess
+    from egg_audit import drain_child
+    with subprocess.Popen(["sleep", "60"]) as child:
+        code, reason = drain_child(child, "detector", tmp_path / "status.json",
+                                   idle_limit_s=.03, interval_s=.02)
+    assert code < 0 and "host_process_failed" in (tmp_path / "status.json").read_text()
+    assert "CPU progress" in reason
+
+
+def test_live_native_model_wait_can_exceed_host_idle_limit(tmp_path):
+    import subprocess
+    import sys
+    import time
+    from egg_audit import drain_child
+    child_script = "import ctypes,time; ctypes.CDLL(None).prctl(15,b'codex',0,0,0); time.sleep(.4)"
+    wrapper = "import subprocess,sys; subprocess.run([sys.executable,'-c',sys.argv[1]],check=True)"
+    with subprocess.Popen([sys.executable, "-c", wrapper, child_script]) as child:
+        time.sleep(.1)
+        code, reason = drain_child(child, "reviewer", tmp_path / "status.json",
+                                   idle_limit_s=.05, interval_s=.02)
+    assert (code, reason) == (0, None)

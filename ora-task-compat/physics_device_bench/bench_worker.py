@@ -143,11 +143,77 @@ def main():
         out['poses_after_A'] = poses('after_A')
         phase('B_render_motion', req['render_seconds'], True, ticks)
         out['poses_after_B'] = poses('after_B')
+        diagnostics = getattr(session, 'drive_diagnostics', None)
+        start_drain = time.perf_counter()
+        if diagnostics:
+            diagnostics.flush()
+        out['observe_boundary'] = {'drain_s': time.perf_counter() - start_drain,
+                                   'diagnostics_present': diagnostics is not None}
+        parts = {}
+        restores = []
+        def measure(obj, name, key):
+            original = getattr(obj, name)
+            def timed(*args, **kwargs):
+                tic = time.perf_counter()
+                try:
+                    return original(*args, **kwargs)
+                finally:
+                    item = parts.setdefault(key, {'s': 0.0, 'calls': 0})
+                    item['s'] += time.perf_counter() - tic
+                    item['calls'] += 1
+            setattr(obj, name, timed)
+            restores.append((obj, name, original))
+        from ora.environment.backends.robodojo import observation
+        from PIL import Image
+        import numpy as np
+        if hasattr(session, '_read_observation_sensors'):
+            measure(session, '_read_observation_sensors', 'sensor_read_inclusive')
+        else:
+            measure(env, 'get_obs', 'sensor_read_inclusive')
+        measure(Image.Image, 'save', 'rgb_encode_and_write')
+        measure(np, 'save', 'depth_write')
+        measure(observation, 'write_json', 'metadata_write')
+        measure(observation, 'file_hash', 'file_hash_read')
         w0 = time.time(); obs = []
-        for i in range(req['observes']):
-            ts = time.perf_counter(); session.observe(run / 'bench-observe' / f'{i:02d}'); obs.append(time.perf_counter() - ts)
-        out['phases']['C_observe'] = {'calls': len(obs), **stats(obs), **sampler.window(w0, time.time())}
+        try:
+            for i in range(req['observes']):
+                ts = time.perf_counter()
+                session.observe(run / 'bench-observe' / f'{i:02d}')
+                obs.append(time.perf_counter() - ts)
+        finally:
+            for obj, name, original in reversed(restores):
+                setattr(obj, name, original)
+        out['phases']['C_observe'] = {'calls': len(obs), 'timers': parts, **stats(obs), **sampler.window(w0, time.time())}
+        parts, restores = {}, []
         phase('D_idle', req['idle_seconds'], False, 0)
+        # Time the production action recorder on the same scripted motion in a host-only fixture.
+        if req.get('motion_recorder'):
+            import backend_isaac, isaac_storage
+            from formal_execution import Recorder
+            from PIL import Image
+            policy, host = backend_isaac.attach(session, run, 'acceptance')
+            measure(Recorder, 'on_step', 'recorder_inclusive')
+            measure(Recorder, 'take', 'motion_frame_inclusive')
+            measure(host, 'camera_frames', 'video_render_and_readback')
+            measure(host, 'object_poses', 'object_poses')
+            measure(policy, 'proprioception', 'robot_state')
+            measure(Image.Image, 'save', 'frame_encode')
+            measure(isaac_storage, 'atomic_write_bytes', 'atomic_write')
+            recorder = Recorder(run, session, host)
+            measure(recorder.motion, 'append', 'motion_journal_append_inclusive')
+            measure(recorder.motion, 'wait_first', 'pending_chunk_wait')
+            try:
+                recorder.active = 'probe-sine'
+                phase('E_motion_with_action_recorder', req['physics_seconds'], True, 0)
+                out['action_recorder'] = {'timers': parts, 'frames_per_camera': recorder.count,
+                                          'physics_rows': recorder.steps, 'note': 'Inclusive timers overlap. Drive/action-channel context and model waits are not included.'}
+            finally:
+                recorder.active = None
+                drain_start = time.perf_counter()
+                recorder.close()
+                out['action_recorder']['final_drain_wall_s'] = time.perf_counter() - drain_start
+                for obj, name, original in restores:
+                    setattr(obj, name, original)
         out['poses_final'] = poses('final')
         out['joint_pos_final'] = {n: [float(x) for x in arm['art'].data.joint_pos[0]] for n, arm in arms.items()}
         out['max_rss_MiB'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024

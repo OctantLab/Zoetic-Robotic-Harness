@@ -275,6 +275,33 @@ def main():
     if args.qualification:save(run/'qualification-binding.json',json.loads(args.qualification.read_text()))
     if args.models_proof:save(run/'models-binding.json',json.loads(args.models_proof.read_text()))
     if selection:save(run/'seed-selection.json',selection)
+    ticket = None
+    mount = ROOT / '.isaac-test-data'
+    if args.mode in ('formal', 'smoke', 'acceptance', 'calibration', 'v2check', 'cloth_bench'):
+        from collection_v1 import start, VERSIONS
+        revision = config['harness_commit']
+        ticket = start(run, mount, version=VERSIONS[0], mode=args.mode,
+                       commit=revision['commit'], clean=revision.get('dirty') is False)
+    code = None
+    try:
+        code = _run_worker(args, run, runtime, profile, waived)
+        return code
+    finally:
+        if ticket:
+            from collection_run import finish
+            try:
+                finish(run, mount, code if code is not None else 1)
+            except Exception as exc:
+                save(run/'launch-status.json', {'state':'collection_failed','returncode':code,'finished':time.time(),
+                                                'error':f'{type(exc).__name__}: {exc}'})
+                raise
+            status = json.loads((run/'launch-status.json').read_text())
+            if status.get('state') == 'collecting':
+                save(run/'launch-status.json', {**status, 'state':'exited', 'finished':time.time()})
+            print('EXIT',code,run,flush=True)
+
+
+def _run_worker(args, run, runtime, profile, waived):
     # v0.4.23 (Codex review R1): identity first. The waits below (GPU lock, free memory) can take 30 minutes; a queue that is
     # restarted meanwhile must be able to see that this launcher is alive.
     try:_pid_start=Path('/proc/self/stat').read_text().rsplit(')',1)[1].split()[19]
@@ -319,8 +346,10 @@ def main():
         script={'qualification':'qualify_formal.py','models':'qualify_models.py'}.get(args.mode,'formal_worker.py')
         with (run/'worker.log').open('w') as log:
             code=subprocess.call([str(python),'-B',str(HERE/script),'--run',str(run),'--mode',args.mode],env=env,stdout=log,stderr=subprocess.STDOUT,pass_fds=(lock.fileno(),) if args.mode!='qualification' else ())
-        save(run/'launch-status.json',{'state':'exited','returncode':code,'finished':time.time()})
-    print('EXIT',code,run,flush=True)
+        state = 'collecting' if (run/'collection-start.json').exists() else 'exited'
+        save(run/'launch-status.json',{'state':state,'returncode':code,'finished':time.time()})
+    if state == 'exited':
+        print('EXIT',code,run,flush=True)
     return code
 
 
