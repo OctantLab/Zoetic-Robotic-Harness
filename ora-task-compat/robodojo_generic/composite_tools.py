@@ -220,19 +220,69 @@ def planning_failure(code):
         or code.startswith('line_')
 
 
-class Composite:
+class PrimitiveDispatch:
+    """Shared state for repeated gripper commands in both skill packages."""
     def __init__(self, tools):
-        self.t = tools; self.s = tools.session; self.p = tools.profile; self.gen = 0
-        self.reach_cache = {}; self.reach_count = 0; self.last_grip = {}
+        self.t = tools
+        self.s = tools.session
+        self.gen = 0
+        self.last_grip = {}
+
+    def bump(self):
+        self.gen += 1
+
+    def invoke(self, name, arguments):
+        if name == 'set_gripper':
+            return self.set_gripper(arguments)
+        return self.raw(name, arguments)
+
+    def ee(self, arm):
+        return self.s.backend.proprioception()['end_effectors'][arm]
+
+    def finger_sum(self, arm):
+        fingers = self.ee(arm).get('gripper_finger_qpos')
+        if fingers is None: return 'unknown'
+        return m(sum(abs(float(x)) for x in fingers))
+
+    def raw(self, name, args):
+        """Call the underlying tool (no retry wrapper), keeping generation and gripper bookkeeping."""
+        try:
+            out = self.t._invoke_inner(name, args)
+        finally:
+            if name in PHYSICAL:
+                self.bump()  # an exception may follow partial physical execution
+        if name == 'set_gripper':
+            res, _ = parts(out)
+            if moved(res) is True and res.get('state') == 'completed':
+                # v0.4.22 (Codex review E2): an open that did not reach its target is not remembered, so asking again is
+                # dispatched instead of answered with no_op. A close that stops on an object stays remembered as before.
+                confirmed = (res.get('result') or {}).get('execution_status') in OK
+                for arm, value in (args.get('targets') or {}).items():
+                    if value and (confirmed or value != 'open'): self.last_grip[arm] = (value, self.gen)
+        return out
+
+    def set_gripper(self, args):
+        targets = {k: v for k, v in (args.get('targets') or {}).items() if v}
+        fresh = {k: v for k, v in targets.items() if self.last_grip.get(k) != (v, self.gen)}
+        if targets and not fresh:
+            return {'no_op': True, 'reason': 'identical gripper command already applied with no motion since; fingers unchanged',
+                    'measured': {a: self.ee(a).get('gripper_finger_qpos') for a in targets},
+                    'measured_finger_sum_m': {a: self.finger_sum(a) for a in targets}, 'measured_finger_sum_m_source': FINGER_READING,
+                    'physics_advanced': False}
+        return self.raw('set_gripper', dict(args, targets=fresh) if fresh != targets else args)
+
+
+class Composite(PrimitiveDispatch):
+    def __init__(self, tools):
+        super().__init__(tools)
+        self.p = tools.profile
+        self.reach_cache = {}; self.reach_count = 0
         self.line = bool(tools.session.config.get('line_motion'))
         self.interrupt_round = None  # set when the rest of a round should not run open-loop
 
     # -- bookkeeping ---------------------------------------------------------
     def bump(self):
         self.gen += 1; self.reach_cache.clear(); self.reach_count = 0
-
-    def ee(self, arm):
-        return self.s.backend.proprioception()['end_effectors'][arm]
 
     def _lazy(self):
         return self.t.lazy_publish() if hasattr(self.t, 'lazy_publish') else nullcontext()
@@ -279,25 +329,6 @@ class Composite:
             return (float(measured) - float(drive)) * span
         return None
 
-    def finger_sum(self, arm):
-        fingers = self.ee(arm).get('gripper_finger_qpos')
-        if fingers is None: return 'unknown'
-        return m(sum(abs(float(x)) for x in fingers))
-
-    def raw(self, name, args):
-        """Call the underlying tool (no retry wrapper), keeping generation and gripper bookkeeping."""
-        out = self.t._invoke_inner(name, args)
-        if name in PHYSICAL: self.bump()
-        if name == 'set_gripper':
-            res, _ = parts(out)
-            if moved(res) is True and res.get('state') == 'completed':
-                # v0.4.22 (Codex review E2): an open that did not reach its target is not remembered, so asking again is
-                # dispatched instead of answered with no_op. A close that stops on an object stays remembered as before.
-                confirmed = (res.get('result') or {}).get('execution_status') in OK
-                for arm, value in (args.get('targets') or {}).items():
-                    if value and (confirmed or value != 'open'): self.last_grip[arm] = (value, self.gen)
-        return out
-
     def stage(self, stages, label, name, args):
         try:
             st = status(self.raw(name, args))
@@ -320,16 +351,6 @@ class Composite:
         out = self.raw('reach_map', args)
         self.reach_count += 1; self.reach_cache[key] = deepcopy(out)
         return out
-
-    def set_gripper(self, args):
-        targets = {k: v for k, v in (args.get('targets') or {}).items() if v}
-        fresh = {k: v for k, v in targets.items() if self.last_grip.get(k) != (v, self.gen)}
-        if targets and not fresh:
-            return {'no_op': True, 'reason': 'identical gripper command already applied with no motion since; fingers unchanged',
-                    'measured': {a: self.ee(a).get('gripper_finger_qpos') for a in targets},
-                    'measured_finger_sum_m': {a: self.finger_sum(a) for a in targets}, 'measured_finger_sum_m_source': FINGER_READING,
-                    'physics_advanced': False}
-        return self.raw('set_gripper', dict(args, targets=fresh) if fresh != targets else args)
 
     def move(self, name, args):
         out = self.raw(name, args)

@@ -238,6 +238,7 @@ def main():
                 skill_receipts=[json.loads(p.read_text()) for p in (run/'private-skill-receipts').glob('*.json')]
                 report['skill_execution_validated']=any(s.get('dispatched_stage_actions',0)>0 and s.get('status') in ('completed','aborted','stopped') for s in skill_receipts)
                 report['passed']=report['passed'] and report['model_tools_passed'] and report['stale_grasp_refused'] and report['skill_execution_validated']
+        recorder.flush()  # the scorer reads the final object/hand samples from the active gzip writer
         report['offline_evaluation']=guard.finish()
         report['source_unchanged']=fingerprint(robot_id)==initial_fingerprint
         report['passed']=report['passed'] and report['source_unchanged'] and not denied
@@ -250,7 +251,9 @@ def main():
         report['error']=traceback.format_exc();print(report['error'],flush=True)
         # A crash must not lose the original evaluation of whatever was achieved (v0.2 lost ~30 runs' results).
         if guard is not None and not guard.closed:
-            try:report['offline_evaluation']=dict(guard.finish(),after_run_error=True)
+            try:
+                if recorder:recorder.flush()
+                report['offline_evaluation']=dict(guard.finish(),after_run_error=True)
             except BaseException:report['offline_evaluation_error']=traceback.format_exc()
         report.setdefault('termination','run_error')
         # v0.4.35 (Codex review R02): until v0.4.34 the timing, the tool list and the source check were written on the normal
@@ -273,8 +276,11 @@ def main():
     finally:
         if recorder:recorder.close()
         if private_marker.STATE['marker']:
-            try:_host_backend.flush_diagnostics()
-            except Exception:pass
+            try:
+                _host_backend.close_diagnostics()  # complete gzip trailers before scanning the private controls
+            except Exception:
+                report['passed'] = False
+                report['diagnostics_close_error'] = traceback.format_exc()[-1500:]
             # v0.4.46 (Codex review item 05): a scan that raises counts as not passed
             try:report['private_marker_test']=private_marker.scan(run)
             except BaseException:report['private_marker_test']={'passed':False,'error':traceback.format_exc()[-1500:]}

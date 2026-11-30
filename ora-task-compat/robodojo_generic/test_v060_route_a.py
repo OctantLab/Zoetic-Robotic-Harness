@@ -875,3 +875,21 @@ def test_comparison_table_and_retest14_cover_all_7_physical_evaluators(tmp_path)
             joined = '\n'.join(lines)
             assert '当前终点的几何判定未知' not in joined, task
             assert 'M11 宿主私有评估与诊断' in joined, task
+
+
+def test_common_gripper_dispatch_in_both_skill_packages(tmp_path, monkeypatch):
+    from test_composite import World
+    for mode in ('atomic', 'legacy_composite'):
+        tools, _, _, _ = _fake_task_tools_env(tmp_path / mode, monkeypatch, skill_mode=mode)
+        robot = World()
+        monkeypatch.setattr(tools, '_invoke_inner', robot.act)
+        open_left = {'targets': {'left': 'open'}}
+        close_left = {'targets': {'left': 'close'}}
+        tools._invoke_policy('set_gripper', open_left)
+        assert tools._invoke_policy('set_gripper', open_left)['no_op']
+        tools._invoke_policy('wait_ticks', {'ticks': 1})
+        assert not tools._invoke_policy('set_gripper', open_left).get('no_op')
+        robot.close_fails = True
+        tools._invoke_policy('set_gripper', close_left)
+        assert not tools._invoke_policy('set_gripper', close_left).get('no_op')
+        assert len(robot.calls) == 5

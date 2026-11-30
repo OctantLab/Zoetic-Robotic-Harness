@@ -3,10 +3,12 @@
 Stop triggers are facts; possible physical causes remain hypotheses. Contact
 identity and separation stay in this private recorder, never in action receipts.
 """
+from collections import Counter
 import gzip
 import json
 import time
 from pathlib import Path
+from isaac_storage import atomic_write_text
 import numpy as np
 
 
@@ -134,6 +136,22 @@ def explain(receipt, samples=(), contacts=(), *, contact_available=False):
                 'old runs without telemetry cannot be retrospectively certified']}
 
 
+# Keep every partner of a task subject, including unexpected supports and contacts.
+# Other tasks retain the full subscribed scene until a narrower scope is verified.
+SUBJECT_PATHS = {
+    'stack_blocks': ('/rigid/block/',),
+    'stack_bowls': ('/rigid/bowl/',),
+    'deposit_coin': ('/rigid/coin/', '/geometry/piggy_bank/'),
+    'play_Xylophone': ('/rigid/mallet/', '/geometry/xylophone/'),
+}
+
+
+def retain_pair(task, actors):
+    scopes = SUBJECT_PATHS.get(task)
+    return not scopes or any('robot' in actor.lower() or any(scope in actor for scope in scopes)
+                             for actor in actors)
+
+
 class DriveDiagnostics:
     def __init__(self, session):
         self.session = session
@@ -142,6 +160,12 @@ class DriveDiagnostics:
         self.config = readback(session)
         (self.root/'readback.json').write_text(json.dumps(self.config, indent=2))
         self.stream = gzip.open(self.root/'physics.jsonl.gz', 'wt', compresslevel=1)
+        self.contact_enabled = session.config.get('contact_diagnostics', True)
+        self.source_stream = gzip.open(self.root/'source-contacts.jsonl.gz', 'xt', compresslevel=1) if self.contact_enabled else None
+        self.task = session.config.get('task')
+        self.totals = {name: Counter(headers_seen=0, retained=0, filtered=0) for name in ('callback', 'current_step_buffer')}
+        self.windows = {}
+        self.interface = None
         self.context = None
         self.samples = []
         self.contacts = []
@@ -152,14 +176,20 @@ class DriveDiagnostics:
         self.contact_views={}
         self.contact_paths={}
         self.last_context=None
-        try:
-            from omni.physx import get_physx_simulation_interface
-            self.subscription = get_physx_simulation_interface().subscribe_contact_report_events(self.on_contacts)
-        except Exception as exc:
-            self.errors.append({'contact_subscription': repr(exc)})
+        if self.contact_enabled:
+            try:
+                from omni.physx import get_physx_simulation_interface
+                self.interface = get_physx_simulation_interface()
+                self.subscription = self.interface.subscribe_contact_report_events(self.on_contacts)
+            except Exception as exc:
+                self.errors.append({'contact_subscription': repr(exc)})
+        self.write_coverage('collecting', self.subscription is not None)
         manager=session.environment.robot_manager
         contact_capabilities={}
         for arm,robot in session.robots.items():
+            if not self.contact_enabled:
+                contact_capabilities[arm] = {'available': False, 'reason': 'contact_diagnostics_disabled'}
+                continue
             art=manager.robot_key[manager.robot_list.index(robot)]
             try:
                 from pxr import PhysxSchema,UsdPhysics
@@ -190,38 +220,84 @@ class DriveDiagnostics:
         (self.root/'contact-capabilities.json').write_text(json.dumps(contact_capabilities,indent=2))
         original = session.environment.sim_step
         def traced_step(*args, **kwargs):
+            before = session._clock()
             result = original(*args, **kwargs)
-            if self.context: self.sample()
+            if self.context and not self.closed:
+                after = session._clock()
+                if self.contact_enabled:
+                    self.sample_buffer(before, after)
+                self.sample()
             return result
         session.environment.sim_step = traced_step
 
-    def on_contacts(self, headers, data):
-        context=self.context or self.last_context
-        if not context:return
+    def _record_reports(self, headers, data, *, source_step=None):
         from pxr import PhysicsSchemaTools
+        direct = source_step is not None
+        method = 'current_step_buffer' if direct else 'callback'
+        stream = self.source_stream if direct else self.stream
+        counts = self.totals[method]
+        counts['headers_seen'] += len(headers)
+        clock = self.session._clock()
+        self.windows.setdefault(method, [clock, clock])[1] = clock
+        context = self.context or ({} if direct else self.last_context) or {}
+        for h in headers:
+            actor0, actor1 = (str(PhysicsSchemaTools.intToSdfPath(x)) for x in (h.actor0, h.actor1))
+            if not retain_pair(self.task, (actor0, actor1)):
+                counts['filtered'] += 1
+                continue
+            row = {'kind': 'contact', 'source': method, 'actor0': actor0, 'actor1': actor1,
+                   'collider0': str(PhysicsSchemaTools.intToSdfPath(h.collider0)),
+                   'collider1': str(PhysicsSchemaTools.intToSdfPath(h.collider1)),
+                   'action_id': context.get('action_id'), 'contact_event_physics_step': source_step,
+                   'contacts': []}
+            if direct:
+                row['buffer_read_physics_clock'] = clock
+                row['action_association'] = 'sampled_action'
+            else:
+                row.update(callback_delivery_physics_clock=clock, delivered_outside_action=self.context is None,
+                           action_association='live_segment' if self.context else 'last_segment_unverified')
+            for i in range(h.contact_data_offset, h.contact_data_offset+h.num_contact_data):
+                c = data[i]
+                separation = getattr(c, 'separation', None)
+                row['contacts'].append({'separation_m': float(separation) if separation is not None and np.isfinite(separation) else None,
+                                        'impulse': list(c.impulse), 'normal': list(c.normal), 'position': list(c.position)})
+            _tag(row, 'source_contact' if direct else 'contact_report')
+            stream.write(json.dumps(row, allow_nan=False)+'\n')
+            counts['retained'] += 1
+            if not direct and self.context:
+                self.contacts.append(row)
+
+    def on_contacts(self, headers, data):
+        if self.closed:
+            return
         try:
-            for h in headers:
-                actor0 = str(PhysicsSchemaTools.intToSdfPath(h.actor0))
-                actor1 = str(PhysicsSchemaTools.intToSdfPath(h.actor1))
-                if 'robot' not in actor0.lower() and 'robot' not in actor1.lower():
-                    continue
-                row = {'actor0': actor0, 'actor1': actor1,
-                       'collider0': str(PhysicsSchemaTools.intToSdfPath(h.collider0)),
-                       'collider1': str(PhysicsSchemaTools.intToSdfPath(h.collider1))}
-                row['action_id'] = context['action_id']
-                row['delivered_outside_action'] = self.context is None
-                row['callback_delivery_physics_clock'] = self.session._clock()
-                row['contact_event_physics_step'] = None
-                row['action_association'] = 'live_segment' if self.context else 'last_segment_unverified'
-                row['contacts'] = []
-                for i in range(h.contact_data_offset, h.contact_data_offset+h.num_contact_data):
-                    c = data[i]
-                    separation = float(c.separation) if hasattr(c, 'separation') else None
-                    row['contacts'].append({'separation_m': separation if separation is not None and np.isfinite(separation) else None,
-                                            'impulse': list(c.impulse), 'normal': list(c.normal), 'position': list(c.position)})
-                self.contacts.append(_tag(row, 'contact_report'))
-                self.stream.write(json.dumps({'kind': 'contact', **row})+'\n')
-        except Exception as exc: self.errors.append({'contact_callback': repr(exc)})
+            self._record_reports(headers, data)
+        except Exception as exc:
+            self.totals['callback']['failed_batches'] += 1
+            if len(self.errors) < 30:
+                self.errors.append({'contact_callback': repr(exc)})
+
+    def sample_buffer(self, before, after):
+        # The native API exposes a one-step buffer. A callback has no source index.
+        # Never assign this stamp to a deferred callback or to a multi-step interval.
+        counts = self.totals['current_step_buffer']
+        reason = None
+        if after != before + 1:
+            reason = 'physics_clock_did_not_advance_exactly_once'
+        elif self.interface is None:
+            reason = 'physx_contact_interface_unavailable'
+        else:
+            try:
+                headers, data, *_ = self.interface.get_contact_report()
+                if self.session._clock() != after:
+                    raise ValueError('physics clock advanced during contact read')
+                self._record_reports(headers, data, source_step=after)
+            except Exception as exc:
+                reason = repr(exc)
+        counts['unavailable_steps' if reason else 'sampled_steps'] += 1
+        marker = {'kind': 'source_sample', 'physics_step': after, 'previous_step': before,
+                  'available': reason is None, 'missing_reason': reason}
+        self.source_stream.write(json.dumps(marker)+'\n')
 
     def sample(self):
         try:
@@ -260,8 +336,6 @@ class DriveDiagnostics:
         body_paths,filters=self.contact_paths[arm]
         for i,j in np.argwhere(counts>0):
             actor0, actor1 = body_paths[i], filters[j]
-            if 'robot' not in actor0.lower() and 'robot' not in actor1.lower():
-                continue
             start=int(starts[i,j]);count=int(counts[i,j]);end=start+count
             if end>len(forces):raise RuntimeError('Contact buffer capacity exceeded')
             row={'kind':'contact','source':'physics_tensor_per_step',**self.context,
@@ -280,11 +354,36 @@ class DriveDiagnostics:
         with (self.root/'actions.jsonl').open('a') as stream:
             stream.write(json.dumps(diagnosis)+'\n')
         self.samples = []; self.contacts = []
+        self.flush()
+
+    def flush(self):
         self.stream.flush()
+        if self.source_stream:
+            self.source_stream.flush()
 
     def close(self):
         if self.closed:return
         self.closed = True
-        self.stream.close(); self.subscription = None
+        subscribed = self.subscription is not None
+        self.subscription = None
+        self.stream.close()
+        if self.source_stream:
+            self.source_stream.close()
+        self.write_coverage('finished', subscribed)
         (self.root/'completion.json').write_text(json.dumps({'samples': self.count, 'errors': self.errors,
             'complete': not self.errors, 'private_only': True}, indent=2))
+
+    def write_coverage(self, state, subscribed):
+        coverage = {
+            'task': self.task, 'private_only': True, 'callback_subscribed': subscribed,
+            'state': state if self.contact_enabled else 'not_collected',
+            'missing_reason': None if self.contact_enabled else 'contact_diagnostics_disabled',
+            'scope': 'robot and every contact involving task subjects' if self.task in SUBJECT_PATHS else 'all subscribed pairs',
+            'subject_path_components': SUBJECT_PATHS.get(self.task),
+            'capture_after': 'diagnostics attached after environment initialization',
+            'source_scope': 'independent get_contact_report() read after each single native physics step of an active action',
+            'callback_scope': 'all deliveries after subscription; callback header has no source index',
+            'clock_bounds_by_channel': self.windows, 'counts': self.totals,
+            'source_archive': 'source-contacts.jsonl.gz' if self.contact_enabled else None,
+        }
+        atomic_write_text(self.root/'contact-coverage.json', json.dumps(coverage, indent=2), mode=0o600)

@@ -138,6 +138,8 @@ class TaskTools:
         self.composite=None
         if self.skill_mode=='atomic':
             import skills_lib
+            from composite_tools import PrimitiveDispatch
+            self.primitives = PrimitiveDispatch(self)
             skills_lib.install_public_skills(publisher.public)
             if self.toolset=='composite':
                 registry.drop(('action_query','action_cancel'))
@@ -286,10 +288,13 @@ class TaskTools:
 
     def _end_turn(self,name,arguments):
         import composite_tools
-        return self.project(composite_tools.run_end_turn(self,arguments))
+        return self.project(composite_tools.run_end_turn(self,arguments,raw_fn=self.primitives.raw))
 
     def _invoke_policy(self,name,arguments):
         """The composite tool set adds wrappers; composites themselves call _invoke_inner."""
+        if self.skill_mode == 'atomic':
+            self._checked(name, arguments)
+            return self.primitives.invoke(name, arguments)
         if self.composite is None:return self._invoke_inner(name,arguments)
         self._checked(name,arguments)
         if name=='run_program':

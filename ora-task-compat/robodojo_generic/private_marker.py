@@ -55,16 +55,27 @@ def wrap(tools):
 
 
 def _contains(path, needle):
+    def search(stream):
+        tail = b''
+        found = False
+        while chunk := stream.read(1024 * 1024):
+            data = tail + chunk
+            found |= needle in data
+            tail = data[-(len(needle) - 1):]
+        return found  # read through EOF to verify compressed trailers
     try:
-        data = gzip.open(path, 'rb').read() if path.suffix == '.gz' else path.read_bytes()
+        if path.suffix == '.npz':
+            import zipfile
+            found = False
+            with zipfile.ZipFile(path) as archive:
+                for name in archive.namelist():
+                    with archive.open(name) as stream:
+                        found |= search(stream)
+            return found, None
+        with (gzip.open(path, 'rb') if path.suffix == '.gz' else path.open('rb')) as stream:
+            return search(stream), None
     except Exception as exc:
-        return None, f'{type(exc).__name__}'
-    if path.suffix == '.npz':                      # arrays are stored deflated inside the archive
-        import zipfile
-        try:
-            with zipfile.ZipFile(path) as archive: data = b''.join(archive.read(n) for n in archive.namelist())
-        except Exception as exc: return None, f'{type(exc).__name__}'
-    return needle in data, None
+        return None, type(exc).__name__
 
 
 def scan(run):
@@ -77,12 +88,19 @@ def scan(run):
             found, error = _contains(path, needle); scanned += 1
             if error: unreadable.append({'path': str(path.relative_to(run)), 'error': error})
             elif found: hits.append(str(path.relative_to(run)))
-    control = {}
+    control = {}; private_errors = []; marked_files = []
     for name in PRIVATE:
         base = run / name; files = sorted(p for p in base.rglob('*') if p.is_file()) if base.is_dir() else ([base] if base.is_file() else [])
-        control[name] = sum(bool(_contains(p, needle)[0]) for p in files)
-    passed = not hits and not STATE['boundary_hits'] and not unreadable and bool(STATE['tagged']) and any(control.values()) and STATE['boundary_checked'] > 0
+        control[name] = 0
+        for path in files:
+            found, error = _contains(path, needle)
+            if error:
+                private_errors.append({'path': str(path.relative_to(run)), 'error': error})
+            if found:
+                control[name] += 1
+                marked_files.append(str(path.relative_to(run)))
+    passed = not private_errors and not hits and not STATE['boundary_hits'] and not unreadable and bool(STATE['tagged']) and any(control.values()) and STATE['boundary_checked'] > 0
     return {'enabled': True, 'passed': passed, 'visible_files_scanned': scanned, 'visible_files_with_marker': hits, 'visible_files_unreadable': unreadable,
             'tool_results_checked': STATE['boundary_checked'], 'tool_results_with_marker': STATE['boundary_hits'],
-            'rows_tagged_by_channel': dict(STATE['tagged']), 'private_files_with_marker': control,
+            'rows_tagged_by_channel': dict(STATE['tagged']), 'private_files_with_marker': control, 'private_marked_paths': marked_files, 'private_files_unreadable': private_errors,
             'limits': 'a value copied out of a private row into a new object would not carry the marker; see private_marker.py'}

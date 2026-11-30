@@ -115,6 +115,9 @@ def archive_support(run, paths, order, end, *, live=False, diagnostic_errors=())
     """Chain of upward signed impulses, hands, and measured release in the final 2 s."""
     run = Path(run)
     diag = run / "private-drive-diagnostics"
+    coverage_path = diag / "contact-coverage.json"
+    if coverage_path.exists() and json.loads(coverage_path.read_bytes()).get('state') == 'not_collected':
+        raise ValueError("contact diagnostics were not collected")
     if not live:
         completion = json.loads((diag / "completion.json").read_bytes())
         if not completion.get("complete") or completion.get("errors"):
@@ -143,17 +146,27 @@ def archive_support(run, paths, order, end, *, live=False, diagnostic_errors=())
     signed = {label:np.zeros(TAIL_STEPS) for label in order}
     other_ticks = {label:set() for label in order}
     last_hand = {label:None for label in order}
+    source_path = diag / "source-contacts.jsonl.gz"
+    direct = source_path.exists()
+    config_path = run / "config.json"
+    if not direct and config_path.exists() and json.loads(config_path.read_bytes()).get("harness_release") == "0.6.0":
+        raise ValueError("this recorder version filtered non-robot contacts; object support was not collected")
     physics_clocks = set()
-    for line in _lines(diag / "physics.jsonl.gz", live):
+    for line in _lines(source_path if direct else diag / "physics.jsonl.gz", live):
+        if direct and b'"source_sample"' in line:
+            sample = json.loads(line)
+            if sample["available"] and begin <= sample["physics_step"] <= end:
+                physics_clocks.add(sample["physics_step"])
+            continue
         if b'"kind": "physics"' in line or b'"kind":"physics"' in line:
             row = json.loads(line)
             if begin <= row["physics_step"] <= end:
                 physics_clocks.add(row["physics_step"])
             continue
-        if not any(path in line for path in raw_paths) or b"callback_delivery_physics_clock" not in line:
+        if not any(path in line for path in raw_paths) or (not direct and b"callback_delivery_physics_clock" not in line):
             continue
         row = json.loads(line)
-        tick = row["callback_delivery_physics_clock"]
+        tick = row["contact_event_physics_step" if direct else "callback_delivery_physics_clock"]
         if tick is None or tick > end:
             continue
         actors = (row["actor0"], row["actor1"])
@@ -191,7 +204,8 @@ def archive_support(run, paths, order, end, *, live=False, diagnostic_errors=())
                           "minimum_positive_steps_per_100_ms_bin":int(positive.reshape(-1,25).sum(1).min()),
                           "upward_net_impulse_Ns":float(signed[label].sum()),
                           "unexpected_contact_steps":len(other_ticks[label]),
-                          "last_robot_impulse_delivery_step":last,
+                          "last_robot_impulse_delivery_step":None if direct else last,
+                          **({"last_robot_impulse_source_step":last} if direct else {}),
                           "seconds_since_last_recorded_robot_impulse":None if last is None else (end-last)*.004,
                           "max_center_displacement_from_tail_start_mm":float(np.linalg.norm(xyz-xyz[0],axis=1).max()),
                           "max_center_displacement_in_final_0p5_s_mm":float(np.linalg.norm(xyz[-125:]-xyz[-125],axis=1).max())}
@@ -202,7 +216,7 @@ def archive_support(run, paths, order, end, *, live=False, diagnostic_errors=())
             "supported_each_step_with_open_grippers":bool(support and all(row[2] for row in tail)),
             "upward_chain_in_every_100_ms_bin_without_other_recorded_contact":all(
                 r["minimum_positive_steps_per_100_ms_bin"] > 0 and r["unexpected_contact_steps"] == 0 for r in objects.values()),
-            "clock":"PhysX callback delivery clock; original contact event clock unavailable",
+            "clock":"PhysX current-step contact buffer; sampled source physics step" if direct else "PhysX callback delivery clock; original contact event clock unavailable",
             "scope":"Positive upward impulse at each link, including table to bottom. A missing impulse does not prove absence of support."}
 
 
@@ -219,8 +233,10 @@ def evaluate(session):
     out = inspect(task, surfaces, poses)
     try:
         diagnostics = session.drive_diagnostics
-        diagnostics.stream.flush()
-        if diagnostics.subscription is None:
+        diagnostics.flush()
+        if not diagnostics.contact_enabled:
+            raise ValueError("contact diagnostics were not collected")
+        if diagnostics.interface is None:
             raise ValueError("contact event subscription unavailable")
         out["support"] = archive_support(session.output_root, paths, out["bottom_to_top"],
                                          int(session._clock()), live=True, diagnostic_errors=diagnostics.errors)

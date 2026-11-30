@@ -241,12 +241,12 @@ class Recorder:
 
     def flush(self):
         # Called once per round so a killed run keeps its physics record up to the last finished round.
-        try:self.private.flush()
-        except Exception:pass
+        self.private.flush()
 
     def close(self):
         self.private.close()
         save(self.run/'private-recorder-index.json',{'physics_steps_recorded':self.steps,'last_chain_sha256':self.chain,
             'compressed_sha256':sha(self.run/'private-physics.jsonl.gz'),'motion_captures':self.count,
             'sampling':'every active-action 250Hz physics step; no idle sampling',
-            'contact_scope':'separate existing drive diagnostics; not full-scene continuous collision certificate'})
+            'contact_diagnostics': 'private-drive-diagnostics' if (self.run/'private-drive-diagnostics').is_dir() else 'not_collected',
+            'contact_scope':'private recorder scope and time coverage are recorded in contact-coverage.json when collected'})

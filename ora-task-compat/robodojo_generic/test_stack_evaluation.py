@@ -68,3 +68,31 @@ def test_directional_impulses_and_measured_release(tmp_path):
     assert result["both_grippers_open_since_step"]==1
     with pytest.raises(ValueError,match="consecutive object"):
         stack.archive_support(tmp_path,paths,[a,b,c],501)
+
+
+def test_disabled_contact_archive_is_explicit(tmp_path):
+    diag = tmp_path / 'private-drive-diagnostics'
+    diag.mkdir()
+    (diag / 'contact-coverage.json').write_text('{"state":"not_collected"}')
+    with pytest.raises(ValueError, match='not collected'):
+        stack.archive_support(tmp_path, {}, [], 500)
+
+
+def test_contact_pairs_and_missing_source_step(tmp_path):
+    from collections import Counter
+    from io import StringIO
+    from drive_diagnostics import DriveDiagnostics, retain_pair
+    assert retain_pair('stack_blocks', ('/env/rigid/block/a', '/env/Table/top'))
+    assert retain_pair('stack_blocks', ('/env/rigid/block/a', '/env/rigid/block/b'))
+    assert retain_pair('deposit_coin', ('/env/rigid/coin/a', '/env/geometry/piggy_bank/b'))
+    assert retain_pair('play_Xylophone', ('/env/rigid/mallet/a', '/env/geometry/xylophone/b'))
+    assert not retain_pair('stack_blocks', ('/env/background/a', '/env/background/b'))
+    assert retain_pair('stack_blocks', ('/env/robot0/link1', '/env/background/b'))
+    diag = DriveDiagnostics.__new__(DriveDiagnostics)
+    diag.totals = {'current_step_buffer': Counter()}
+    diag.interface = None
+    diag.source_stream = StringIO()
+    diag.sample_buffer(10, 13)
+    diag.sample_buffer(13, 14)
+    assert all(not item['available'] for item in map(json.loads, diag.source_stream.getvalue().splitlines()))
+    assert diag.totals['current_step_buffer']['unavailable_steps'] == 2

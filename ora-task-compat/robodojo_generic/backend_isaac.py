@@ -365,7 +365,7 @@ class IsaacHostPrivate:
     def flush_diagnostics(self):
         """Flush the robot adapter's drive diagnostics stream when it has one (B601)."""
         diagnostics = getattr(self._session, 'drive_diagnostics', None)
-        if diagnostics: diagnostics.stream.flush()
+        if diagnostics: diagnostics.flush()
 
     def close_diagnostics(self):
         diagnostics = getattr(self._session, 'drive_diagnostics', None)
