@@ -758,6 +758,10 @@ class FourWayEvaluator:
         rows, cols = self.ring_tail_fn() if self.ring_tail_fn is not None else (None, None)
         physical = task_evidence(task, rows, cols, meshes, mesh_res,
                                  egg_evidence=getattr(self, "egg_evidence", None))
+        evidence = {"task": physical, "visible_mesh": mesh_res}
+        common_evidence = getattr(self, "common_evidence", None)
+        if common_evidence is not None:
+            evidence["common_physics"] = common_evidence(rows, cols, meshes)
         findings = [f"mesh_penetration:{a}<->{b}:{d:.3f}mm>{PENETRATION_LIMIT_MM}mm" for a, b, d in mesh_res["penetrating_pairs"]]
         findings.extend(physical["findings"])
         phys_passed = conjunction([mesh_res["passed"], physical["passed"]])
@@ -775,5 +779,5 @@ class FourWayEvaluator:
             open_gripper_support_ratio=physical.get("support_ratio"), physical_findings=findings,
             model_declared_finished=bool(model_declared_finished),
             model_final_self_check=deepcopy(model_final_self_check) if model_final_self_check is not None else None,
-            self_check_matches_physical=self_matches, physical_evidence={"task": physical, "visible_mesh": mesh_res},
+            self_check_matches_physical=self_matches, physical_evidence=evidence,
         )

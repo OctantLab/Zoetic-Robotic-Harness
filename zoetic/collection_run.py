@@ -329,6 +329,8 @@ def finish(run, mount):
         "private-native-contacts/*.json",
         "private-native-contacts/*.gz",
         "private-native-contacts/*.jsonl",
+        "private-common-physics/*.json",
+        "private-common-physics/*.npz",
         "private-egg-audit/*.json",
         "private-egg-audit/*.gz",
         "private-egg-audit/*.npz",
@@ -355,6 +357,18 @@ def finish(run, mount):
         wall_s=time.time() - ticket["started_unix_s"],
         findings=[str(x) for x in evaluation.get("physical_findings", [])],
     )
+    task_common = (evaluation.get("physical_evidence") or {}).get("common_physics")
+    if cfg.get("task") in ("stack_blocks", "deposit_coin", "push_T"):
+        rec.result["common_state_passed"] = (task_common or {}).get("state_passed")
+        rec.result["common_action_and_state_passed"] = (task_common or {}).get("passed")
+        label = {True: "是", False: "否", None: "未知"}
+        rec.stats["findings"].append(
+            "跨版本共同判据：终态几何、稳定与承托 "
+            + label[rec.result["common_state_passed"]] + "，含机器人动作历史的完整结果 "
+            + label[rec.result["common_action_and_state_passed"]] + "。"
+        )
+        if not task_common:
+            rec.gap("common_physics", "本场缺少跨版本共同物理核验读数")
     egg_audit_path = run / "private-egg-audit/audit.json"
     if egg_audit_path.is_file():
         egg_audit = read(safe_file(run, egg_audit_path.relative_to(run)))

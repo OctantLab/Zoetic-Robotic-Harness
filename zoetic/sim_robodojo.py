@@ -1594,6 +1594,11 @@ def _init_live_session(
         })
         return ring.recorded()
     evaluator = FourWayEvaluator(env, original_tick_limit=env._original_step_lim, ring_tail_fn=offline_recording)
+    from . import common_adapter
+    if cfg.task in common_adapter.policy.TASKS:
+        def common_evidence(rows, columns, meshes):
+            return common_adapter.record(run_dir, cfg.task, rows, columns, meshes, paths, arm_paths, raw)
+        evaluator.common_evidence = common_evidence
     backend = SimRobodojoBackend(
         config=cfg, env=env, app=app, run_dir=run_dir, db=db, robots=robots,
         ring=ring, video=video, sync_wrist_fn=_sync_wrists, sim_step_contact_peak=contact_peak, lock_handle=KIT_LOCK_PATH,
