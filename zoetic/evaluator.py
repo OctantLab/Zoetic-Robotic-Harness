@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from itertools import combinations
-import re
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
@@ -13,7 +12,7 @@ from .protocol import EvalReadout
 from .task_physics import PUSH_T_TASKS, TASK_OBJECTS, conjunction, task_evidence
 
 _STATIC_FIXTURE_NAMES = frozenset({"camera_stand", "table", "wall", "room", "ground", "background"})
-_SELF_CHECK_BOOL_KEYS = ("claimed_success", "task_completed", "goal_achieved", "satisfied", "success", "self_check_passed")
+_SELF_CHECK_BOOL_KEYS = ("claimed_success", "task_completed")
 
 HOME_FUNCS = frozenset({"all_robot_back_to_origin", "is_robot_back_to_origin"})
 STATEFUL_FUNCS = frozenset({
@@ -272,15 +271,6 @@ def _extract_claimed_success(model_final_self_check: Mapping[str, Any] | None) -
         for key in _SELF_CHECK_BOOL_KEYS:
             if isinstance(nested.get(key), bool):
                 return nested[key]
-    psc = model_final_self_check.get("previous_step_check")
-    if not isinstance(psc, str) and isinstance(nested, Mapping):
-        psc = nested.get("previous_step_check")
-    if isinstance(psc, str) and psc.strip():
-        head = re.split(r"[\s,:;(\[]+", psc.strip().lower(), maxsplit=1)[0]
-        if head == "met":
-            return True
-        if head == "not_met":
-            return False
     return None
 
 
@@ -649,6 +639,7 @@ class FourWayEvaluator:
 
     def evaluate(
         self, *, model_declared_finished: bool, model_final_self_check: dict[str, Any] | None = None,
+        run_mode: str = "formal",
     ) -> EvalReadout:
         """Compute complete 4-way host-private offline evaluation readout."""
         if self.closed:
@@ -713,7 +704,7 @@ class FourWayEvaluator:
         phys_passed = conjunction([mesh_res["passed"], physical["passed"]])
         wo_passed = wo_home["passed"]
         arms_only = bool(orig_reward is not None and orig_reward < 1.0 and wo_passed is True)
-        claimed = _extract_claimed_success(model_final_self_check)
+        claimed = _extract_claimed_success(model_final_self_check) if run_mode == "formal" else None
         self_matches = None if claimed is None or phys_passed is None else claimed == phys_passed
 
         return EvalReadout(

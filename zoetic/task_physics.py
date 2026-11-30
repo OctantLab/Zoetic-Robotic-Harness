@@ -340,6 +340,7 @@ def _release_trace(rows, idx, target, max_drift_mm):
 
 def _push_t_evidence(task: str, rows: np.ndarray, idx: Mapping[str, int], detail: dict[str, Any], *, max_drift_mm: float = 2.0, max_rot_drift_deg: float = 1.0) -> dict[str, Any]:
     """Three-valued physical verifier for `push_T` / `push_T_random`."""
+    detail["unassisted_final_window"] = None
     req_pose = [*(f"t__{k}" for k in "xyz"), *(f"target_t__{k}" for k in "xyz")]
     req_quat = [*(f"t__q{k}" for k in "wxyz"), *(f"target_t__q{k}" for k in "wxyz")]
     if not all(k in idx for k in req_pose) or "step_idx" not in idx:
@@ -390,14 +391,12 @@ def _push_t_evidence(task: str, rows: np.ndarray, idx: Mapping[str, int], detail
         detail["findings"].append("push_t_orientation_missing")
 
     # 2. Robot non-contact & gripper withdrawal in final window (HOLD=125 or available post-contact window >= 25)
-    robot_cols = [
-        c for c in (*(f"{arm}:t:finger_impulse_Ns" for arm in ARMS), *(f"{arm}:t:arm_impulse_Ns" for arm in ARMS))
-        if c in idx
-    ]
-    unwanted_cols = [*robot_cols, *(["t:other_contact_Ns"] if "t:other_contact_Ns" in idx else [])]
+    robot_cols = [f"{arm}:t:{kind}_impulse_Ns" for arm in ARMS for kind in ("finger", "arm")]
+    unwanted_cols = [*robot_cols, "t:other_contact_Ns"]
+    missing_contacts = [col for col in unwanted_cols if col not in idx]
     win: np.ndarray | None = None
     last_robot_touch: tuple[int, str] | None = None
-    if robot_cols:
+    if not missing_contacts:
         unwanted_mat = rows[:, [idx[c] for c in unwanted_cols]]
         if np.isfinite(unwanted_mat).all():
             active_steps = np.flatnonzero(np.any(np.abs(unwanted_mat) > 1e-9, axis=1))
@@ -431,7 +430,8 @@ def _push_t_evidence(task: str, rows: np.ndarray, idx: Mapping[str, int], detail
         else:
             detail["findings"].append("nonfinite_contact_telemetry")
     else:
-        detail["findings"].append("robot_contact_columns_missing")
+        detail["findings"].append("contact_columns_missing:" + ",".join(missing_contacts))
+        detail["missing_contact_columns"] = missing_contacts
 
     # Gripper withdrawal check from TCP positions
     tcp_arms = {
@@ -444,6 +444,8 @@ def _push_t_evidence(task: str, rows: np.ndarray, idx: Mapping[str, int], detail
         detail["final_tcp_target_distance_m"] = min_end_dist
         if detail["release"] is False:
             detail["withdrawal"] = False
+        elif detail["release"] is None:
+            pass
         elif last_robot_touch is not None:
             touch_i, touch_arm = last_robot_touch
             tcp_a = tcp_arms[touch_arm]

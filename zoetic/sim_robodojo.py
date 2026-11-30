@@ -756,6 +756,16 @@ class SimRobodojoBackend:
     def _step_control_tick(self, control_cmd: Mapping[str, Any]) -> None:
         rm = self._env.robot_manager
         cm = rm.control_manager
+        # Apply articulated self-weight feed-forward only to the B601 arm being
+        # commanded. The initial settled pose and the other arm retain their
+        # original drive targets. The position drive and its effort limit remain active.
+        if self._cfg.robot == "b601":
+            for robot in self._robots.values():
+                if rm.process_name(robot.arm_name) in control_cmd:
+                    art = rm.robot_key[rm.robot_list.index(robot)]
+                    joints = robot.arm_joint_indices
+                    gravity_efforts = art.root_physx_view.get_gravity_compensation_forces()[:, joints]
+                    art.set_joint_effort_target(gravity_efforts, joint_ids=joints)
         seq = [deepcopy(dict(control_cmd)) for _ in range(PHYSICS_STEPS_PER_TICK)]
         for robot in rm.robot_list:
             if robot.type != "target" and hasattr(self._env, "support_arm_action"):
@@ -863,7 +873,7 @@ class SimRobodojoBackend:
                         tp_xyz = np.asarray(target_pose_xyz_xyzw[:3], dtype=np.float64)
                         pos_err_now = float(np.linalg.norm(tp_xyz - np.asarray(cur_pose[:3], dtype=np.float64)))
                         settled_pose = pos_err_now <= 0.0005
-                    if still_ticks >= 2 or settled_pose:
+                    if settled_pose or (target_pose_xyz_xyzw is None and still_ticks >= 2):
                         break
             self._maybe_video_frame(force=True)
 
@@ -1017,7 +1027,7 @@ class RobodojoSimInspector:
                             omni.usd.get_context().get_stage(), collect_scene_visible_meshes(self._env))
 
     def evaluate_four_way(self, *, model_declared_finished: bool, model_final_self_check: dict[str, Any] | None = None) -> EvalReadout:
-        return self._eval.evaluate(model_declared_finished=model_declared_finished, model_final_self_check=model_final_self_check)
+        return self._eval.evaluate(model_declared_finished=model_declared_finished, model_final_self_check=model_final_self_check, run_mode=self._cfg.mode)
 
     def flush_recordings(self) -> dict[str, Any]:
         return self._backend.flush_recordings()

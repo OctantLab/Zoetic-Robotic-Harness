@@ -257,6 +257,15 @@ def test_push_t_three_valued_physical_verifier():
     assert ok["support_ratio"] == pytest.approx(1.0)
     assert ok["final_window_samples"] == HOLD
 
+    contacts = [f"{arm}:t:{kind}_impulse_Ns" for arm in ("left", "right") for kind in ("finger", "arm")]
+    contacts.append("t:other_contact_Ns")
+    for missing in [[c] for c in contacts] + [contacts[1:]]:
+        kept = [col for col in cols if col not in missing]
+        partial = task_evidence("push_T", rows[:, [idx[col] for col in kept]], kept, {}, {})
+        assert partial["passed"] is None and partial["withdrawal"] is None
+        assert partial["release"] is None and partial["unassisted_final_window"] is None
+        assert set(partial["missing_contact_columns"]) == set(missing)
+
     # Also passes when available post-contact retract window is 60 samples (< HOLD=125, >= 25)
     rows_short, cols_s, _ = _build_push_t_fixture(total_post_steps=150, push_until=90)
     ok_short = task_evidence("push_T", rows_short, cols_s, {}, {})
@@ -331,7 +340,7 @@ def test_evaluator_static_prop_scoping_and_eval_readout_wiring(tmp_path):
     ro1 = ev1.evaluate(model_declared_finished=True, model_final_self_check={"previous_step_check": "met (obs-0004)"})
     assert ro1.physical_verification_passed is True
     assert ro1.open_gripper_support_ratio == pytest.approx(1.0)
-    assert ro1.self_check_matches_physical is True
+    assert ro1.self_check_matches_physical is None
 
     ev2 = FourWayEvaluator(_DummyEnv(), ring_tail_fn=lambda: (rows, cols), mesh_provider=lambda: {"t": t_mesh, "target_t": decal_mesh})
     ro2 = ev2.evaluate(model_declared_finished=True, model_final_self_check={"self_check": {"task_completed": False}, "previous_step_check": "met"})
@@ -339,7 +348,7 @@ def test_evaluator_static_prop_scoping_and_eval_readout_wiring(tmp_path):
 
     ev3 = FourWayEvaluator(_DummyEnv(), ring_tail_fn=lambda: (rows, cols), mesh_provider=lambda: {"t": t_mesh, "target_t": decal_mesh})
     ro3 = ev3.evaluate(model_declared_finished=True, model_final_self_check={"previous_step_check": "not_met: t slipped"})
-    assert ro3.self_check_matches_physical is False
+    assert ro3.self_check_matches_physical is None
 
     # Verify runner.py merges ToolBox.finish_payload (claimed_success & self_check) into final_self_check
     class _MinBackend:
@@ -376,5 +385,8 @@ def test_evaluator_static_prop_scoping_and_eval_readout_wiring(tmp_path):
         ev4 = FourWayEvaluator(_DummyEnv(), ring_tail_fn=lambda: (rows, cols), mesh_provider=lambda: {"t": t_mesh, "target_t": decal_mesh})
         ro4 = ev4.evaluate(model_declared_finished=True, model_final_self_check=final_sc)
         assert ro4.self_check_matches_physical is True
+        ev_smoke = FourWayEvaluator(_DummyEnv(), ring_tail_fn=lambda: (rows, cols), mesh_provider=lambda: {"t": t_mesh, "target_t": decal_mesh})
+        smoke = ev_smoke.evaluate(model_declared_finished=True, model_final_self_check=final_sc, run_mode="smoke")
+        assert smoke.self_check_matches_physical is None and smoke.model_final_self_check == final_sc
     finally:
         db.close()
