@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from zoetic.evaluator import check_mesh_penetration
-from zoetic.task_physics import ARMS, BLOCKS, TaskContacts, task_evidence
+from zoetic.task_physics import ARMS, BLOCKS, TaskContacts, task_evidence, check_startup_contacts, startup_contact_fixture
 
 
 def test_stack_release_carry_withdraw_drop_and_evidence_gaps():
@@ -98,3 +98,26 @@ def test_functional_slot_remains_open(width):
         assert measured["passed"] is (expected_depth==0)
         if expected_gap is not None:
             assert measured["pairs"][0]["triangle_surface_distance_mm"]==pytest.approx(expected_gap,abs=.001)
+
+def test_known_startup_load_requires_real_impulse_both_channels_and_source_clock():
+    assert startup_contact_fixture("stack_blocks",0,21,"b601","cpu")
+    assert not startup_contact_fixture("deposit_coin",0,33,"b601","cpu")
+    cols = ["step_idx","action_phase","direct_buffer_available","contact_source_step_min",
+            "contact_source_step_max","callback_contact_delivery_step_min"]
+    for name in BLOCKS:
+        cols.extend([f"table:{name}:impulse_z_Ns",f"callback_table:{name}:impulse_z_Ns"])
+    rows=np.zeros((500,len(cols)),dtype=float)
+    rows[:,0]=np.arange(345,845)
+    rows[:,2]=1.
+    rows[:,3:6]=rows[:,0,None]
+    assert check_startup_contacts(rows,cols)["ok"] is False
+    rows[10,6:]=.01
+    assert check_startup_contacts(rows,cols)["ok"] is True
+    rows[10,7]=0.
+    assert check_startup_contacts(rows,cols)["ok"] is False
+    rows[10,7]=.01
+    rows[10,3]=np.nan
+    assert check_startup_contacts(rows,cols)["ok"] is False
+    rows[10,3]=rows[10,0]
+    rows[:,1]=1.
+    assert check_startup_contacts(rows,cols)["ok"] is False

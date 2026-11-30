@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .task_physics import ARMS, TASK_OBJECTS, TaskContacts
+from .task_physics import ARMS, TASK_OBJECTS, TaskContacts, check_startup_contacts, startup_contact_fixture
 from .asset_patches import install_asset_patches, run_settle_precheck
 from .evaluator import FourWayEvaluator, collect_scene_visible_meshes
 from .protocol import (
@@ -1333,6 +1333,8 @@ def _init_live_session(
     env.sim_step = _instrumented_sim_step
 
     settle_diag = run_settle_precheck(env, steps=500, task=cfg.task, eval_seed=cfg.eval_seed, layout_id=cfg.layout_id, db=db)
+    if cfg.mode == "acceptance" and startup_contact_fixture(cfg.task, cfg.eval_seed, cfg.layout_id, cfg.robot, cfg.physics_device):
+        db.set_meta("task_contact_precheck", check_startup_contacts(*ring.tail()))
     action_phase = 1
     if cfg.mode != "settle_check" and settle_diag["passed"] is not True:
         raise RuntimeError(f"Settle precheck unverified for {(cfg.task, cfg.eval_seed, cfg.layout_id)}: unstable={settle_diag['unstable_labels']}, missing={settle_diag['missing_pose_samples']}")

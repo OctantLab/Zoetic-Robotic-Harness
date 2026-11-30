@@ -366,6 +366,12 @@ def _run_acceptance(tools: Any, backend: RobotBackend, db: RunDB, *, inspect_pub
     if inspect_public:
         from zoetic.scene_info import check_public_contract
         checks["public_contract"] = check_public_contract(tools, obs)
+        from zoetic.task_physics import startup_contact_fixture
+        config = db.get_meta("config")
+        if startup_contact_fixture(config["task"], config["eval_seed"], config["layout_id"], config["robot"], config["physics_device"]):
+            checks["task_contact_recording"] = db.get_meta("task_contact_precheck") or {
+                "ok": False, "reason": "required startup contact receipt unavailable"
+            }
     all_ok = all(bool(v.get("ok")) for v in checks.values())
     report = {"passed": all_ok, "checks": checks}
     db.set_meta("acceptance_results", report)

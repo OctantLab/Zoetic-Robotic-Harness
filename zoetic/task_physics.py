@@ -98,6 +98,46 @@ class TaskContacts:
         return clocks + list(self.finger.values()) + list(self.other.values())
 
 
+def startup_contact_fixture(task, seed, layout, robot, device):
+    return (task, seed, layout, robot, device) == ("stack_blocks", 0, 21, "b601", "cpu")
+
+
+def check_startup_contacts(rows, columns):
+    """Known independently resting blocks in the 0/21 model-free acceptance fixture."""
+    report = {"ok": False, "samples": 0, "per_block": {},
+              "scope": "startup only; each block on the table, direct source and callback delivery"}
+    if rows is None or not len(rows):
+        return report
+    idx = {name:i for i,name in enumerate(columns)}
+    necessary = ["action_phase", "step_idx", "direct_buffer_available", "contact_source_step_min",
+                 "contact_source_step_max", "callback_contact_delivery_step_min"]
+    for name in BLOCKS:
+        necessary += [f"table:{name}:impulse_z_Ns", f"callback_table:{name}:impulse_z_Ns"]
+    if any(k not in idx for k in necessary):
+        report["missing_columns"] = [k for k in necessary if k not in idx]
+        return report
+    startup = rows[rows[:,idx["action_phase"]] == 0]
+    report["samples"] = len(startup)
+    clock = startup[:,idx["step_idx"]]
+    direct = ((startup[:,idx["direct_buffer_available"]] == 1)
+              & (startup[:,idx["contact_source_step_min"]] == clock)
+              & (startup[:,idx["contact_source_step_max"]] == clock))
+    callback = np.isfinite(startup[:,idx["callback_contact_delivery_step_min"]])
+    for name in BLOCKS:
+        key = f"table:{name}:impulse_z_Ns"
+        direct_load = direct & (startup[:,idx[key]] > 1e-9)
+        callback_load = callback & (startup[:,idx["callback_"+key]] > 1e-9)
+        report["per_block"][name] = {
+            "direct_upward_source_samples": int(direct_load.sum()),
+            "callback_upward_delivery_samples": int(callback_load.sum()),
+            "direct_upward_impulse_Ns": float(startup[direct_load,idx[key]].sum(dtype=np.float64)),
+        }
+    report["ok"] = bool(len(startup) == 500 and np.all(np.diff(clock)==1) and
+                        all(v["direct_upward_source_samples"] and v["callback_upward_delivery_samples"]
+                            for v in report["per_block"].values()))
+    return report
+
+
 def _release_trace(rows, idx, target, max_drift_mm):
     """Opening must follow a measured closed-hand contact on the same object."""
     result = dict(release=None, withdrawal=None, position_stable=None, target=target,
