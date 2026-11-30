@@ -91,7 +91,7 @@
 
 ## From the v0.5.0 review (2026-11-29)
 
-- v0.5.3: the xylophone contact repair is limited to seed 0 layout 11 and seed 1 layout 10; on seed 0 layout 5 the repaired mallet rolled on its stand and the layout was refused at start. Why the repaired mallet rolls there is not diagnosed. The acceptance scenario cannot run with `--model-backends disabled` (`tool_disabled`).
+- v0.5.3: the xylophone contact repair is limited to seed 0 layout 11 and seed 1 layout 10; on seed 0 layout 5 the repaired mallet rolled on its stand and the layout was refused at start. Why the repaired mallet rolls there is not diagnosed. The historical acceptance scenario issue under `--model-backends disabled` (`tool_disabled`) is fixed in v0.6.0 (M01/M12: `reach_map_tool=True` by default for `acceptance`/`v2check`, and host acceptance reads via `host_bench=True` when `scene_read` is not exposed).
 - **Contact repairs follow the asset since v0.5.1, but most layouts they now reach were never tested.** Tested: digit 3
   at (seed 0, layout 29); eggs at layout 26, (0, 8), (2, 43); dustpan at layouts 4 and 27; xylophone at (0, 11), (1, 10);
   tubes and buttons on all layouts. Elsewhere the run record says "not tested on this evaluation seed and layout".
@@ -107,4 +107,12 @@
   `carry_to` `accept_error_m`, receipts that report numbers (v0.4.51), depth-off runs, single-run memory (refused),
   admission proofs. README and MANUAL there still describe v0.3. ORA result shapes in its fake world were not re-checked.
 - **`physics_device_bench/`** was committed without review.
+
+## From the v0.6.0 Route A work (2026-11-30)
+
+- **Default `--skill-mode` is now `atomic` for CLI `launch_formal.py` (`formal` / `smoke` runs), while configs omitting `skill_mode` (legacy configs and unit fixtures) continue to interpret `legacy_composite` for backward compatibility.** In `atomic` mode, host black-box composite tools (`grasp_and_verify`, `carry_to`, `place_and_release`, `surface_pinch`) are withdrawn, `interrupt_round` is not triggered on primitive motion tools, and transparent stdlib-only helpers are installed read-only at `/lib/skills.py`.
+- **`legacy_composite` mode keeps the pre-v0.6 tool surface/prompts frozen** after fixing `place_and_release`'s two defects (elbow convex-hull clearance check `<= 0.5 mm` before treating `stall` as table contact, and `watch = (state0 != 'empty')` + `finger_excess_over_drive_target_m` slip detection). No further thresholds or features are added to `legacy_composite`.
+- **Qualification proofs must explicitly match `robot_design`** (`launch_formal.py` fails closed when `robot_design` is missing from a qualification proof; re-qualification after v0.6.0 code changes is still required before launching formal CLI experiments).
+- **Hidden table plane in non-privileged mode** (`line_motion.py` / `adapter.py` note in the 2026-11-11 section) belongs to the motion/simulation boundary outside M01/M02/M03/M05/M11/M12/M13 and remains tracked in ROADMAP.
+
 

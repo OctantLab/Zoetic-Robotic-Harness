@@ -35,7 +35,8 @@ def main():
     p.add_argument('--parallel',action='store_true',help='own per-run GPU lease; model loads still serialized across runs')
     p.add_argument('--waive-admission',action='store_true',help='user-authorized start without current proofs; recorded in the run')
     p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-astra','deepseek-flash','deepseek-v4-pro'),default='gpt-6.2-astra',help='policy CLI model (effort stays high). Default gpt-6.2-astra from v0.4.50 (user 2026-11-17: "好的"); it was gpt-6-astra until v0.4.49, name it to pair with older runs. deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
-    p.add_argument('--toolset',choices=('classic','composite'),default=None,help='composite (v0.3 default): grasp_and_verify / place_and_release / end_turn, idempotent gripper, reach_map cache, bounded IK retry, tick-based action deadline. classic: the v0.2 tool surface')
+    p.add_argument('--toolset',choices=('classic','composite'),default=None,help='composite (v0.3 default): action results returned directly, run_program, reach_map cache. classic: the v0.2 tool surface')
+    p.add_argument('--skill-mode',choices=('atomic','legacy_composite'),default='atomic',help='atomic (v0.6 default): expose atomic primitives + run_program + read-only /lib/skills.py and withdraw host black-box composite tools; legacy_composite: keep the frozen composite tool surface (grasp_and_verify, carry_to, place_and_release, surface_pinch)')
     p.add_argument('--harness',choices=('v1','v2'),default=None,help='deprecated alias: v1=classic, v2=composite')
     p.add_argument('--protocol-notes',dest='protocol_notes',action='store_true',default=False,help='give the original tasks\' procedural conventions (return home, turn/press protocol); off by default since v0.4.21, kept only to reproduce v0.3.0-v0.4.20 runs')
     p.add_argument('--no-protocol-notes',dest='protocol_notes',action='store_false',help='v0.2 behaviour: do not tell the policy the completion/turn conventions')
@@ -108,9 +109,8 @@ def main():
         admitted(proof,'qualification missing/invalidated by source or binary changes')
         # v0.4.48: the native-tool proof is made with one model; it admits runs of that model only
         if proof.get('model')!=args.model:raise ValueError('qualification was made with model %s; this run uses %s'%(proof.get('model'),args.model))
-        # v0.4.50 (Codex review of v0.4.49, item 01): the source fingerprint of a proof covers every robot, what the proof
-        # exercised does not. A proof without the field is from before v0.4.50 and read B601's design.
-        if proof.get('robot_design','b601')!=args.robot:raise ValueError('qualification read the public design of robot %s; this run uses %s (make the proof with --robot %s)'%(proof.get('robot_design','b601'),args.robot,args.robot))
+        # v0.4.50 / v0.6.0: fail-closed when robot_design is absent or mismatches the requested robot.
+        if not proof.get('robot_design') or proof.get('robot_design')!=args.robot:raise ValueError('qualification missing robot_design or read the public design of robot %s; this run uses %s (make the proof with --robot %s)'%(proof.get('robot_design','missing'),args.robot,args.robot))
     if args.mode=='formal' and not waived:
         if not args.mechanism:raise ValueError('current mechanism acceptance required')
         admitted(json.loads(args.mechanism.read_text()),'mechanism acceptance missing/stale')
@@ -135,8 +135,11 @@ def main():
         contact_approach_route='global_precontact_then_local',b601_motion_profile='adaptive',execution_capture={'enabled':False})
     profile=robot_profile.load(args.robot)
     toolset=args.toolset or {'v1':'classic','v2':'composite'}.get(args.harness,'composite')
+    explicit_skill_mode=any(a=='--skill-mode' or a.startswith('--skill-mode=') for a in sys.argv[1:])
+    skill_mode=args.skill_mode
     config['robot']=args.robot
     config['toolset']=toolset
+    config['skill_mode']=skill_mode
     if args.model.startswith('deepseek') and args.speed!='standard':raise ValueError('--speed fast is a Codex service tier; not available for deepseek models')
     config['protocol_notes']=bool(args.protocol_notes)
     if args.acceptance_object:config['acceptance_object']=args.acceptance_object
@@ -145,7 +148,7 @@ def main():
     config['harness_commit']=harness_commit()
     if profile['session']!='b601_swap':config.pop('b601_motion_profile')
     config['thin_object_tools']=bool(args.thin_object_tools)
-    config['reach_map_tool']=bool(args.reach_map)
+    config['reach_map_tool']=bool(args.reach_map) or args.mode in ('acceptance','v2check','calibration')
     config['grasp_journal']=bool(args.grasp_journal)
     config['privileged_scene_info']=bool(args.privileged_scene_info)
     if args.scene_truth_todos and not args.privileged_scene_info:raise ValueError('--scene-truth-todos needs --privileged-scene-info')
@@ -234,14 +237,18 @@ def main():
     if layout.is_file() and json.loads(layout.read_text()).get('Fluid') and not json.loads(layout.read_text()).get('Garment') and config.get('physics_device')!='cpu':
         config['physics_device']='cpu';config['physics_device_reason']='layout has fluid: RoboDojo creates fluid objects only under CPU physics'
     if args.physics_device:config['physics_device']=args.physics_device;config['physics_device_reason']='forced by --physics-device'
+    if args.mode in ('acceptance','v2check') and not explicit_skill_mode:
+        config['skill_mode']='legacy_composite';config['toolset']='composite';toolset='composite'
     if args.mode=='calibration':
         # Host-only robot calibration bench: dedicated gauge blocks, no models, no policy.
         from calibration_gauges import gauge_set
         if args.model_backends!='disabled':raise ValueError('calibration mode runs without perception/grasp models (--model-backends disabled)')
         config.update(calibration_gauges=gauge_set(),calibration_plans=args.calibration_plans.split(','),calibration_arms=args.calibration_arms.split(','),
                       reach_map_tool=True,toolset='composite',
+                      **({'skill_mode':'legacy_composite'} if not explicit_skill_mode else {}),
                       # verified pinch sites are reused between bench runs of the same robot and scene (each run still re-probes them)
                       calibration_site_cache=str(run.parent.parent.parent/'_ops'/f'calib-site-{args.robot}-{args.task}-{args.layout_id}'))
+        toolset=config['toolset']
     if args.mode=='cloth_bench':
         config['bench_gripper_effort_N']=args.gripper_effort
         if args.bench_trials:config['bench_trials']=json.loads(args.bench_trials)
@@ -250,7 +257,7 @@ def main():
         config['layout_sha256']=hashlib.sha256(layout.read_bytes()).hexdigest()
     save(run/'config.json',config)
     save(run/'request.json',{'mode':args.mode,'seed_mapping':{'eval_seed':args.eval_seed,'native_environment_seed':args.layout_id},
-        'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'toolset':toolset,'protocol_notes':bool(args.protocol_notes),'clean_prompts':bool(args.clean),'tell_policy_time':bool(args.tell_policy_time),'task_time_limit':config['task_time_limit'],'harness_release':HARNESS_RELEASE,'max_model_calls':40,'max_new_call_wall_seconds':config['policy_time_limit_s'],'policy_time_counts':config['policy_time_counts'],
+        'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'toolset':toolset,'skill_mode':config['skill_mode'],'protocol_notes':bool(args.protocol_notes),'clean_prompts':bool(args.clean),'tell_policy_time':bool(args.tell_policy_time),'task_time_limit':config['task_time_limit'],'harness_release':HARNESS_RELEASE,'max_model_calls':40,'max_new_call_wall_seconds':config['policy_time_limit_s'],'policy_time_counts':config['policy_time_counts'],
         'model_call_timeout':None,'fresh_run':True,'formal_benchmark':False})
     save(run/'storage-binding.json',{'mount':mount_info(run),'storage_uuid':STORAGE_UUID,'fallback':False})
     if args.qualification:save(run/'qualification-binding.json',json.loads(args.qualification.read_text()))

@@ -1,8 +1,30 @@
 """Run-configured task tools with isolated model processes and public feedback."""
+from contextlib import contextmanager
 from copy import deepcopy
 import json
+import os
+from pathlib import Path
+import time as _time
 import uuid
 from formal_io import HERE, ROOT, save, sha, public_feedback, read_artifact
+
+
+def _atomic_write_text(path, text, *, mode=0o644):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name('.' + path.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
 
 ALLOWED = frozenset(('observe','mark_point','geometry_query','compute','move_pose','move_to',
     'rotate_wrist','rotate_pitch','recover_pose','wait_ticks','set_gripper','align_plan','report_issue'))
@@ -10,6 +32,7 @@ DISABLED = frozenset(('vision_ground','vision_segment','grasp_plan','grasp_execu
                       'place_plan','place_execute','place_resume'))
 DEPTH_TOOLS=frozenset(('mark_point','geometry_query','align_plan'))
 MODEL_TOOLS=frozenset(('vision_ground','vision_segment','grasp_plan','grasp_execute'))
+VISUAL_TOOLS=frozenset(('observe','mark_point','geometry_query','align_plan','vision_ground','vision_segment','grasp_plan','grasp_execute','surface_pinch'))
 DESCRIPTIONS={
     'vision_ground':'Ground a visible object description with SAM3 in this run current camera image. Returns estimated masks, target references and previews, not semantic truth.',
     'vision_segment':'Query SAM3 masks with image pixel points in this run current RGB-D. Each point is independent. Inspect alternatives and current previews; masks are estimates.',
@@ -45,6 +68,11 @@ def definition(name,description,properties,required=()):
 
 
 class TaskTools:
+    skill_mode='legacy_composite'
+    _lazy_publish_depth=0
+    _lazy_dirty=False
+    _lazy_feedback=None
+
     def __init__(self,run,publisher,session,channel):
         from storage_compute import install as bind_compute
         bind_compute(run)
@@ -53,6 +81,8 @@ class TaskTools:
         from tool_registry import ToolRegistry
         self.profile=robot_profile.load(session.config.get('robot'))
         self.toolset='composite' if is_composite(session.config) else 'classic'
+        self.skill_mode=session.config.get('skill_mode') or 'legacy_composite'
+        self._lazy_publish_depth=0;self._lazy_dirty=False;self._lazy_feedback=None
         pinch_tools.FINGERTIP_M=self.profile.fingertip
         self.run,self.publisher,self.session,self.channel=run,publisher,session,channel
         self.models_enabled=session.config.get('model_backends')=='isolated'
@@ -63,7 +93,7 @@ class TaskTools:
         self.store=ora_tool_runtime.policy_state_store(run,session.config['task'])
         # The manual is rendered for this robot and tool set; the template files hold {{TOKENS}}.
         self.manual_name='MODEL_POLICY_MANUAL.txt' if self.models_enabled else 'POLICY_MANUAL.txt'
-        rendered=run/'rendered-manual.txt';rendered.write_text(self.profile.manual(self.manual_name,self.toolset))
+        rendered=run/'rendered-manual.txt';_atomic_write_text(rendered,self.profile.manual(self.manual_name,self.toolset))
         # T2 step 13: ORA's tool runtime comes from one adapter; the tool layer does not import or patch ORA's tool modules.
         self.runtime=ora_tool_runtime.build(run=run,session=session,profile=self.profile,allowed=allowed,models_enabled=self.models_enabled,
             control=self.control,store=self.store,manual_path=rendered,base_origin=lambda arm:mounting_origin(session,arm))
@@ -97,14 +127,27 @@ class TaskTools:
         self.thin_tools=bool(session.config.get('thin_object_tools'))
         self.reach_tool=self.thin_tools or bool(session.config.get('reach_map_tool'))
         if self.reach_tool:
-            registry.add(json.loads(self.profile.render(json.dumps(
-                [d for d in pinch_tools.definitions(definition) if self.thin_tools or d['name']=='reach_map']))),'harness',self._pinch)
+            allow_pinch=self.thin_tools and self.skill_mode!='atomic'
+            pinch_defs=[d for d in pinch_tools.definitions(definition) if allow_pinch or d['name']=='reach_map']
+            if pinch_defs:
+                registry.add(json.loads(self.profile.render(json.dumps(pinch_defs))),'harness',self._pinch)
         if session.config.get('privileged_scene_info'):
             import truth_tools
             registry.add(truth_tools.definitions(definition),'harness',self._scene_truth)
             if session.config.get('scene_truth_todos'):registry.add(truth_tools.todos_definitions(definition),'harness',self._scene_truth_todos)
         self.composite=None
-        if self.toolset=='composite':
+        if self.skill_mode=='atomic':
+            import skills_lib
+            skills_lib.install_public_skills(publisher.public)
+            if self.toolset=='composite':
+                registry.drop(('action_query','action_cancel'))
+            if session.backend.has('scripted_task_events'):
+                import composite_tools
+                registry.add([d for d in composite_tools.definitions(definition,True) if d['name']=='end_turn'],'composite',self._end_turn)
+            if session.config.get('program_tool'):
+                import program_tools
+                registry.add(program_tools.definitions(definition),'program',self._run_program)
+        elif self.toolset=='composite':
             import composite_tools
             self.composite=composite_tools.Composite(self)
             registry.drop(('action_query','action_cancel'))
@@ -116,7 +159,7 @@ class TaskTools:
         # an RGB-only run: align_plan reads depth and was still offered there until v0.4.27 although the manual said it was not.
         self.withdrawn=registry.withdraw_unavailable(session.backend.has)
         self._definitions=registry.definitions()
-        save(run/'robot-profile.json',{'profile':dict(self.profile),'ora_descriptor_check':self.profile.verify_against_ora(),'toolset':self.toolset})
+        save(run/'robot-profile.json',{'profile':dict(self.profile),'ora_descriptor_check':self.profile.verify_against_ora(),'toolset':self.toolset,'skill_mode':self.skill_mode})
         save(run/'tool-definitions.json',self._definitions)
         save(run/'tool-registry.json',{'offered':registry.table(),'withdrawn_for_missing_capability':self.withdrawn})
         save(publisher.public/'task/tools.json',self._definitions)
@@ -178,16 +221,70 @@ class TaskTools:
                         'wall_s':round(time.monotonic()-t0,3),'sim_s':sim_s()},default=str,ensure_ascii=False)+'\n')
             except Exception:pass
 
+    @contextmanager
+    def lazy_publish(self):
+        self._lazy_publish_depth+=1
+        try:
+            yield
+        finally:
+            self._lazy_publish_depth=max(0,self._lazy_publish_depth-1)
+            if self._lazy_publish_depth==0 and self._lazy_dirty:
+                self._flush_lazy_publish()
+
+    def _flush_lazy_publish(self):
+        if not self._lazy_dirty:
+            return
+        feedback=self._lazy_feedback
+        self._lazy_dirty=False
+        self._lazy_feedback=None
+        self.publisher.publish(feedback)
+        self.refresh_pointer()
+
+    def _refresh_pointer_lazy(self,feedback=None):
+        raw,source=getattr(self.publisher,'raw',(None,None)) or (None,None)
+        if not isinstance(raw,dict) or raw.get('schema')!='ora-observation.v1' or source is None:
+            self.refresh_pointer()
+            return
+        oid=f'obs-lazy-{uuid.uuid4().hex[:12]}'
+        lazy_dir=self.run/'private-observations'/oid
+        lazy_dir.mkdir(parents=True,exist_ok=True)
+        lazy_raw=deepcopy(raw)
+        lazy_raw['observation_id']=oid
+        lazy_raw['captured_unix_s']=_time.time()
+        lazy_raw['proprioception']=deepcopy(self.session.backend.proprioception())
+        if isinstance(feedback,dict) and 'controller_feedback' in feedback:
+            lazy_raw['controller_feedback']=deepcopy(feedback['controller_feedback'])
+        for cam_name in (raw.get('cameras') or {}):
+            src_cam=Path(source)/cam_name
+            dst_cam=lazy_dir/cam_name
+            if src_cam.exists() and not dst_cam.exists():
+                dst_cam.symlink_to(src_cam.resolve(),target_is_directory=src_cam.is_dir())
+        save(lazy_dir/'observation.json',lazy_raw)
+        self.publisher.raw=(lazy_raw,lazy_dir)
+        if isinstance(getattr(self.publisher,'raw_names',None),dict):
+            self.publisher.raw_names[oid]=oid
+        self.refresh_pointer()
+
+    def _run_program(self,name,arguments):
+        import program_tools
+        def pump():
+            if self.session.config.get('headless',True):return
+            try:self.session.backend.idle_pump(None)
+            except Exception:pass
+        return self.project(program_tools.run_program(self,arguments,pump))
+
+    def _end_turn(self,name,arguments):
+        import composite_tools
+        return self.project(composite_tools.run_end_turn(self,arguments))
+
     def _invoke_policy(self,name,arguments):
         """The composite tool set adds wrappers; composites themselves call _invoke_inner."""
         if self.composite is None:return self._invoke_inner(name,arguments)
         self._checked(name,arguments)
         if name=='run_program':
-            import program_tools
-            def pump():
-                try:self.session.backend.idle_pump(None)
-                except Exception:pass
-            return self.project(program_tools.run_program(self,arguments,pump))
+            return self._run_program(name,arguments)
+        if name in VISUAL_TOOLS and name!='observe' and self._lazy_dirty:
+            self._flush_lazy_publish()
         return self.composite.invoke(name,arguments)
 
     def _checked(self,name,arguments):
@@ -199,6 +296,8 @@ class TaskTools:
 
     def _invoke_inner(self,name,arguments):
         self._checked(name,arguments)
+        if name in VISUAL_TOOLS and name!='observe' and self._lazy_dirty:
+            self._flush_lazy_publish()
         handler=self.registry.handler(name) or self._ora_tool      # T2 step 13: dispatch by the registry row
         return handler(name,arguments)
 
@@ -253,6 +352,7 @@ class TaskTools:
     def _action_cancel(self,name,arguments):return self.channel.cancel(arguments['action_id'])
 
     def _observe(self,name,arguments):
+        self._lazy_dirty=False;self._lazy_feedback=None
         self.publisher.publish();self.refresh_pointer()
         packet=deepcopy(self.publisher.current)
         if 'views' in arguments:packet['cameras']={k:v for k,v in packet['cameras'].items() if k in arguments['views']}
@@ -281,6 +381,13 @@ class TaskTools:
         if submitted.exists():
             action=json.loads(submitted.read_text());submitted.unlink()
             feedback=self.channel.execute(action)
-            self.publisher.publish(feedback);self.refresh_pointer()
-            result={'tool_result':result,'action_result':feedback,'observation_id':self.publisher.current['observation_id']}
+            if self._lazy_publish_depth>0:
+                self._lazy_dirty=True;self._lazy_feedback=feedback
+                self._refresh_pointer_lazy(feedback)
+                obs_id=(self.publisher.current or {}).get('observation_id')
+            else:
+                self._lazy_dirty=False;self._lazy_feedback=None
+                self.publisher.publish(feedback);self.refresh_pointer()
+                obs_id=self.publisher.current['observation_id']
+            result={'tool_result':result,'action_result':feedback,'observation_id':obs_id}
         return self.project(result)

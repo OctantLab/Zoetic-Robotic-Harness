@@ -48,18 +48,20 @@ def ensure_storage(min_free_gib=None):
     os.environ['ISAAC_EXPERIMENT_BACKING_FILE']=str(IMAGE)
     return MOUNT
 
-def atomic_write_bytes(path,data:bytes):
-    """Unique tmp + fsync + os.replace. The fuse2fs 1.47.2 data mount ignores O_TRUNC (observed 2026-11-02):
+def atomic_write_bytes(path,data:bytes,*,mode:int=0o644):
+    """Unique tmp (0o600) + fsync + close + chmod + os.replace. The fuse2fs 1.47.2 data mount ignores O_TRUNC (observed 2026-11-02):
     open(...,'w') on an existing file keeps the old tail, so never rewrite container files in place."""
     path=Path(path);tmp=path.with_name('.'+path.name+'.'+uuid.uuid4().hex[:8]+'.tmp')
+    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     try:
-        with open(tmp,'xb') as f:f.write(data);f.flush();os.fsync(f.fileno())
+        with os.fdopen(fd,'wb') as f:f.write(data);f.flush();os.fsync(f.fileno())
+        os.chmod(tmp,mode)
         os.replace(tmp,path)
     except BaseException:
         tmp.unlink(missing_ok=True);raise
     return path
 
-def atomic_write_text(path,text:str):return atomic_write_bytes(path,text.encode())
+def atomic_write_text(path,text:str,*,mode:int=0o644):return atomic_write_bytes(path,text.encode(),mode=mode)
 
 def require_data_path(path):
     root=ensure_storage();resolved=Path(path).resolve()
@@ -126,9 +128,9 @@ def shared_asset(source):
     target=ensure_storage()/'shared-assets'/'sha256'/h/source.name
     if not target.exists():
         target.parent.mkdir(parents=True,exist_ok=True)
-        tmp=target.with_name(target.name+'.'+uuid.uuid4().hex[:8]+'.tmp');shutil.copyfile(source,tmp)
-        if hashlib.sha256(tmp.read_bytes()).hexdigest()!=h:tmp.unlink();raise RuntimeError('shared asset copy mismatch')
-        tmp.chmod(0o444);os.replace(tmp,target)
+        raw=source.read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=h:raise RuntimeError('shared asset read mismatch')
+        atomic_write_bytes(target,raw,mode=0o444)
     elif hashlib.sha256(target.read_bytes()).hexdigest()!=h:raise RuntimeError(f'shared asset corrupted: {target}')
     return target
 

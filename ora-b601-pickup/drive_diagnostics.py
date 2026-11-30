@@ -201,8 +201,13 @@ class DriveDiagnostics:
         from pxr import PhysicsSchemaTools
         try:
             for h in headers:
-                row = {k: str(PhysicsSchemaTools.intToSdfPath(getattr(h, k)))
-                       for k in ('actor0', 'actor1', 'collider0', 'collider1')}
+                actor0 = str(PhysicsSchemaTools.intToSdfPath(h.actor0))
+                actor1 = str(PhysicsSchemaTools.intToSdfPath(h.actor1))
+                if 'robot' not in actor0.lower() and 'robot' not in actor1.lower():
+                    continue
+                row = {'actor0': actor0, 'actor1': actor1,
+                       'collider0': str(PhysicsSchemaTools.intToSdfPath(h.collider0)),
+                       'collider1': str(PhysicsSchemaTools.intToSdfPath(h.collider1))}
                 row['action_id'] = context['action_id']
                 row['delivered_outside_action'] = self.context is None
                 row['callback_delivery_physics_clock'] = self.session._clock()
@@ -254,10 +259,13 @@ class DriveDiagnostics:
         forces,points,normals,separations,counts,starts=map(array,self.contact_views[arm].get_contact_data(dt=.004))
         body_paths,filters=self.contact_paths[arm]
         for i,j in np.argwhere(counts>0):
+            actor0, actor1 = body_paths[i], filters[j]
+            if 'robot' not in actor0.lower() and 'robot' not in actor1.lower():
+                continue
             start=int(starts[i,j]);count=int(counts[i,j]);end=start+count
             if end>len(forces):raise RuntimeError('Contact buffer capacity exceeded')
             row={'kind':'contact','source':'physics_tensor_per_step',**self.context,
-                 'physics_step':self.session._clock(),'actor0':body_paths[i],'actor1':filters[j],
+                 'physics_step':self.session._clock(),'actor0':actor0,'actor1':actor1,
                  'contacts':[{'normal_force_N':float(forces[k].item()),'position':points[k].tolist(),
                     'normal':normals[k].tolist(),'separation_m':float(separations[k].item())} for k in range(start,end)]}
             self.contacts.append(_tag(row, 'contact_tensor'))

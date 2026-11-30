@@ -7,6 +7,7 @@ from shapely.geometry import Point, Polygon
 from shapely import contains_xy
 
 from liquid_evaluation import holes_at_height
+from task_visible_solids import _transverse
 from tube_evaluation import Surface, pose, visible_mesh
 
 
@@ -43,9 +44,19 @@ def mesh_gap(item, basket, orientation, position):
     transform = hppfcl.Transform3f(orientation.as_matrix(), position)
     a = hppfcl.CollisionObject(item.bvh, transform)
     b = hppfcl.CollisionObject(basket.surface.bvh)
-    hit = hppfcl.collide(a, b, hppfcl.CollisionRequest(), hppfcl.CollisionResult())
+    req = hppfcl.CollisionRequest()
+    req.enable_contact = True
+    req.num_max_contacts = 256
+    res = hppfcl.CollisionResult()
+    hit = hppfcl.collide(a, b, req, res)
     if hit:
-        return 0.0, True
+        item_tris = (orientation.apply(item.vertices) + position)[item.faces]
+        basket_tris = basket.surface.vertices[basket.surface.faces]
+        crossed = any(
+            c.b1 >= 0 and c.b2 >= 0 and _transverse(item_tris[c.b1], basket_tris[c.b2])
+            for c in res.getContacts()
+        )
+        return 0.0, crossed
     gap = hppfcl.distance(a, b, hppfcl.DistanceRequest(), hppfcl.DistanceResult())
     if not np.isfinite(gap) or gap < 0:
         raise ValueError('Unresolved triangle-surface distance')
@@ -85,7 +96,7 @@ def inspect_item(item, item_pose, basket, basket_pose):
     row.update(cavity_footprint_fraction=fraction,
                material_inside_cavity_depth=enters,
                nearest_basket_shell_mm=gap, visible_shell_intersection=crossed)
-    if (enters and core.contains(footprint.centroid) and fraction > 0.5
+    if (not crossed and enters and core.contains(footprint.centroid) and fraction > 0.5
             and lower >= basket.bottom - GEOMETRY_EPS_MM and gap <= NEAR_SURFACE_MM):
         return dict(row, status='consistent', reason='cavity_occupancy_and_near_basket_shell')
     return dict(row, status='uncertain', reason='partial_occupancy_or_support_unresolved')

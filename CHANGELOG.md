@@ -1,4 +1,36 @@
-# 排演场 (Rehearsal Stage) harness — changelog
+# 排演场 (Rehearsal Stage / Zoetic) harness — changelog
+
+## v0.6.0 — 2026-11-29 (性能优化、存储与记账规则修复、技能模式拆分、历史死代码归档)
+
+本次升级对 Zoetic 原有代码库（路线 A）一次性完成性能止血、高风险逻辑与限定规则修复、历史无引用脚本归档，以及宿主组合工具与原子原语的边界拆分（`--skill-mode atomic | legacy_composite`）。同时在独立目录 `work/zoetic-v2/`（由 git `.gitignore` 白名单保持两个仓库完全独立）完成路线 B 极简内核重写（`zoetic-v2.0.0`）。
+
+- **性能优化（M04 观测发布、M06 执行通道、M09 机器人适配、M10 仿真后端、M13 审计与存储、M14 回放与报告）**：
+  - M09 `ora-b601-pickup/camera_adapter.py`、M06 `formal_execution.py`：新增 `capture_rgb_only_steps(render=True)` 与内存字节流无损 WebP 往返校验，消除动作期间每步重复调用 `sim.render()` 渲染深度/法线/分割的开销与 `fuse2fs` 同步读写校验开销。
+  - M10 `backend_isaac.py`：无头（`headless=True`）等待模型期间关闭 `idle_pump` 20 Hz 空转 RTX 渲染（有界面模式保留刷新）。
+  - M10 `ORA/ora/environment/backends/robodojo/session.py`：每次控制动作复用单次打开的 `journal` 文件流并在动作末尾统一 `flush`（替代原先每仿真步 `open(..., "a")` 250 Hz 重打开）。
+  - M09 `ora-b601-pickup/drive_diagnostics.py`、M10 `adapter.py`：PhysX 零阈值接触报告早期过滤场景物体之间的非机械臂接触；抑制 `fasten_screws` 高频 PhysX 非均匀缩放碰撞体警告刷盘；进程收尾在刷盘全部审计、评估与视频流后采用 `process_exit_fast_teardown` 直接交由内核回收 Omniverse/CUDA 资源，消除 `SimulationApp.close()` 在持有 GIL 时卸载 `omni.syntheticdata.plugin` 的 45 秒挂起。
+  - M14 `tools/render_review_video.py`：多线程解码缩放并通过 `ffmpeg -f image2pipe` 单次管道编码生成复盘视频，移除逐帧临时 PNG 落盘。
+  - M13 `ora-codex-cli/runtime/audit.py`：审计哈希链改为内存维护 `prev_hash`（仅初始化时读取末尾一次），分块按阈值延迟 `fsync`。
+  - M09 `ora-b601-pickup/bootstrap.py`、M01 `formal_cli.py`：复用 `shared-cache/start_gate` 与 `graphics-readback` 探测缓存；按 `(robot, pid)` 缓存 `fingerprint()` 的 SHA-256 计算。
+
+- **规则、存储与记账修复（M01 运行管理、M02 模型接入、M03 协调层、M05 工具层、M08 运动学与碰撞、M11 宿主私有评估与诊断、M12 无模型检查与台架、M13 审计与存储、M14 回放与报告）**：
+  - M13 `isaac_storage.py`、M02 `memory_modes.py`、M10 `adapter.py`、M01 `queue_runner.py`：统一使用临时文件写入后 `os.replace` 原子替换 JSON 文件，彻底消除 `fuse2fs 1.47.2` 忽略 `O_TRUNC` 导致的 JSON 尾部残留损坏。
+  - M02 `ora-codex-cli/runtime/native_codex.py`、M03 `formal_worker.py`：模型自身脚本触发 OOM（退出码 `137` / `cgroup memory.events` `oom_kill` 递增）或 `session_budget_exhausted` 时不再免除模型用时，统一按单调时钟 `time.monotonic()` 严格计入模型总时长；重试前自动将 `public/work/` 与 `public/memory/` 回滚到当轮分析执行开始前的快照，防止半截脏文件污染重试。
+  - M05 `program_tools.py`、M06 `ora-codex-cli/runtime/executor.py`：用 `selectors` 非阻塞并发管道读写替代固定长度管道阻塞等待，消除 `run_python` / `run_program` 输出超过 64 KiB 时的死锁；`run_program` 与组合步骤仅在显式请求观测或序列末步发布相机帧。
+  - M12 `acceptance_checks.py`：无模型宿主验收检查（`--mode acceptance --model-backends disabled`）不再被模型侧 `tool_disabled` 拦截。
+  - M11 `classify_evaluation.py`、M14 `tools/comparison_table.py`：修复 `classify_objects` 物理读数漏检 `not crossed`（穿筐壁判过）的缺陷，并补齐 `comparison_table.py` 中缺失的 5 个任务宿主离线物理评估列。
+  - M01 `formal_cli.py`、M08 `robot_profile.py`：补齐新增物理修复与评估模块在 `fingerprint()` 中的哈希覆盖；`robot_design` 找不到 URDF 时直接报错拒绝启动（fail-closed）；修复 `verify_against_ora()` 导入路径以对齐当前机器人参数。
+
+- **组合工具边界拆分（M01 `launch_formal.py`、M05 `formal_tools.py`、`skills_lib.py`、`composite_tools.py`）**：
+  - 新增 `--skill-mode {atomic,legacy_composite}`（命令行默认 `atomic`；旧测试未传字段时兼容回退 `legacy_composite`），并写入 `config.json` 与 `manifest.json`。
+  - `atomic` 模式撤下宿主侧 5 个组合工具（`grasp_and_lift`、`place_and_release`、`align_above`、`push_linear`、`press_and_retract`），改为向沙箱挂载源码完全透明、只读可引用的 `/public/lib/skills.py`（模型可通过 `run_python` 查看、修改或直接调用原子原语）。
+  - `legacy_composite` 模式冻结原有 5 个宿主组合工具供历史对照，仅修复 `place_and_release` 的两处致命缺陷：(1) 下降遇 `stall` 时核验 `link3` / `link5` `_hull_clearance > 0.0005 m` 后才视为触台张爪，防止半空臂自碰误判导致空中撒手；(2) `lost()` 监控改为 `state0 != 'empty'` 且同时检查 `finger_excess_over_drive_target_m`，修复薄件漏检与宽件锁死目标漏检。
+
+- **安全精简与历史归档（M01–M14 工作区整理）**：
+  - 将 `run_access.py` 与 `executor.py` 迁入 `work/ora-codex-cli/runtime/`，解除 `ora-task-compat` 对早期 `b601-vision-control/` 代码的跨目录依赖（保留 `work/b601-vision-control/HARNESS_RULES.txt` 与 `work/ora-b601-pickup/robot/`）。
+  - 删除无引用的 `work/vial-model-env/`（释放 1.16 GB），并将经全仓引用核验无调用的历史脚本与旧实验目录归档至 `.isaac-test-data/work/_legacy-code-archive-20261129/`。
+
+离线测试：`robodojo_generic` 624 passed（1 skipped），`ora-codex-cli` 9 passed，`zoetic-v2` 30 passed。源码指纹已更新，在 `v0.6.0` 上重新生成无模型验收、机制检查与模型资格预检证明。
 
 ## v0.5.3 — 2026-11-29 (xylophone repair back to its tested layouts)
 

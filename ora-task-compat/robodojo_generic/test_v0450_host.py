@@ -20,7 +20,7 @@ def test_the_native_proof_reads_the_design_of_the_robot_it_was_asked_for_and_say
 
 def test_the_launcher_refuses_a_proof_that_covered_another_robot():
     launch = (HERE / 'launch_formal.py').read_text()
-    assert "if proof.get('robot_design','b601')!=args.robot:raise ValueError('qualification read the public design of robot %s; this run uses %s" in launch
+    assert "if not proof.get('robot_design') or proof.get('robot_design')!=args.robot:raise ValueError('qualification missing robot_design or read the public design of robot %s; this run uses %s" in launch
     assert "if models.get('grasp_candidates_compiled_for','b601')!=args.robot:raise ValueError('the SAM3 and Contact-GraspNet proof compiled grasp candidates for robot %s only" in launch
     assert "'grasp_candidates_compiled_for':'b601'" in (HERE / 'qualify_models.py').read_text()
 

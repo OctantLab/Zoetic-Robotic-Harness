@@ -80,10 +80,17 @@ def token_usage_summary(requests):
 
 
 def save_usage(path, value):
-    temporary = Path(path).with_suffix('.tmp')
-    with temporary.open('wb') as handle:
-        handle.write(canonical(value) + b'\n'); handle.flush(); os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    path = Path(path)
+    temporary = path.with_name('.' + path.name + '.' + secrets.token_hex(4) + '.tmp')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(canonical(value) + b'\n'); handle.flush(); os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def read_regular_file(path: Path, limit: int) -> bytes:
@@ -308,6 +315,11 @@ def validate_generate(value):
         raise NativeError('native_request_too_large')
 
 
+_VALIDATED_IMAGE_LOCK = threading.Lock()
+_VALIDATED_IMAGE_CACHE = {}
+_VALIDATED_IMAGE_CACHE_MAX = 4096
+
+
 def validate_provider_request(method, path, body, model, allowed_encrypted=()):
     """Restrict egress to one model, locally supplied data and local tools."""
     parsed = urlsplit(path)
@@ -359,12 +371,26 @@ def validate_provider_request(method, path, body, model, allowed_encrypted=()):
                 if key in {'file_id', 'file_url', 'file_data', 'vector_store_ids', 'server_url'}:
                     raise NativeError('remote_resource_not_allowed')
                 if key == 'image_url':
-                    if not isinstance(nested, str) or not re.fullmatch(r'data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}', nested):
+                    if not isinstance(nested, str):
                         raise NativeError('remote_image_not_allowed')
                     try:
-                        base64.b64decode(nested.split(',', 1)[1], validate=True)
-                    except ValueError:
-                        raise NativeError('invalid_image_data') from None
+                        raw_ascii = nested.encode('ascii')
+                    except UnicodeEncodeError:
+                        raise NativeError('remote_image_not_allowed') from None
+                    digest = hashlib.sha256(raw_ascii).hexdigest()
+                    with _VALIDATED_IMAGE_LOCK:
+                        cached = digest in _VALIDATED_IMAGE_CACHE
+                    if not cached:
+                        if not re.fullmatch(r'data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}', nested):
+                            raise NativeError('remote_image_not_allowed')
+                        try:
+                            base64.b64decode(nested.split(',', 1)[1], validate=True)
+                        except ValueError:
+                            raise NativeError('invalid_image_data') from None
+                        with _VALIDATED_IMAGE_LOCK:
+                            if len(_VALIDATED_IMAGE_CACHE) >= _VALIDATED_IMAGE_CACHE_MAX:
+                                _VALIDATED_IMAGE_CACHE.pop(next(iter(_VALIDATED_IMAGE_CACHE)))
+                            _VALIDATED_IMAGE_CACHE[digest] = None
                 if key == 'encrypted_content' and nested is not None and nested not in allowed_encrypted:
                     raise NativeError('opaque_context_not_observed')
                 inspect(nested)
@@ -475,9 +501,18 @@ def load_observed(audit_root):
 
 
 def save_observed(audit_root, earlier, current):
-    target = observed_file(audit_root); temporary = target.with_suffix('.tmp')
+    target = observed_file(audit_root)
+    temporary = target.with_name('.' + target.name + '.' + secrets.token_hex(4) + '.tmp')
     values = sorted(set(earlier) | {hashlib.sha256(v.encode()).hexdigest() for v in current if isinstance(v, str)})
-    temporary.write_text(json.dumps(values)); temporary.replace(target)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(json.dumps(values).encode()); handle.flush(); os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return len(values)
 
 
@@ -641,6 +676,8 @@ class AuditedGateway:
             if number in self.usage_requests:
                 self.audit.record('native_token_usage', canonical(self.usage_requests[number]), context)
                 save_usage(self.audit.root / 'token_usage.json', self.usage_summary())
+            if hasattr(self.audit, 'sync'):
+                self.audit.sync()
 
     def final_response_completed(self):
         return bool(self.response_states) and self.response_states[max(self.response_states)] == 'completed'
@@ -916,13 +953,32 @@ def sandbox_command(workspace, gateway_socket, token, *, binary=CODEX_BINARY, ru
         command[pos:pos]=['--ro-bind',str(CODEX_BINARY.with_name('codex-code-mode-host')),'/actual-code-mode-host',
                           '--ro-bind',str(wrapper),str(CODEX_BINARY.with_name('codex-code-mode-host'))]
     if run_root is not None:
+        import sys as _sys
+        _runtime_dir = str(source.parent)
+        if _runtime_dir not in _sys.path:
+            _sys.path.insert(0, _runtime_dir)
         from run_access import mount_args
         from executor import NUMERIC_ROOT, NUMERIC_PACKAGES
         additions=mount_args(run_root)
         additions += ['--ro-bind',str((NUMERIC_ROOT/'python/cpython-3.11.15-linux-x86_64-gnu').resolve()),'/opt/python','--dir','/opt/packages']
         for name in NUMERIC_PACKAGES:
             additions += ['--ro-bind',str((NUMERIC_ROOT/'env/lib/python3.11/site-packages'/name).resolve()),'/opt/packages/'+name]
-        additions += ['--setenv','PYTHONPATH','/:/opt/packages:/robot/tools','--setenv','OPENBLAS_NUM_THREADS','1']
+        run_root_path = Path(run_root)
+        skills_dir = run_root_path / 'lib'
+        skills_file = skills_dir / 'skills.py'
+        pythonpath = '/:/opt/packages:/robot/tools'
+        if skills_dir.is_dir() and not skills_dir.is_symlink() and skills_file.is_file() and not skills_file.is_symlink():
+            for idx in range(len(command) - 2):
+                if command[idx:idx + 3] == ['--symlink', 'usr/lib', '/lib']:
+                    lib_mount = ['--tmpfs', '/lib']
+                    for sub in ('x86_64-linux-gnu', 'locale', 'terminfo'):
+                        if (Path('/usr/lib') / sub).exists():
+                            lib_mount += ['--symlink', f'/usr/lib/{sub}', f'/lib/{sub}']
+                    lib_mount += ['--ro-bind', str(skills_file.resolve()), '/lib/skills.py', '--remount-ro', '/lib']
+                    command[idx:idx + 3] = lib_mount
+                    break
+            pythonpath = '/:/lib:/opt/packages:/robot/tools'
+        additions += ['--setenv','PYTHONPATH',pythonpath,'--setenv','OPENBLAS_NUM_THREADS','1']
         pos=command.index('--');command[pos:pos]=additions
     return command
 
@@ -984,6 +1040,8 @@ class NativeCodexSession:
             timing['elapsed_seconds'] = time.monotonic() - started
             save()
             audit.record('native_call_finished', canonical(timing), {'session': session})
+            if hasattr(audit, 'sync'):
+                audit.sync()
 
     def _run(self, value, session, audit):
         from audit import AuditLog

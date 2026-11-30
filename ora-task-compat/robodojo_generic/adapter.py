@@ -25,20 +25,25 @@ def install(*,correct_table_proxy=False,support_base_contact=False,native_robot=
     # readback cache. Keep the identical native measurement and library binding,
     # but give that child an explicit Test-backed cache as well.
     from ora.environment.backends.robodojo import graphics_compat
+    from backend_isaac import _process_gate_dirs
     def activate(runtime_directory):
         import json,subprocess,sys
-        from pathlib import Path
         _,paths=graphics_compat.installation(runtime_directory)
+        lock_dir,readback_dir=_process_gate_dirs(runtime_directory)
         code="""import json,sys
 from pathlib import Path
 from ora.environment.backends.robodojo import graphics_compat as g
-runtime=Path(sys.argv[1]); cache=runtime/'cache/graphics-readback'; cache.mkdir(parents=True,exist_ok=True)
-gate=g._start_gate(); gate.root=lambda:cache
+runtime=Path(sys.argv[1]); cache=Path(sys.argv[2]); locks=Path(sys.argv[3])
+cache.mkdir(parents=True,exist_ok=True); locks.mkdir(parents=True,exist_ok=True)
+gate=g._start_gate(); orig_gate=gate.gate; orig_cached=gate.cached
+gate.root=lambda:locks
+gate.gate=lambda name,slots,*,timeout_s,directory=None:orig_gate(name,slots,timeout_s=timeout_s,directory=locks if directory in (None,cache) else directory)
+gate.cached=lambda name,inputs,produce,*,timeout_s,directory=None:orig_cached(name,inputs,produce,timeout_s=timeout_s,directory=directory or cache)
 value,provenance=g.cached_readback(runtime)
-value['readback_cache']={'directory':str(cache),'provenance':provenance}
+value['readback_cache']={'directory':str(cache),'lock_directory':str(locks),'provenance':provenance}
 print(json.dumps(value))
 """
-        child=subprocess.run([sys.executable,'-B','-c',code,str(runtime_directory)],capture_output=True,text=True,
+        child=subprocess.run([sys.executable,'-B','-c',code,str(runtime_directory),str(readback_dir),str(lock_dir)],capture_output=True,text=True,
             timeout=graphics_compat.READBACK_TIMEOUT_S)
         if child.returncode:raise graphics_compat.GraphicsCompatibilityError(child.stderr[-4000:])
         value=json.loads(child.stdout.strip().splitlines()[-1]);graphics_compat._configure(paths)
@@ -126,17 +131,28 @@ print(json.dumps(value))
                 obj._stack_body_view=view
             return obj._stack_body_view
         def object_transform(obj,device=None):
-            parent=omni.usd.get_context().get_stage().GetPrimAtPath(obj.prim_path).GetParent()
-            matrix=np.asarray(UsdGeom.Xformable(parent).ComputeLocalToWorldTransform(Usd.TimeCode.Default())).T
-            expected=np.eye(4);expected[:3,3]=np.asarray(obj.env_origin)
-            if not np.allclose(matrix,expected,atol=1e-6):
-                raise RuntimeError('Task local-pose adapter requires a static untranslated env-relative parent')
+            stage=omni.usd.get_context().get_stage()
+            origin_tuple=tuple(float(x) for x in np.asarray(obj.env_origin).reshape(-1)[:3])
+            cache_key=(stage,obj.prim_path,origin_tuple)
+            if getattr(obj,'_verified_static_parent_key',None)!=cache_key:
+                parent=stage.GetPrimAtPath(obj.prim_path).GetParent()
+                matrix=np.asarray(UsdGeom.Xformable(parent).ComputeLocalToWorldTransform(Usd.TimeCode.Default())).T
+                expected=np.eye(4);expected[:3,3]=origin_tuple
+                if not np.allclose(matrix,expected,atol=1e-6):
+                    raise RuntimeError('Task local-pose adapter requires a static untranslated env-relative parent')
+                obj._verified_static_parent_key=cache_key
+                obj._cached_env_origin_tensors={}
             pose=body_view(obj).get_transforms()[0].clone()
             position,quaternion=pose[:3],pose[[6,3,4,5]]
             device=device or (position.device if hasattr(position,'device') else 'cpu')
+            dev_key=str(device)
+            origin_t=obj._cached_env_origin_tensors.get(dev_key)
+            if origin_t is None:
+                origin_t=torch.tensor(origin_tuple,dtype=torch.float32,device=device)
+                obj._cached_env_origin_tensors[dev_key]=origin_t
             position=torch.as_tensor(position,dtype=torch.float32,device=device).reshape(-1)[:3]
             quaternion=torch.as_tensor(quaternion,dtype=torch.float32,device=device).reshape(-1)[:4]
-            return position-torch.tensor(obj.env_origin,dtype=torch.float32,device=device),quaternion,device
+            return position-origin_t,quaternion,device
         RigidObject._get_object_transform=object_transform
         def reset_velocities(obj):
             linear=obj._default_linear_velocity or [0.,0.,0.]
@@ -212,10 +228,11 @@ def install_stability_diagnostic(output_root):
                 'max_rotation_deg':float(ang.max()),'min_z_m':float(P[:,2].min()),
                 'would_fail_rule':bool((np.abs(P-P[0])>.04).any() or ang.max()>30 or P[:,2].min()<self.table_info[0].get('height',.765)-.05)})
         import private_marker
+        from formal_io import save
         # v0.4.37 (user 2026-11-16): tasks listed in launch_formal.NO_SETTLE_GATE_TASKS start even when the original check says the
         # layout did not come to rest; the measured result is kept in the diagnostic and the run starts with the objects as they are.
         accepted=bool(ACCEPT_UNSETTLED_LAYOUT) and not (result[0] and 0 not in result[1])
-        (output_root/'layout-stability-diagnostic.json').write_text(json.dumps(private_marker.tag({'result':str(result),'accepted_although_not_settled':accepted,'table_info':str(self.table_info[0]),'actors':rows},'layout_stability'),indent=1))
+        save(output_root/'layout-stability-diagnostic.json',private_marker.tag({'result':str(result),'accepted_although_not_settled':accepted,'table_info':str(self.table_info[0]),'actors':rows},'layout_stability'))
         if accepted:
             # the original check also marks the episode as failed and ended (layout_manager.py: env.success False, env.end_flag True)
             env.success[0]=True;env.end_flag[0]=False

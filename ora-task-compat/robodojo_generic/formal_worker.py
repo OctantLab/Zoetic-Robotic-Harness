@@ -146,7 +146,10 @@ def main():
                     clock.asked();asked.append(turn)   # v0.4.32 (Codex review F05): started, whether or not a reply comes back
                     future=pool.submit(policy_call,run,publisher,tools,turn,feedback,args.mode=='smoke',context,conversation)
                     progress('waiting_for_cli',turn)
-                    while not future.done():session.backend.idle_pump(None);time.sleep(.05)
+                    _headless=bool(session.config.get('headless',True))
+                    while not future.done():
+                        if not _headless:session.backend.idle_pump(None)
+                        time.sleep(.05)
                     response=future.result();calls.append(response['message'])
                     waited,own=clock.answered()
                     waits.append({'round':turn,'physics_delta':session.backend.physics_step()-before,'periodic_frames':recorder.count-captures,
@@ -320,21 +323,14 @@ def main():
                     except Exception:save(run/'experience-records-status.json',{'built':False,'error':traceback.format_exc()[-1500:],**attempts})
                 except Exception:pass
         if session:
-            # Kit can hang in extension teardown after evidence is flushed.
-            # Bound teardown only; never interrupt an in-flight model call.
-            import threading
-            def shutdown_deadline():
-                # v0.4.35: this used to say experiment_completed_before_teardown True for every run, also one that ended on an error.
-                save(run/'shutdown-status.json',{'state':'process_exit_after_teardown_deadline','seconds':45,
-                    'evidence_flushed':True,'experiment_completed_before_teardown':not report.get('error'),
-                    'termination':report.get('termination')})
-                os._exit(code)
-            timer=threading.Timer(45,shutdown_deadline);timer.daemon=True;timer.start()
             try:
                 import backend_isaac as _bi;(_host_backend or _bi.IsaacHostPrivate(session)).close_diagnostics()
-                session.close()
             except BaseException:traceback.print_exc()
-            finally:timer.cancel()
+            # Kit/omni.syntheticdata.plugin can deadlock the C++ GIL on session.close(); exit via os._exit(code) after
+            # all recorder/diagnostics/ledger/experience records are flushed above.
+            save(run/'shutdown-status.json',{'state':'process_exit_fast_teardown','seconds':0,
+                'evidence_flushed':True,'experiment_completed_before_teardown':not report.get('error'),
+                'termination':report.get('termination')})
     return code
 
 

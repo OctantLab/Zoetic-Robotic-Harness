@@ -10,15 +10,35 @@ pick-and-place for several objects).
 
 Every program, each call it made and each result are saved under the run's `program-runs/`.
 """
+from contextlib import nullcontext
 import json
 import os
 import select
+import selectors
 import subprocess
 import time
 import uuid
 from pathlib import Path
 
 from prompt_mode import guide
+
+
+def _atomic_write_text(path, text, *, mode=0o644):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name('.' + path.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -39,7 +59,13 @@ sys.stdin = open(os.devnull); sys.stdout = open(os.devnull, 'w'); sys.stderr = s
 for _name, _value in (('RLIMIT_AS', 1 << 30), ('RLIMIT_CPU', 120), ('RLIMIT_NPROC', 0), ('RLIMIT_FSIZE', 0)):
     try: resource.setrlimit(getattr(resource, _name), (_value, _value))
     except Exception: pass
-def _send(obj): os.write(_out, (json.dumps(obj, allow_nan=False, default=str) + '\n').encode())
+if os.path.isfile('/lib/skills.py') and '/lib' not in sys.path:
+    sys.path.insert(0, '/lib')
+def _send(obj):
+    view = memoryview((json.dumps(obj, allow_nan=False, default=str) + '\n').encode())
+    while view:
+        written = os.write(_out, view)
+        view = view[written:]
 _job = json.loads(_in.readline()); _logs = []
 def log(*parts):
     _logs.append(' '.join(str(p) for p in parts)[:400])
@@ -106,23 +132,35 @@ def definitions(definition):
                         'max_tool_calls': {'type': 'integer', 'minimum': 1, 'maximum': MAX_CALLS}}, ['purpose', 'source'])]
 
 
-def notes():
+def notes(atomic=False):
+    composite_clause = ('' if atomic else
+                        ', composite tools (grasp_and_verify, carry_to, place_and_release) report reached / grip_state / gripper_opened at top level')
     return ('run_program lets you send a whole closed-loop sequence in one round. '
             + guide('Typical pattern: r = call("move_pose", {...}); st = status(r); if not st["ok"]: stop and report st. ',
                     'Syntax: r = call("move_pose", {...}); st = status(r). ')
             + 'status(r) reads any tool result the same way '
             '(ok, execution_status, failure_code, action_state, reached, grip_state, gripper_opened, retreated, remaining_m ...): primitive tools nest their outcome under '
-            'action_result.result (an action the execution layer refused has no result there, only action_result.state "failed" and an error code; status reads that as not ok), composite tools (grasp_and_verify, carry_to, place_and_release) report reached / grip_state / gripper_opened at '
-            'top level, and a repeated identical gripper command returns no_op with no action_result. A missing field reads as an empty value, not an error. '
+            'action_result.result (an action the execution layer refused has no result there, only action_result.state "failed" and an error code; status reads that as not ok)'
+            + composite_clause
+            + ', and a repeated identical gripper command returns no_op with no action_result. A missing field reads as an empty value, not an error. '
             + guide('Read the measured state from the result (action_result.result.after.<arm>.pose_xyz_xyzw, gripper_finger_qpos) rather than '
                     'assuming the command was met. Keep programs short and put the numbers you need into `result`; long open-loop scripts that '
                     'ignore failures waste the simulation tick budget.',
                     'The measured state after an action is under action_result.result.after.<arm> (pose_xyz_xyzw, gripper_finger_qpos).'))
 
 
-def sandbox_command(runner_path):
+def sandbox_command(runner_path, skills_path=None):
     cmd = ['bwrap', '--die-with-parent', '--unshare-all', '--new-session', '--cap-drop', 'ALL', '--clearenv']
     for path in ('/usr', '/lib', '/lib64'):
+        if path == '/lib' and skills_path is not None:
+            sp = Path(skills_path)
+            if sp.is_file() and not sp.is_symlink():
+                cmd += ['--tmpfs', '/lib']
+                for sub in ('x86_64-linux-gnu', 'locale', 'terminfo'):
+                    if (Path('/usr/lib') / sub).exists():
+                        cmd += ['--symlink', f'/usr/lib/{sub}', f'/lib/{sub}']
+                cmd += ['--ro-bind', str(sp.resolve()), '/lib/skills.py', '--remount-ro', '/lib']
+                continue
         if Path(path).exists(): cmd += ['--ro-bind', path, path]
     cmd += ['--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/etc']
     if Path('/etc/ld.so.cache').exists(): cmd += ['--ro-bind', '/etc/ld.so.cache', '/etc/ld.so.cache']
@@ -152,23 +190,54 @@ def _read_line(proc, timeout):
 
 
 def _write_line(proc, payload, timeout, pump=None):
-    """Send one protocol line to the sandbox within ``timeout`` seconds; False when the program does not take it.
+    """Send one protocol line to the sandbox within ``timeout`` seconds while concurrently draining stdout.
 
-    v0.4.22 (Codex review B1): the host used a blocking write. A program that asked for a tool and then did not read
-    the answer left the host stuck in that write once the answer was larger than the pipe (64 KiB), and none of the
-    compute, wall or stop limits could act. Now the pipe is non-blocking and the write has its own deadline."""
-    data = memoryview((payload + '\n').encode()); fd = proc.stdin.fileno(); deadline = time.monotonic() + timeout
-    os.set_blocking(fd, False)
-    while data:
-        left = deadline - time.monotonic()
-        if left <= 0: return False
-        _, ready, _ = select.select([], [fd], [], min(left, .5))
-        if pump: pump()
-        if not ready:
-            if proc.poll() is not None: raise BrokenPipeError('program exited')
-            continue
-        try: data = data[os.write(fd, data):]
-        except BlockingIOError: continue
+    Uses ``selectors.DefaultSelector`` across stdin (write) and stdout (read) so payloads >64 KiB cannot
+    deadlock against concurrent child pipe writes."""
+    data = memoryview((payload + '\n').encode())
+    in_fd = proc.stdin.fileno()
+    os.set_blocking(in_fd, False)
+    out_fd = proc.stdout.fileno() if getattr(proc, 'stdout', None) is not None else None
+    if out_fd is not None:
+        os.set_blocking(out_fd, False)
+        if not hasattr(proc, '_program_buffer'):
+            proc._program_buffer = bytearray()
+    selector = selectors.DefaultSelector()
+    selector.register(in_fd, selectors.EVENT_WRITE, 'in')
+    if out_fd is not None:
+        selector.register(out_fd, selectors.EVENT_READ, 'out')
+    deadline = time.monotonic() + timeout
+    try:
+        while data:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            events = selector.select(timeout=min(left, .5))
+            if pump:
+                pump()
+            if not events:
+                if proc.poll() is not None:
+                    raise BrokenPipeError('program exited')
+                continue
+            for key, _ in events:
+                if key.data == 'out':
+                    try:
+                        chunk = os.read(out_fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        selector.unregister(out_fd)
+                    else:
+                        if len(proc._program_buffer) < (8 << 20):
+                            proc._program_buffer.extend(chunk)
+                else:
+                    try:
+                        written = os.write(in_fd, data)
+                        data = data[written:]
+                    except BlockingIOError:
+                        continue
+    finally:
+        selector.close()
     return True
 
 
@@ -244,70 +313,78 @@ def run_program(tools, arguments, pump=None):
     limit = int(min(MAX_CALLS, arguments.get('max_tool_calls', MAX_CALLS)))
     run = tools.run; identifier = uuid.uuid4().hex[:12]
     folder = run / 'program-runs' / identifier; folder.mkdir(parents=True, mode=0o700)
-    runner = folder / 'runner.py'; runner.write_text(RUNNER); (folder / 'source.py').write_text(source)
-    command = sandbox_command(runner)
-    (folder / 'launch.json').write_text(json.dumps({'command': command, 'purpose': arguments.get('purpose'), 'max_tool_calls': limit}, indent=1))
+    runner = folder / 'runner.py'
+    _atomic_write_text(runner, RUNNER)
+    _atomic_write_text(folder / 'source.py', source)
+    pub_root = getattr(getattr(tools, 'publisher', None), 'public', None)
+    skills_path = (Path(pub_root) / 'lib' / 'skills.py') if pub_root is not None else None
+    if skills_path is not None and (not skills_path.is_file() or skills_path.is_symlink()):
+        skills_path = None
+    command = sandbox_command(runner, skills_path=skills_path)
+    _atomic_write_text(folder / 'launch.json', json.dumps({'command': command, 'purpose': arguments.get('purpose'), 'max_tool_calls': limit}, indent=1))
     allowed = {d['name'] for d in tools.definitions()} - set(BLOCKED)
     started = time.monotonic(); calls = []; termination = None; final = {}; host_stop = None; stop_ignored = False
     clock0 = tools.session.backend.physics_step()
     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
     proc._program_buffer = bytearray()
     composite = getattr(tools, 'composite', None)
+    lazy = tools.lazy_publish() if hasattr(tools, 'lazy_publish') else nullcontext()
     try:
-        if not _write_line(proc, json.dumps({'source': source}), THINK_TIMEOUT_S, pump): termination = 'program_not_reading'
-        while termination is None:
-            line = _read_line(proc, THINK_TIMEOUT_S)
-            if pump: pump()
-            if line is None:
-                termination = 'program_exited_without_result' if proc.poll() is not None else 'compute_timeout'; break
-            try: message = json.loads(line)
-            except ValueError: termination = 'protocol_error'; break
-            # v0.4.23 (Codex review 4): a line that is valid JSON but not an object (a list, a number) raised AttributeError
-            # here and the program record was never written.
-            if not isinstance(message, dict): termination = 'protocol_error'; break
-            if message.get('done'):
-                final = message; termination = 'error' if message.get('error') else ('stopped' if message.get('stopped') else 'completed')
-                # The total time limit also applies to the program's own last stretch: a result that arrives after it is
-                # kept but the program is not reported as completed.
-                if termination == 'completed' and time.monotonic() - started > WALL_LIMIT_S: host_stop = 'wall_limit'; termination = 'stopped'
-                break
-            name = str(message.get('call')); args = message.get('arguments')
-            stop = None
-            if len(calls) >= limit: stop = 'tool_call_limit'
-            elif time.monotonic() - started > WALL_LIMIT_S: stop = 'wall_limit'
-            elif tools.session.is_terminal: stop = 'episode_terminal'
-            if stop:
-                # v0.4.21: the host's stop is final. Until v0.4.20 the loop went on reading, so a program that caught the
-                # exception raised by call() could keep asking (each request getting a fresh compute timeout) and end as
-                # "completed". Now: tell it once, wait a bounded moment for its result and log, then end and kill it.
-                host_stop = stop
-                told = _write_line(proc, json.dumps({'stop': stop}), STOP_GRACE_S)
-                line = _read_line(proc, STOP_GRACE_S) if told else None
-                try: message = json.loads(line) if line else {}
-                except ValueError: message = {}
-                if not isinstance(message, dict): message = {}
-                if message.get('done'): final = message
-                else: stop_ignored = True
-                termination = 'stopped'; break
-            t0 = time.monotonic(); tick0 = tools.session.backend.physics_step()
-            if name not in allowed or not isinstance(args, dict):
-                value = {'success': False, 'error': 'tool_refused', 'code': 'tool_not_available_in_program' if name not in allowed else 'arguments_not_object',
-                         'physics_advanced': False}
-            else:
-                if composite is not None: composite.interrupt_round = None  # the program decides what to do after a failed step
-                try: value = tools.invoke(name, args)
-                except Exception as exc:
-                    value = {'success': False, 'error': 'tool_refused; check schema, approved paths and current observation',
-                             'code': str(getattr(exc, 'code', type(exc).__name__)), 'field': str(getattr(exc, 'field', '')),
-                             'physics_advanced': bool(tools.session.backend.physics_step() - tick0)}
-            calls.append({'name': name, 'arguments': args, 'result': value, 'wall_s': round(time.monotonic() - t0, 3),
-                          'physics_steps': tools.session.backend.physics_step() - tick0})
-            if pump: pump()
-            try: payload = json.dumps({'result': value}, allow_nan=False, default=str)
-            except ValueError: payload = json.dumps({'result': {'success': False, 'error': 'result_not_serialisable'}})
-            if not _write_line(proc, payload, THINK_TIMEOUT_S, pump):
-                # The tool ran and its result is in the record, but the program did not read it in time.
-                termination = 'program_not_reading'; break
+        with lazy:
+            if not _write_line(proc, json.dumps({'source': source}), THINK_TIMEOUT_S, pump): termination = 'program_not_reading'
+            while termination is None:
+                line = _read_line(proc, THINK_TIMEOUT_S)
+                if pump: pump()
+                if line is None:
+                    termination = 'program_exited_without_result' if proc.poll() is not None else 'compute_timeout'; break
+                try: message = json.loads(line)
+                except ValueError: termination = 'protocol_error'; break
+                # v0.4.23 (Codex review 4): a line that is valid JSON but not an object (a list, a number) raised AttributeError
+                # here and the program record was never written.
+                if not isinstance(message, dict): termination = 'protocol_error'; break
+                if message.get('done'):
+                    final = message; termination = 'error' if message.get('error') else ('stopped' if message.get('stopped') else 'completed')
+                    # The total time limit also applies to the program's own last stretch: a result that arrives after it is
+                    # kept but the program is not reported as completed.
+                    if termination == 'completed' and time.monotonic() - started > WALL_LIMIT_S: host_stop = 'wall_limit'; termination = 'stopped'
+                    break
+                name = str(message.get('call')); args = message.get('arguments')
+                stop = None
+                if len(calls) >= limit: stop = 'tool_call_limit'
+                elif time.monotonic() - started > WALL_LIMIT_S: stop = 'wall_limit'
+                elif tools.session.is_terminal: stop = 'episode_terminal'
+                if stop:
+                    # v0.4.21: the host's stop is final. Until v0.4.20 the loop went on reading, so a program that caught the
+                    # exception raised by call() could keep asking (each request getting a fresh compute timeout) and end as
+                    # "completed". Now: tell it once, wait a bounded moment for its result and log, then end and kill it.
+                    host_stop = stop
+                    told = _write_line(proc, json.dumps({'stop': stop}), STOP_GRACE_S)
+                    line = _read_line(proc, STOP_GRACE_S) if told else None
+                    try: message = json.loads(line) if line else {}
+                    except ValueError: message = {}
+                    if not isinstance(message, dict): message = {}
+                    if message.get('done'): final = message
+                    else: stop_ignored = True
+                    termination = 'stopped'; break
+                t0 = time.monotonic(); tick0 = tools.session.backend.physics_step()
+                if name not in allowed or not isinstance(args, dict):
+                    value = {'success': False, 'error': 'tool_refused', 'code': 'tool_not_available_in_program' if name not in allowed else 'arguments_not_object',
+                             'physics_advanced': False}
+                else:
+                    if composite is not None: composite.interrupt_round = None  # the program decides what to do after a failed step
+                    try: value = tools.invoke(name, args)
+                    except Exception as exc:
+                        value = {'success': False, 'error': 'tool_refused; check schema, approved paths and current observation',
+                                 'code': str(getattr(exc, 'code', type(exc).__name__)), 'field': str(getattr(exc, 'field', '')),
+                                 'physics_advanced': bool(tools.session.backend.physics_step() - tick0)}
+                calls.append({'name': name, 'arguments': args, 'result': value, 'wall_s': round(time.monotonic() - t0, 3),
+                              'physics_steps': tools.session.backend.physics_step() - tick0})
+                if pump: pump()
+                try: payload = json.dumps({'result': value}, allow_nan=False, default=str)
+                except ValueError: payload = json.dumps({'result': {'success': False, 'error': 'result_not_serialisable'}})
+                if not _write_line(proc, payload, THINK_TIMEOUT_S, pump):
+                    # The tool ran and its result is in the record, but the program did not read it in time.
+                    termination = 'program_not_reading'; break
     except BrokenPipeError:
         termination = termination or 'program_exited_without_result'
     finally:
@@ -327,6 +404,6 @@ def run_program(tools, arguments, pump=None):
            'physics_advanced': tools.session.backend.physics_step() != clock0,
            'note': 'each call went through the same tool entry as your own calls; per-call results are not repeated here beyond status lines',
            'observation_id': tools.publisher.current.get('observation_id')}
-    (folder / 'record.json').write_text(json.dumps({'arguments': {k: v for k, v in arguments.items() if k != 'source'}, 'calls': calls,
-                                                      'final': final, 'returned': out}, indent=1, default=str))
+    _atomic_write_text(folder / 'record.json', json.dumps({'arguments': {k: v for k, v in arguments.items() if k != 'source'}, 'calls': calls,
+                                                           'final': final, 'returned': out}, indent=1, default=str))
     return out

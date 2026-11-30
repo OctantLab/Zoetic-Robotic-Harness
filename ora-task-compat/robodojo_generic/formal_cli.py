@@ -9,31 +9,46 @@ import uuid
 from formal_io import ROOT,HERE,save,sha
 
 
+_SHA_CACHE={}
+
+
+def _cached_sha(path):
+    p=Path(path);st=p.stat();key=(str(p),st.st_mtime_ns,st.st_size)
+    digest=_SHA_CACHE.get(key)
+    if digest is None:
+        digest=sha(p);_SHA_CACHE[key]=digest
+    return digest
+
+
 def initialize_imports():
-    for p in (ROOT/'work/b601-vision-control',ROOT/'work/ora-codex-cli/runtime'):
-        if str(p) not in sys.path:sys.path.insert(0,str(p))
+    runtime=str(ROOT/'work/ora-codex-cli/runtime')
+    if runtime not in sys.path:sys.path.insert(0,runtime)
 
 
 def fingerprint(robot=None):
-    """Source/binary hashes for admission proofs. robot=None keeps the v0.2 set (everything);
+    """Source/binary hashes for admission proofs. robot=None keeps the all-robot set;
     a robot id leaves out the other robots' asset bundles so their edits do not invalidate it."""
+    import xml.etree.ElementTree as ET
     paths=list(HERE.glob('*.py'))+list(HERE.glob('*.txt'))+list((HERE/'robots').glob('*.json'))+[HERE/'robot_refined/finger-spheres.json',HERE/'robot_refined/link-spheres.json']
     for folder in ('work/ora-codex-cli/runtime','work/ora-b601-pickup'):
         paths.extend((ROOT/folder).glob('*.py'))
     paths.extend((ROOT/'ORA/ora').rglob('*.py'))
     paths.extend(p for p in (ROOT/'ORA/ora/policy/tool_surfaces').rglob('*') if p.is_file())
-    paths += [ROOT/'work/b601-vision-control'/n for n in ('run_access.py','executor.py')]
+    paths += [ROOT/'work/isaac_storage.py']
+    paths += [ROOT/'work/ora-codex-cli/runtime'/n for n in ('run_access.py','executor.py','audit.py')]
     if robot in (None,'b601'):
         paths.extend(HERE / name for name in ('egg_contact_profile.json', 'egg_tray_contact_profile.json'))
-        import xml.etree.ElementTree as ET
+        paths.append(ROOT/'ORA/ora/extensions/b601/descriptor.json')
         paths.extend(Path(m.attrib['filename']).resolve() for m in ET.parse(ROOT/'work/ora-b601-pickup/robot/robot.urdf').findall('.//mesh'))
         paths += [ROOT/'work/ora-b601-pickup/robot'/n for n in ('robot.urdf','b601-flat-v1.usdc','curobo.yml')]
     if robot in (None,'arx_x5'):
         x5=ROOT/'ora-runtime/robodojo-runtime/assets/Assets/Robots/x5'
+        paths.append(ROOT/'ORA/ora/policy/embodiments/arx-x5/descriptor-public-geometry-v5.json')
+        paths.extend((x5/m.attrib['filename']).resolve() for m in ET.parse(x5/'X5A.urdf').findall('.//mesh'))
         paths += [x5/n for n in ('X5A.urdf','robot_config.yml','curobo.yml')]
     paths += [Path('/usr/lib/chatgpt/resources/codex'),Path('/usr/bin/bwrap'),
               ROOT/'work/ora-codex-cli/runtime/model_catalog.json']
-    return {str(p):sha(p) for p in sorted(set(paths))}
+    return {str(p):_cached_sha(p) for p in sorted(set(paths))}
 
 
 FINGERPRINT_FORMAT=2
@@ -113,7 +128,7 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
             'previous_limit_bytes':4*1024**3,'changed':'2026-11-05 user decision A','scope':'generic harness only'})
     delays=(30,60,120,180,300,300,300,300)
     memory_retries=0;start_retries=0
-    import budget
+    import budget,memory_modes
     # v0.4.21: the prompt of a continued conversation leaves out the tool list and the digest of earlier rounds. When a
     # failed attempt costs the conversation itself (no copy to roll back to), the retry starts a new conversation and must
     # be sent the full input again, with the notice that the conversation was restarted. rebuild() returns that input.
@@ -123,52 +138,77 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
         system2,prompt2,images2=rebuild()
         return dict(job,system=system2,prompt=prompt2,images=[{'mime_type':'image/jpeg' if p.suffix=='.jpg' else 'image/png',
             'data_b64':base64.b64encode(p.read_bytes()).decode(),'label':p.name} for p in images2]),True
-    for attempt in range(len(delays)+4):
-        started=_time.time()
-        try:
-            # Single-run memory (memory_modes.Conversation): the call continues this run's CLI conversation. A voided or
-            # failed attempt is rolled back to the state after the last finished round before the retry.
-            if conversation is not None:job=dict(job,conversation=conversation.request())
-            try:result=NativeCodexSession(run/'private-cli-audit',run_root=public).run(job)
-            except BaseException:
-                if conversation is not None:conversation.restore()
-                raise
-            if conversation is not None:conversation.update(result.message,round_index);conversation.sanitize();conversation.checkpoint()
-            return {'output':result.output,'message':result.message}
-        except NativeError as exc:
-            # The 4 GiB CLI process-tree limit is kept; an over-limit analysis
-            # voids that call and the same round is retried with a notice.
-            job,resent=resend_in_full(job)
-            if resent:built_for_continued=False
-            if 'native_physical_memory_limit' in str(exc) and memory_retries<2:
-                memory_retries+=1
-                with (run/'model-memory-limit-retries.jsonl').open('a') as f:
-                    f.write(_json.dumps({'retry':memory_retries,'failed_at':_time.time(),'attempt_seconds':_time.time()-started,
-                        'limit':'8 GiB CLI tree RSS or host MemAvailable < 4 GiB'})+'\n')
-                budget.credit(_time.time()-started,'cli_attempt_voided_by_memory_guard')
-                _notice='\nNOTICE: your previous CLI analysis in this round was stopped by the CLI memory guard (CLI over 8 GiB, or host memory ran low) and its results were discarded. Keep CLI processing within memory (for example downsample depth or process in chunks).'
-                # In a continuous conversation the system text must stay the same in every round (it is the cached start of
-                # the conversation), so the notice goes into the prompt instead.
-                job=dict(job,episode_id=uuid.uuid4().hex,**({'system':job['system']+_notice} if conversation is None else {'prompt':job['prompt']+_notice}))
-                continue
-            events=sorted((public/'history').glob('native-*-cli-events.jsonl'),key=lambda p:p.stat().st_mtime)
-            text=events[-1].read_text(errors='replace')[-4000:] if events else ''
-            if 'at capacity' not in text:
-                # A CLI start/transport failure is retried once with a fresh session; the failed attempt is not the policy's time.
-                if start_retries>=1:raise
-                start_retries+=1
-                with (run/'model-cli-failure-retries.jsonl').open('a') as f:
-                    f.write(_json.dumps({'retry':start_retries,'failed_at':_time.time(),'attempt_seconds':_time.time()-started,'error':str(exc)[:200]})+'\n')
-                budget.credit(_time.time()-started,'cli_attempt_failed_and_retried')
-                job=dict(job,episode_id=uuid.uuid4().hex)
-                continue
-            if attempt>=len(delays):raise
-            with (run/'model-capacity-retries.jsonl').open('a') as f:
-                f.write(_json.dumps({'attempt':attempt+1,'failed_at':_time.time(),'attempt_seconds':_time.time()-started,
-                    'wait_s':delays[min(attempt,len(delays)-1)],'model':job['model'],'effort':job['reasoning_effort'],'service_tier':job.get('service_tier'),
-                    'events_file':events[-1].name,'reason':'provider reported selected model at capacity'})+'\n')
-            budget.credit(_time.time()-started+delays[min(attempt,len(delays)-1)],'provider_at_capacity_backoff')
-            _time.sleep(delays[min(attempt,len(delays)-1)])
+    def _attempt_budget_exhausted(before_audits,new_events,exc):
+        if 'session_budget_exhausted' in str(exc):return True
+        audit_dir=run/'private-cli-audit'
+        if audit_dir.is_dir():
+            for sess_dir in sorted(set(audit_dir.iterdir())-before_audits):
+                ev_path=sess_dir/'events.jsonl'
+                if not ev_path.is_file():continue
+                for line in ev_path.read_text(errors='replace').splitlines():
+                    try:ev=json.loads(line)
+                    except ValueError:continue
+                    if ev.get('kind')=='native_gateway_denied':
+                        blob=sess_dir/'blobs'/ev.get('blob',{}).get('sha256','')
+                        if blob.is_file() and 'session_budget_exhausted' in blob.read_text(errors='replace'):return True
+        return any('session_request_limit' in p.read_text(errors='replace')[-4000:] for p in new_events)
+    with memory_modes.WorkspaceSnapshot(run,public) as ws_snapshot:
+        for attempt in range(len(delays)+4):
+            started=_time.monotonic()
+            hist_dir=public/'history';audit_dir=run/'private-cli-audit'
+            before_events={p:p.stat().st_mtime_ns for p in hist_dir.glob('native-*-cli-events.jsonl')} if hist_dir.is_dir() else {}
+            before_audits=set(audit_dir.iterdir()) if audit_dir.is_dir() else set()
+            try:
+                # Single-run memory (memory_modes.Conversation): the call continues this run's CLI conversation. A voided or
+                # failed attempt is rolled back to the state after the last finished round before the retry.
+                if conversation is not None:job=dict(job,conversation=conversation.request())
+                try:result=NativeCodexSession(audit_dir,run_root=public).run(job)
+                except BaseException:
+                    ws_snapshot.restore()
+                    if conversation is not None:conversation.restore()
+                    raise
+                if conversation is not None:conversation.update(result.message,round_index);conversation.sanitize();conversation.checkpoint()
+                return {'output':result.output,'message':result.message}
+            except NativeError as exc:
+                # The CLI process-tree limit is kept; an over-limit analysis voids that call and rolls back /work and /memory,
+                # retrying up to 2 times without crediting back thinking time.
+                job,resent=resend_in_full(job)
+                if resent:built_for_continued=False
+                if 'native_physical_memory_limit' in str(exc):
+                    if memory_retries>=2:raise
+                    memory_retries+=1
+                    with (run/'model-memory-limit-retries.jsonl').open('a') as f:
+                        f.write(_json.dumps({'retry':memory_retries,'failed_at':_time.time(),'attempt_seconds':_time.monotonic()-started,
+                            'limit':'8 GiB CLI tree RSS or host MemAvailable < 4 GiB'})+'\n')
+                    _notice='\nNOTICE: your previous CLI analysis in this round was stopped by the CLI memory guard (CLI over 8 GiB, or host memory ran low) and its results (/work, /memory) were discarded. Keep CLI processing within memory (for example downsample depth or process in chunks).'
+                    # In a continuous conversation the system text must stay the same in every round (it is the cached start of
+                    # the conversation), so the notice goes into the prompt instead.
+                    job=dict(job,episode_id=uuid.uuid4().hex,**({'system':job['system']+_notice} if conversation is None else {'prompt':job['prompt']+_notice}))
+                    continue
+                after_events=sorted(hist_dir.glob('native-*-cli-events.jsonl'),key=lambda p:p.stat().st_mtime) if hist_dir.is_dir() else []
+                new_events=[p for p in after_events if before_events.get(p)!=p.stat().st_mtime_ns]
+                cap_event=next((p for p in reversed(new_events) if 'at capacity' in p.read_text(errors='replace')[-4000:]),None)
+                if cap_event is None:
+                    exhausted=_attempt_budget_exhausted(before_audits,new_events,exc)
+                    if start_retries>=1:raise
+                    start_retries+=1
+                    attempt_s=_time.monotonic()-started
+                    entry={'retry':start_retries,'failed_at':_time.time(),'attempt_seconds':attempt_s,'error':str(exc)[:200]}
+                    if exhausted:entry['reason']='session_budget_exhausted'
+                    with (run/'model-cli-failure-retries.jsonl').open('a') as f:
+                        f.write(_json.dumps(entry)+'\n')
+                    if not exhausted:
+                        budget.credit(attempt_s,'cli_attempt_failed_and_retried')
+                    job=dict(job,episode_id=uuid.uuid4().hex)
+                    continue
+                if attempt>=len(delays):raise
+                wait_s=delays[min(attempt,len(delays)-1)]
+                with (run/'model-capacity-retries.jsonl').open('a') as f:
+                    f.write(_json.dumps({'attempt':attempt+1,'failed_at':_time.time(),'attempt_seconds':_time.monotonic()-started,
+                        'wait_s':wait_s,'model':job['model'],'effort':job['reasoning_effort'],'service_tier':job.get('service_tier'),
+                        'events_file':cap_event.name,'reason':'provider reported selected model at capacity'})+'\n')
+                _time.sleep(wait_s)
+                budget.credit(_time.monotonic()-started,'provider_at_capacity_backoff')
 
 
 def todos_note():
@@ -182,8 +222,10 @@ def todos_note():
     'hole and slot positions and clearances, and the task definition to know exactly what the end state must satisfy.'))
 
 
-def line_motion_note():
+def line_motion_note(atomic=False):
   from prompt_mode import guide
+  composite_clause=('carry_to, the lift in grasp_and_verify and the first part of the descent in place_and_release are each one such straight move at reduced speed. '
+                    if not atomic else '')
   return ('Single-arm move_pose / move_to / rotate_wrist / rotate_pitch move the controlled frame on a straight line from the current pose to the target '
     '(orientation turns at a constant rate along the way), so the hand never swings below or beside that segment. The result carries line_motion: '
     'planned_fraction (how much of the segment has a continuous arm configuration), blocked (what stops the rest: joint_branch_change names the joint '
@@ -193,7 +235,7 @@ def line_motion_note():
     +'. line_blocked:<reason> means nothing moved. '
     'With open jaws a blocked segment is retried with the gripper turned 180 degrees about its approach axis (same jaw line, path "turned_180"); the reported '
     'orientation then differs from your request by that half turn. controller_stalled means the arm stopped moving before the end of the segment (contact or load). '
-    'carry_to, the lift in grasp_and_verify and the first part of the descent in place_and_release are each one such straight move at reduced speed. '
+    +composite_clause+
     'This screen covers the robot only (itself and the other arm): nothing checks the table, scene objects or a held object for you'
     +guide(', so choose segments that are clear')+'.')
 
@@ -270,12 +312,16 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
     if tools.session.config.get('grasp_journal'):system+='\n'+manual('GRASP_JOURNAL_MANUAL.txt')
     if tools.session.config.get('spatial_guidance'):
         import spatial_guidance;system+='\n'+spatial_guidance.for_tools(tools)   # v0.4.40: --spatial-guidance
+    skill_mode=getattr(tools,'skill_mode',None) or tools.session.config.get('skill_mode') or 'legacy_composite'
+    is_atomic=skill_mode=='atomic'
     if tools.toolset=='composite':
-        import composite_tools;system+='\n'+composite_tools.notes({d['name'] for d in tools.definitions()},line=bool(tools.session.config.get('line_motion')))
+        import composite_tools;system+='\n'+composite_tools.notes({d['name'] for d in tools.definitions()},line=bool(tools.session.config.get('line_motion')),atomic=is_atomic)
         if tools.session.config.get('line_motion'):
-            system+='\n'+line_motion_note()
+            system+='\n'+line_motion_note(atomic=is_atomic)
         if tools.session.config.get('program_tool'):
-            import program_tools;system+='\n'+program_tools.notes()
+            import program_tools;system+='\n'+program_tools.notes(atomic=is_atomic)
+        if is_atomic:
+            system+='\nRead-only Python helper functions for closed-loop atomic motions are mounted at /lib/skills.py (inspectable in the sandbox and importable inside run_program).'
         # Measured characteristics of this robot (sensor statistics and their validity range only; v0.3.1).
         if tools.profile.get('calibration_notes'):system+='\n'+' '.join(tools.profile['calibration_notes'])
     import limits;system+='\n'+limits.sentence(tools.session)

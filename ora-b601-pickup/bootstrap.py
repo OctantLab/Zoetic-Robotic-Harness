@@ -47,6 +47,8 @@ def bind_process_paths(runtime_directory: Path) -> dict[str, str]:
 KIT_INIT_GATE_TIMEOUT_S = 300
 #: nvidia-smi answered in 6-13 s on a loaded simulator host (2026-10-07); 15 s failed starts.
 NVIDIA_SMI_TIMEOUT_S = 60
+#: Retain live Kit/AppLauncher handles so Python GC never finalizes them and deadlocks omni.syntheticdata.plugin unload.
+_PINNED_KIT_REFS: list[tuple[Any, Any]] = []
 
 
 def nvidia_smi(arguments: list[str]) -> str:
@@ -124,7 +126,7 @@ def build_environment(config: Mapping[str, Any], *, wrap_task_class=None) -> tup
     if not experience.is_file():
         raise RobodojoError("the pinned IsaacLab default experience is missing")
     launcher = AppLauncher(
-        headless=bool(config.get("headless",False)), enable_cameras=True, fast_shutdown=False, device=str(config.get("physics_device", "cuda:0")),
+        headless=bool(config.get("headless",False)), enable_cameras=True, fast_shutdown=True, device=str(config.get("physics_device", "cuda:0")),
         experience=str(experience),
         kit_args=(f"--/renderer/activeGpu={int(config.get('renderer_gpu', 0))} --/renderer/multiGpu/enabled=false "
                   f"--/renderer/multiGpu/maxGpuCount=1 --/renderer/activeCudaGpus=0 --/renderer/useCudaDeviceOrder=true "
@@ -132,6 +134,7 @@ def build_environment(config: Mapping[str, Any], *, wrap_task_class=None) -> tup
                   f"--/log/file={startup_log} --portable-root {runtime_directory / 'kit'} {crash_report_args}"),
     )
     app = launcher.app
+    _PINNED_KIT_REFS.append((launcher, app))
     try:
         import hashlib
         import carb.settings
@@ -216,6 +219,9 @@ def build_environment(config: Mapping[str, Any], *, wrap_task_class=None) -> tup
         device_binding["startup_log_prefix"] = {"path": prefix_path.name,
                                                 "sha256": hashlib.sha256(log_prefix).hexdigest()}
         manifest["device_binding"] = device_binding
+        # Suppress runtime PhysX warning floods and per-line stream flushes after preserving the startup device table.
+        settings.set_string("/log/channels/omni.physx.plugin/level", "Error")
+        settings.set_bool("/log/flushStandardStreamOutput", False)
         # Upstream exposes this module flag; XDG_CACHE_HOME does not redirect it.
         # Set it before importing task modules that construct CuRobo objects.
         import curobo._src.runtime as curobo_runtime

@@ -108,10 +108,13 @@ def restore_declared_mounts(environment, output_root):
         raise RuntimeError('Expected two B601 wrist sensor rigs')
     original_render = environment.render
     audit_path = Path(output_root)/'camera-rigid-sync.jsonl'
+    sync_state = {'last_step': None, 'step_syncs': 0}
     def synchronize():
         mount = mount_transform_usd()
         step = int(environment.sim.sim.current_time_step_index)
-        records = []
+        step_changed = step != sync_state['last_step']
+        should_log = step_changed and (sync_state['last_step'] is None or sync_state['step_syncs'] % 50 == 0)
+        records = [] if should_log else None
         for arm, robot, camera, rig, translate, orient in rigs:
             # Explicit world pose; do not use the default episode-local getter.
             value = environment.robot_manager.get_real_endpose(robot, env_idx_list=[0], is_relative=False)[0]
@@ -132,22 +135,30 @@ def restore_declared_mounts(environment, output_root):
             # sensor initialization. Synchronize that optical frame as well.
             hierarchy.set_world_xform(usdrt.Sdf.Path(camera.prim_path), matrix)
             hierarchy.update_world_xforms()
-            records.append({'arm': arm, 'rig': str(rig.GetPath()), 'world_from_optical_usd': world.tolist()})
+            if records is not None:
+                records.append({'arm': arm, 'rig': str(rig.GetPath()), 'world_from_optical_usd': world.tolist()})
         if int(environment.sim.sim.current_time_step_index) != step:
             raise RuntimeError('Sensor synchronization advanced physics')
-        with audit_path.open('a') as stream:
-            stream.write(json.dumps({'physics_step': step, 'source': 'measured_robot_link_pose_and_declared_mount', 'cameras': records})+'\n')
+        if step_changed:
+            sync_state['last_step'] = step
+            sync_state['step_syncs'] += 1
+        if should_log:
+            with audit_path.open('a') as stream:
+                stream.write(json.dumps({'physics_step': step, 'source': 'measured_robot_link_pose_and_declared_mount', 'cameras': records})+'\n')
     def render_bound(this, *args, **kwargs):
         synchronize()
         return original_render(*args, **kwargs)
     environment.render = MethodType(render_bound, environment)
     synchronize()
-    (Path(output_root)/'camera-mount-reset-repair.json').write_text(json.dumps({
+    repair_path = Path(output_root)/'camera-mount-reset-repair.json'
+    repair_tmp = repair_path.with_name(f'.{repair_path.name}.tmp')
+    repair_tmp.write_text(json.dumps({
         'mode': 'explicit_robot_rigid_sensor_mount',
         'reads_environment_object_state': False, 'pixel_synthesis': False,
         'attachment': 'independent sensor rig, world pose from measured robot gripper_end',
         'mount_position_m': MOUNT_POSITION_M, 'mount_intrinsic_xyz_deg': MOUNT_INTRINSIC_XYZ_DEG,
         'renderer_mount_gate_required': True}, indent=2))
+    repair_tmp.replace(repair_path)
 
 
 def check_observation(observation, source):

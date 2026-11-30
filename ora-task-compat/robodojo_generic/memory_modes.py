@@ -13,8 +13,29 @@ This module is the single place that says what each switch means, what the run m
 live. ``IMPLEMENTED`` gates the launcher: a switch that is not finished cannot start a run.
 """
 import json
+import os
 import shutil
+import uuid
 from pathlib import Path
+
+
+def _atomic_write_text(path, text, *, mode=0o644):
+    """Sibling temp (0o600) + fsync + close + chmod + os.replace (fuse2fs O_TRUNC safe)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name('.' + path.name + '.' + uuid.uuid4().hex[:8] + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
 
 SINGLE = 'single_run_memory_hindsight'
 ALL_RUNS = 'todos_run_memory_hindsight'
@@ -77,7 +98,7 @@ class Conversation:
         except Exception: return {'thread_id': None, 'rounds': []}
 
     def _save(self, state):
-        try: self.state_file.write_text(json.dumps(state, indent=1))
+        try: _atomic_write_text(self.state_file, json.dumps(state, indent=1))
         except OSError: pass
 
     def event(self, kind, **fields):
@@ -172,3 +193,106 @@ class Experience:
     def sources(self): raise NotImplementedError(REMAINING[ALL_RUNS])
 
     def mount(self): raise NotImplementedError(REMAINING[ALL_RUNS])
+
+
+def _strip_symlinks(root):
+    if not Path(root).is_dir():
+        return
+    for folder, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        keep = []
+        for d in dirs:
+            p = Path(folder) / d
+            if p.is_symlink():
+                try: p.unlink()
+                except OSError: pass
+            else:
+                keep.append(d)
+        dirs[:] = keep
+        for f in files:
+            p = Path(folder) / f
+            if p.is_symlink():
+                try: p.unlink()
+                except OSError: pass
+
+
+def _clear_dir_contents(target):
+    target = Path(target)
+    if not target.is_dir():
+        return
+    def _on_err(func, path, _exc_info):
+        try:
+            os.chmod(os.path.dirname(path), 0o700)
+            os.chmod(path, 0o700)
+            func(path)
+        except OSError:
+            pass
+    for child in list(target.iterdir()):
+        if child.is_symlink() or not child.is_dir():
+            try:
+                child.unlink()
+            except PermissionError:
+                os.chmod(target, 0o700)
+                os.chmod(child, 0o600)
+                child.unlink()
+        else:
+            shutil.rmtree(child, onerror=_on_err)
+
+
+class WorkspaceSnapshot:
+    """Per-round backup & rollback of public/work and public/memory across voided/retried CLI attempts."""
+
+    DIRS = ('work', 'memory')
+
+    def __init__(self, run, public):
+        self.run = Path(run)
+        self.public = Path(public)
+        self.snap_root = self.run / 'runtime' / f'.snap-{uuid.uuid4().hex[:10]}'
+        self.captured = {}
+
+    def take(self):
+        self.snap_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for name in self.DIRS:
+            src = self.public / name
+            if src.is_symlink() or not src.is_dir():
+                continue
+            _strip_symlinks(src)
+            dst = self.snap_root / name
+            if dst.exists():
+                shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(src, dst, symlinks=False)
+            self.captured[name] = dst
+        return self
+
+    def restore(self):
+        for name in self.DIRS:
+            target = self.public / name
+            snap_dir = self.captured.get(name)
+            if target.is_symlink():
+                target.unlink()
+            if snap_dir is None:
+                if target.is_dir():
+                    _strip_symlinks(target)
+                    _clear_dir_contents(target)
+                    try:
+                        target.rmdir()
+                    except OSError:
+                        pass
+                continue
+            target.mkdir(parents=True, exist_ok=True)
+            _strip_symlinks(target)
+            _clear_dir_contents(target)
+            for item in snap_dir.iterdir():
+                dest = target / item.name
+                if item.is_dir():
+                    shutil.copytree(item, dest, symlinks=False)
+                else:
+                    shutil.copy2(item, dest)
+
+    def cleanup(self):
+        shutil.rmtree(self.snap_root, ignore_errors=True)
+
+    def __enter__(self):
+        return self.take()
+
+    def __exit__(self, exc_type, exc, tb):
+        self.cleanup()

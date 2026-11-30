@@ -44,7 +44,8 @@ def information(config):
     decided by depth first, so all three were called "depth off", and the exported switches left out the full-information
     switch, which made a coordinates-open row and a full-information row identical."""
     mode = 'full_information' if config.get('scene_truth_todos') else ('coordinates_open' if config.get('privileged_scene_info') else 'sensors_only')
-    return {'mode': mode, 'depth': config.get('depth_camera') is not False,
+    return {'mode': mode, 'skill_mode': config.get('skill_mode', 'legacy_composite'),
+            'depth': config.get('depth_camera') is not False,
             'sam3_and_contact_graspnet': config.get('model_backends') not in (None, 'disabled'),
             'spatial_guidance': config.get('spatial_guidance'), 'require_read': config.get('require_read'),
             'no_task_hints': bool(config.get('clean_prompts')), 'single_run_memory': bool(config.get('single_run_memory_hindsight'))}
@@ -55,8 +56,10 @@ def group(config, model=None):
 
     v0.4.50: with ``model`` other than the default policy model (gpt-6-astra) the name ends in ", model <name>", so two
     runs of the same task, layout and switches with different models are not one group; the names of default-model runs
-    are as before."""
+    are as before. v0.6.0: when ``skill_mode`` is set in config, ``, skill <mode>`` keeps atomic and legacy_composite separate."""
     suffix = f', model {model}' if model and model != DEFAULT_MODEL else ''
+    if config.get('skill_mode'):
+        suffix += f", skill {config['skill_mode']}"
     return _group(config) + suffix
 
 
@@ -204,10 +207,10 @@ def row(run):
     count = lambda key: tokens.get(key) if isinstance(tokens.get(key), (int, float)) else (lower or {}).get(key)
     # --eval-seed picks the evaluation layout directory; runs written before it existed used directory 0.
     return {'task': config.get('task'), 'layout_id': config.get('layout_id'), 'eval_seed': config.get('eval_seed', 0), 'run': run.name, 'group': group(config, model),
-            'model': model, 'model_source': model_source,
+            'model': model, 'model_source': model_source, 'skill_mode': config.get('skill_mode', 'legacy_composite'),
             'harness_release': config.get('harness_release') or report.get('harness_release'), 'finished': bool(report),
             'information': information(config),
-            'switches': {'depth_camera': config.get('depth_camera', True), 'privileged_scene_info': bool(config.get('privileged_scene_info')),
+            'switches': {'skill_mode': config.get('skill_mode', 'legacy_composite'), 'depth_camera': config.get('depth_camera', True), 'privileged_scene_info': bool(config.get('privileged_scene_info')),
                          'scene_truth_todos': bool(config.get('scene_truth_todos')), 'clean_prompts': bool(config.get('clean_prompts')),
                          'model_backends': config.get('model_backends'), 'require_read': config.get('require_read'), 'spatial_guidance': config.get('spatial_guidance'), 'single_run_memory_hindsight': bool(config.get('single_run_memory_hindsight'))},
             'original_scoring': {'reward': reward, 'final_task_condition': evaluation.get('original_final_task_condition'),
@@ -229,6 +232,7 @@ def row(run):
                                  'control_ticks_used': evaluation.get('private_steps_at_end')},
             # v0.4.44 (user 2026-11-17): the host's second reading, beside the original scoring and never instead of it
             'task_sentence': sentence,
+            'physical_evaluation': physical_summary(config.get('task'), evaluation.get('physical_task_readout')),
             'cost': {'termination': report.get('termination'), 'rounds': rounds, 'model_calls': report.get('model_calls'),
                      'requests': (whole.get('requests') if isinstance(whole.get('requests'), int) else whole.get('requests_known_sum')) if whole else ledger.get('requests'),
                      'scope': scope, 'returned_rounds_only': returned_only, 'model_calls_without_a_round': (whole or {}).get('model_calls_without_a_round', None if not apart else 'listed apart in the ledger'),
@@ -245,6 +249,48 @@ def row(run):
             'self_check_first_word': checks, 'spatial_measure': measure}
 
 
+def physical_summary(task, readout):
+    """Normalized summary of the 7 M11 physical evaluation modules (covering 9 task names)."""
+    if not isinstance(readout, dict) or not readout:
+        return None
+    if readout.get('available') is False or readout.get('error'):
+        return {'available': False, 'error': readout.get('error', 'unavailable'), 'summary': f"error: {readout.get('error', 'unavailable')}"}
+    if task == 'insert_tubes':
+        tubes = readout.get('tubes') or {}
+        ok = sum(1 for r in tubes.values() if r.get('passed') is True)
+        return {'available': True, 'passed': readout.get('passed'), 'tubes_passed': ok, 'tubes_total': len(tubes),
+                'summary': f"pass={_n(readout.get('passed'))} ({ok}/{len(tubes)})"}
+    if task in ('hang_mugs', 'hang_mugs_random'):
+        cnt = readout.get('geometry_count')
+        return {'available': True, 'geometry_count': cnt, 'arms_home': readout.get('arms_home'),
+                'summary': f"mugs={_n(cnt)}/3"}
+    if task == 'pour_liquid_into_cup':
+        cup = readout.get('cup'); total = readout.get('total'); frac = readout.get('cup_fraction_all')
+        return {'available': True, 'cup': cup, 'total': total, 'cup_fraction_all': frac,
+                'summary': f"cup={_n(cup)}/{_n(total)} ({_n(frac, 3)})"}
+    if task == 'play_stacking_toy':
+        cnt = readout.get('geometry_threaded_count'); total = len(readout.get('pieces') or {}) or 10
+        return {'available': True, 'passed': readout.get('passed'), 'status': readout.get('status'),
+                'geometry_threaded_count': cnt,
+                'summary': f"pass={_n(readout.get('passed'))} ({_n(cnt)}/{total})"}
+    if task == 'classify_objects':
+        cls = readout.get('classification')
+        return {'available': True, 'classification': cls, 'assignment': readout.get('category_basket_assignment'),
+                'summary': f"class={_n(cls)}"}
+    if task in ('stack_blocks', 'stack_bowls'):
+        geom = readout.get('geometry_compatible')
+        sup = (readout.get('support') or {}).get('supported_each_step_with_open_grippers')
+        return {'available': True, 'geometry_compatible': geom, 'upright_condition': readout.get('upright_condition'),
+                'supported_each_step_with_open_grippers': sup,
+                'summary': f"geom={_n(geom)} support={_n(sup)}"}
+    if task == 'fill_pen_holder':
+        cnt = readout.get('inside_mouth_count'); total = len(readout.get('pens') or {}) or 4
+        return {'available': True, 'passed': readout.get('passed'), 'status': readout.get('status'),
+                'inside_mouth_count': cnt,
+                'summary': f"pass={_n(readout.get('passed'))} ({_n(cnt)}/{total})"}
+    return {'available': True, 'raw': readout, 'summary': 'present'}
+
+
 def _n(value, digits=0):
     if value is None: return '-'
     if isinstance(value, bool): return 'yes' if value else 'no'
@@ -253,19 +299,20 @@ def _n(value, digits=0):
 
 
 def markdown(rows):
-    head = ['task', 'layout', 'group', 'model', 'run', 'object conditions not held', 'arms home missing', 'original reward', 'done without arms home', 'within original limit',
-            'ticks used / original limit', 'rounds', 'requests', 'input tokens (M)', 'cost scope', 'model s', 'depth tools', 'scene_read', 'scene_read_all', 'spatial refused/failed',
+    head = ['task', 'layout', 'group', 'model', 'skill mode', 'run', 'object conditions not held', 'arms home missing', 'original reward', 'done without arms home', 'within original limit',
+            'physical evaluation', 'ticks used / original limit', 'rounds', 'requests', 'input tokens (M)', 'cost scope', 'model s', 'depth tools', 'scene_read', 'scene_read_all', 'spatial refused/failed',
             'closes', 'closes with a lift', 'first close: horizontal mm', 'self check']
     lines = ['| ' + ' | '.join(head) + ' |', '|' + '---|'*len(head)]
     for r in sorted(rows, key=lambda r: (str(r['task']), r['group'], r['run'])):
         s, c, t, m = r['original_scoring'], r['cost'], r['tools'], r['spatial_measure'] or {}
+        p = r.get('physical_evaluation') or {}
         first = m.get('closing_horizontal_m_first')
         failed = t.get('spatial_refused_or_failed')
         layout = r['layout_id'] if not r.get('eval_seed') else f"{r['layout_id']} (eval seed {r['eval_seed']})"
-        cells = [r['task'], layout, r['group'], r.get('model', DEFAULT_MODEL), r['run'],
+        cells = [r['task'], layout, r['group'], r.get('model', DEFAULT_MODEL), r.get('skill_mode', 'legacy_composite'), r['run'],
                  'not known' if s['object_conditions_not_held'] is None else (', '.join(s['object_conditions_not_held']) or 'none'),
                  _n(s['arms_home_not_held']), _n(s['reward'], 1), 'not known' if r['task_sentence']['held'] is None else _n(r['task_sentence']['held']), _n(s['met_within_original_tick_limit']),
-                 f"{_n(s['control_ticks_used'])} / {_n(s['original_tick_limit'])}", c['rounds'], _n(c['requests']),
+                 p.get('summary', '-'), f"{_n(s['control_ticks_used'])} / {_n(s['original_tick_limit'])}", c['rounds'], _n(c['requests']),
                  ('>=' if c.get('tokens_are_lower_bound') else '') + _n(None if c['input_tokens'] is None else c['input_tokens']/1e6, 2),
                  'whole run' if c.get('scope', '').startswith('whole') else 'returned rounds', _n(c['model_seconds']), _n(t['depth_tools']), _n(t['scene_read']),
                  _n(t.get('scene_read_all')), '-' if failed is None else str(sum(failed.values())),

@@ -188,7 +188,7 @@ class Recorder:
     def __init__(self,run,session,host):
         """host: the coordinator-only backend face (per-step callback, simulator object poses, raw camera frames)."""
         self.run,self.session,self.host=run,session,host;self.active=None;self.started=time.monotonic();self.last=0;self.count=0
-        self.private=gzip.open(run/'private-physics.jsonl.gz','wt');self.chain='0'*64;self.steps=0;self.errors=[]
+        self.private=gzip.open(run/'private-physics.jsonl.gz','wt',compresslevel=1);self.chain='0'*64;self.steps=0;self.errors=[]
         (run/'motion-frames').mkdir()
         host.subscribe_physics(self.on_step)   # T2 step 6: the recorder used to wrap the simulator's step function here
 
@@ -211,8 +211,12 @@ class Recorder:
         # physics step used to capture (271 frames for a 1.6 s move, 535 s of wall time).
         if self.active is None:return
         if not force and (time.monotonic()-self.last<.1 or self.session.backend.physics_step()-getattr(self,'last_clock',-10**9)<10):return
+        import io,sys
         import numpy as np
         from PIL import Image,ImageDraw
+        from formal_io import ROOT
+        if str(ROOT/'work') not in sys.path:sys.path.insert(0,str(ROOT/'work'))
+        import isaac_storage
         raw=self.host.camera_frames()
         row={'index':self.count,'action_id':self.active,'simulation_seconds':self.session.backend.backend_seconds(),
              'project_wall_seconds':time.monotonic()-self.started,'paths':{}}
@@ -221,16 +225,16 @@ class Recorder:
             im=Image.new('RGB',(w,h+56));im.paste(Image.fromarray(rgb),(0,0))
             ImageDraw.Draw(im).text((8,h+8),f'{camera} | project {row["project_wall_seconds"]:.3f}s | sim {row["simulation_seconds"]:.3f}s',fill='white')
             path = self.run / 'motion-frames' / f'{self.count:05d}-{camera}.webp'
-            # Verify the persisted lossless RGB before publishing its timeline reference.
-            temp = path.with_suffix('.partial')
-            try:
-                im.save(temp, format='WEBP', lossless=True, method=0)
-                with Image.open(temp) as decoded:
-                    if decoded.size != im.size or decoded.convert('RGB').tobytes() != im.tobytes():
-                        raise ValueError(f'Lossless motion RGB verification failed for {path.name}')
-                temp.replace(path)
-            finally:
-                temp.unlink(missing_ok=True)
+            # Encode lossless WebP in memory and verify byte-exact RGB roundtrip before atomic write.
+            buf = io.BytesIO()
+            im.save(buf, format='WEBP', lossless=True, method=0)
+            payload = buf.getvalue()
+            buf.seek(0)
+            with Image.open(buf) as decoded:
+                rgb_decoded = decoded if decoded.mode == 'RGB' else decoded.convert('RGB')
+                if rgb_decoded.size != im.size or rgb_decoded.tobytes() != im.tobytes():
+                    raise ValueError(f'Lossless motion RGB verification failed for {path.name}')
+            isaac_storage.atomic_write_bytes(path, payload)
             row['paths'][camera]=str(path.relative_to(self.run))
         with (self.run/'motion-timeline.jsonl').open('a') as f:f.write(json.dumps(row)+'\n')
         self.count+=1;self.last=time.monotonic();self.last_clock=self.session.backend.physics_step()

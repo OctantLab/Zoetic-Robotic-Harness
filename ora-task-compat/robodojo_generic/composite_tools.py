@@ -15,6 +15,7 @@ Safety rules of this module (each fixes a v0.2 prototype defect):
 - contact during a descent means a controller stall or a height lag that
   persists after settling, not any failed step.
 """
+from contextlib import nullcontext
 import json
 import math
 from copy import deepcopy
@@ -97,8 +98,13 @@ def is_composite(config):
     return config.get('toolset') == 'composite' or config.get('harness_version') == 'v2'
 
 
-def notes(names, line=False):
-    """Policy-manual paragraph describing exactly the composite behaviours that are present."""
+def notes(names, line=False, atomic=False):
+    """Policy-manual paragraph describing exactly the active tool behaviours."""
+    if atomic:
+        parts = ['Action results are returned directly; action_query and action_cancel are not provided.']
+        if 'end_turn' in names:
+            parts.append('end_turn returns both arms home and advances physics until the scripted opponent finishes its move.')
+        return ' '.join(parts)
     parts = ['Composite tool set:']
     if 'grasp_and_verify' in names:
         parts.append('grasp_and_verify closes, lifts in short steps, holds, and reports a grip_state from the measured fingers '
@@ -227,6 +233,51 @@ class Composite:
 
     def ee(self, arm):
         return self.s.backend.proprioception()['end_effectors'][arm]
+
+    def _lazy(self):
+        return self.t.lazy_publish() if hasattr(self.t, 'lazy_publish') else nullcontext()
+
+    def _obs_id(self):
+        if getattr(self.t, '_lazy_publish_depth', 0) == 1 and getattr(self.t, '_lazy_dirty', False) and hasattr(self.t, '_flush_lazy_publish'):
+            self.t._flush_lazy_publish()
+        return self.t.publisher.current['observation_id']
+
+    def _elbow_hull_clearance_m(self, arm):
+        """Query link3/link5 convex-hull clearance via backend kinematics; None when unsupported."""
+        try:
+            kin = self.s.backend.kinematics()
+            model = kin.self_model(arm)
+            hull_fn = getattr(model, '_hull_clearance', None)
+            if callable(hull_fn):
+                q = kin.measured_joints(arm)
+                return float(hull_fn(tuple(float(v) for v in q)))
+        except Exception:
+            return None
+        return None
+
+    def _finger_excess_m(self, arm):
+        """Return finger excess over latched drive target in metres if reported, else None."""
+        g = self.p['gripper']
+        top = g.get('finger_joint_range_m')
+        span = 2 * float(top[1]) if top else None
+        e = self.ee(arm)
+        fb = e.get('gripper_feedback') or {}
+        direct = e.get('finger_excess_over_drive_target_m')
+        if direct is None:
+            direct = fb.get('finger_excess_over_drive_target_m')
+        if direct is None:
+            cur = getattr(self.t.publisher, 'current', None)
+            cf = (cur.get('controller_feedback') or {}) if isinstance(cur, dict) else {}
+            arm_cf = cf.get(arm) if isinstance(cf.get(arm), dict) else cf
+            if isinstance(arm_cf, dict):
+                direct = arm_cf.get('finger_excess_over_drive_target_m')
+        if isinstance(direct, (int, float)) and not isinstance(direct, bool):
+            return float(direct)
+        drive = fb.get('drive_target_opening_normalized')
+        measured = fb.get('measured_opening_normalized', e.get('gripper'))
+        if span is not None and drive is not None and measured is not None:
+            return (float(measured) - float(drive)) * span
+        return None
 
     def finger_sum(self, arm):
         fingers = self.ee(arm).get('gripper_finger_qpos')
@@ -481,7 +532,8 @@ class Composite:
     # -- composite tools -------------------------------------------------------
     def carry_to(self, a):
         arm = a['arm']; stages = []; pose_start = list(self.ee(arm)['pose_xyz_xyzw']); start = pose_start[:3]
-        left = self.carry(stages, 'carry', arm, a['position_m'])
+        with self._lazy():
+            left = self.carry(stages, 'carry', arm, a['position_m'])
         failed = next((s for s in stages if s['execution_status'] not in OK), None)
         accept = float(a.get('accept_error_m', ABOVE_TOLERANCE_M))
         within = left <= accept
@@ -508,58 +560,59 @@ class Composite:
                 'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])],
                 'finger_sum_m': self.finger_sum(arm), 'finger_sum_m_source': FINGER_READING,
                 'claim_boundary': 'measured arm motion only' + guide('; verify from fresh RGB-D that the object is still held'),
-                'observation_id': self.t.publisher.current['observation_id']}
+                'observation_id': self._obs_id()}
 
     def grasp_and_verify(self, a):
         arm = a['arm']; lift = float(a.get('lift_m', .04)); hold = int(a.get('hold_ticks', 8)); stages = []
         base = {'arm': arm, 'stages': stages,
                 'claim_boundary': 'grip_state comes from measured finger joints after closing and lifting; it is not proof of a grasp'
                                   + guide(' — verify the object left its support and follows the gripper in fresh RGB-D')}
-        st = self.stage(stages, 'close', 'set_gripper', {'targets': {arm: 'close'}})
-        if st['execution_status'] in ('refused', 'failed', 'cancelled'):
-            total = self.finger_sum(arm)
-            self.interrupt_round = f'grasp_and_verify could not close the gripper; close stage {st["execution_status"]}, measured finger sum {mm(total)}'
-            return {**base, 'aborted_at': 'close', 'grip_state': None,
-                    'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])], 'finger_sum_m': total,
-                    'finger_sum_m_source': FINGER_READING, 'observation_id': self.t.publisher.current['observation_id']}
-        z0 = self.ee(arm)['pose_xyz_xyzw'][2]
-        self.vertical(stages, 'lift', arm, lift)
-        # Finger joints keep settling for a few ticks after the close action; a robot profile may require a minimum wait before reading.
-        hold = max(hold, int(self.p['gripper'].get('read_settle_ticks', 0)))
-        if hold: self.stage(stages, 'hold', 'wait_ticks', {'ticks': hold})
-        gained = self.ee(arm)['pose_xyz_xyzw'][2] - z0
-        fingers = [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])]
-        state, gap = self.p.grip_state(fingers)
-        g = self.p['gripper']; width = None; resistance = {}
-        # A close that stalls leaves the finger drive target part-way open. If the object then escapes, the fingers travel to that target
-        # and stop there: an open reading with nothing between the jaws. A real hold keeps the fingers measurably above the target.
-        e = self.ee(arm); fb = e.get('gripper_feedback') or {}; margin = g.get('unresisted_margin_normalized')
-        drive = fb.get('drive_target_opening_normalized'); measured = fb.get('measured_opening_normalized', e.get('gripper'))
-        if margin is not None and drive is not None and measured is not None:
-            excess = float(measured) - float(drive); span = 2*float(g['finger_joint_range_m'][1])
-            resistance = {'finger_excess_over_drive_target_m': m(excess*span), 'fingers_resisted': excess >= float(margin),
-                          'finger_excess_over_drive_target_m_source': 'measured: gripper opening reading minus the drive target the '
-                                                                       'gripper reports, times the full finger span',
-                          'unresisted_margin_m': m(float(margin)*span)}
-            if state != 'empty' and excess < float(margin):  # (unchanged rule; the numbers above are reported in every case)
-                state = 'empty'
-                resistance['grip_state_basis'] = ('the fingers closed freely to the drive target left by the stalled close and stopped there; '
-                                                  'nothing is holding them open')
-        elif margin is not None:
-            # the robot has this check but a reading was missing: say so instead of leaving the keys out
-            resistance = {'finger_excess_over_drive_target_m': 'unknown',
-                          'finger_excess_over_drive_target_m_source': 'unknown: the gripper did not report '
-                                                                       + ('its drive target' if drive is None else 'its opening')}
-        if g.get('width_offset_m') is not None:
-            lo, hi = g.get('width_valid_range_m', [0, 1]); w = gap - float(g['width_offset_m'])
-            # v0.4.51: the computed number is always given (computed_width_m); width_m keeps its earlier rule.
-            width = {'width_m': m(w) if state != 'empty' and lo - 5e-4 <= w <= hi + 1e-3 else None,
-                     'computed_width_m': m(w), 'valid_range_m': [float(lo), float(hi)],
-                     'computed_width_m_source': 'estimated: measured finger_sum_m minus width_offset_m',
-                     'basis': f'measured finger_sum_m minus {float(g["width_offset_m"])*1000:.1f} mm; valid for {lo*1000:.0f}-{hi*1000:.0f} mm between the jaws '
-                              '(rigid parallel-sided test pieces, this simulated robot); None outside that range or when empty'}
-        if state == 'empty' and a.get('reopen_if_empty'):
-            self.stage(stages, 'reopen_empty', 'set_gripper', {'targets': {arm: 'open'}})
+        with self._lazy():
+            st = self.stage(stages, 'close', 'set_gripper', {'targets': {arm: 'close'}})
+            if st['execution_status'] in ('refused', 'failed', 'cancelled'):
+                total = self.finger_sum(arm)
+                self.interrupt_round = f'grasp_and_verify could not close the gripper; close stage {st["execution_status"]}, measured finger sum {mm(total)}'
+                return {**base, 'aborted_at': 'close', 'grip_state': None,
+                        'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])], 'finger_sum_m': total,
+                        'finger_sum_m_source': FINGER_READING, 'observation_id': self._obs_id()}
+            z0 = self.ee(arm)['pose_xyz_xyzw'][2]
+            self.vertical(stages, 'lift', arm, lift)
+            # Finger joints keep settling for a few ticks after the close action; a robot profile may require a minimum wait before reading.
+            hold = max(hold, int(self.p['gripper'].get('read_settle_ticks', 0)))
+            if hold: self.stage(stages, 'hold', 'wait_ticks', {'ticks': hold})
+            gained = self.ee(arm)['pose_xyz_xyzw'][2] - z0
+            fingers = [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])]
+            state, gap = self.p.grip_state(fingers)
+            g = self.p['gripper']; width = None; resistance = {}
+            # A close that stalls leaves the finger drive target part-way open. If the object then escapes, the fingers travel to that target
+            # and stop there: an open reading with nothing between the jaws. A real hold keeps the fingers measurably above the target.
+            e = self.ee(arm); fb = e.get('gripper_feedback') or {}; margin = g.get('unresisted_margin_normalized')
+            drive = fb.get('drive_target_opening_normalized'); measured = fb.get('measured_opening_normalized', e.get('gripper'))
+            if margin is not None and drive is not None and measured is not None:
+                excess = float(measured) - float(drive); span = 2*float(g['finger_joint_range_m'][1])
+                resistance = {'finger_excess_over_drive_target_m': m(excess*span), 'fingers_resisted': excess >= float(margin),
+                              'finger_excess_over_drive_target_m_source': 'measured: gripper opening reading minus the drive target the '
+                                                                           'gripper reports, times the full finger span',
+                              'unresisted_margin_m': m(float(margin)*span)}
+                if state != 'empty' and excess < float(margin):  # (unchanged rule; the numbers above are reported in every case)
+                    state = 'empty'
+                    resistance['grip_state_basis'] = ('the fingers closed freely to the drive target left by the stalled close and stopped there; '
+                                                      'nothing is holding them open')
+            elif margin is not None:
+                # the robot has this check but a reading was missing: say so instead of leaving the keys out
+                resistance = {'finger_excess_over_drive_target_m': 'unknown',
+                              'finger_excess_over_drive_target_m_source': 'unknown: the gripper did not report '
+                                                                           + ('its drive target' if drive is None else 'its opening')}
+            if g.get('width_offset_m') is not None:
+                lo, hi = g.get('width_valid_range_m', [0, 1]); w = gap - float(g['width_offset_m'])
+                # v0.4.51: the computed number is always given (computed_width_m); width_m keeps its earlier rule.
+                width = {'width_m': m(w) if state != 'empty' and lo - 5e-4 <= w <= hi + 1e-3 else None,
+                         'computed_width_m': m(w), 'valid_range_m': [float(lo), float(hi)],
+                         'computed_width_m_source': 'estimated: measured finger_sum_m minus width_offset_m',
+                         'basis': f'measured finger_sum_m minus {float(g["width_offset_m"])*1000:.1f} mm; valid for {lo*1000:.0f}-{hi*1000:.0f} mm between the jaws '
+                                  '(rigid parallel-sided test pieces, this simulated robot); None outside that range or when empty'}
+            if state == 'empty' and a.get('reopen_if_empty'):
+                self.stage(stages, 'reopen_empty', 'set_gripper', {'targets': {arm: 'open'}})
         return {**base, 'lift_requested_m': lift, 'lift_achieved_m': m(gained),
                 'lift_achieved_m_source': EE_READING + ', height after lift and hold minus height before the lift',
                 'lift_requested_minus_achieved_m': m(lift - gained),
@@ -567,7 +620,7 @@ class Composite:
                 'grip_state': state, 'holding_estimate': state != 'empty', **resistance, **({'object_width_estimate': width} if width else {}),
                 'thresholds_m': {'empty_below': self.p['gripper']['empty_close_finger_sum_m'], 'holding_from': self.p['gripper']['thin_object_finger_sum_m'],
                                  'calibrated': self.p['gripper']['calibrated']},
-                'observation_id': self.t.publisher.current['observation_id']}
+                'observation_id': self._obs_id()}
 
     def place_and_release(self, a):
         arm = a['arm']; tip = float(a.get('fingertip_offset_m', self.p.fingertip)); clear = float(a.get('clearance_m', .004))
@@ -580,9 +633,6 @@ class Composite:
                                                      if a.get('target_point', 'fingertip') == 'fingertip' else 'planned: target_xy',
                 'approach_axis_world': [m(v) for v in approach]}
 
-        # v0.4.8: fingers that close further while carrying or lowering mean the object is no longer between them
-        # (v0.4.6 arrange_largest_number/formal-0628b17c: the digit slipped out during the first descent step, was thrown
-        # 0.5 m, and the tool still reported released=true).
         def finger_gap():
             return self.p.grip_state([float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])])
 
@@ -595,140 +645,152 @@ class Composite:
                     'controlled_point_now_m': now, 'controlled_point_now_m_source': EE_READING,
                     'finger_gap_now_m': gap_now, 'finger_gap_now_m_source': FINGER_READING, **extra,
                     'note': 'the gripper was not opened; its command is unchanged',
-                    'observation_id': self.t.publisher.current['observation_id']}
+                    'observation_id': self._obs_id()}
 
         if approach[2] > POINTING_DOWN_LIMIT:
             return abort('gripper_not_pointing_down', approach_z=m(approach[2]), approach_z_limit=POINTING_DOWN_LIMIT,
                          approach_angle_from_down_deg=deg(math.acos(max(-1., min(1., -float(approach[2]))))),
                          approach_z_source=EE_READING + ', world z of the approach axis')
-        state0, gap0 = finger_gap(); watch = state0 == 'holding'
+        state0, gap0 = finger_gap(); watch = state0 != 'empty'
+        g_cfg = self.p['gripper']; _margin_norm = g_cfg.get('unresisted_margin_normalized'); _top = g_cfg.get('finger_joint_range_m')
+        unresisted_margin_m = (float(_margin_norm) * 2 * float(_top[1])) if (_margin_norm is not None and _top) else None
+        excess0 = self._finger_excess_m(arm)
+        had_resistance0 = excess0 is not None and unresisted_margin_m is not None and excess0 >= unresisted_margin_m
 
-        # v0.4.29: only a finger reading that went from holding to empty stops the tool. Until v0.4.28 fingers that had closed
-        # further (by 3 mm or 20%) but still read holding also did, with "the object is probably no longer held" next to
-        # grip_state_now=holding (arrange_largest_number, 11-13: 45 to 25 mm and 45 to 36 mm; the images showed the digit
-        # still held). The gap at the start is now in the result, next to the gap before opening, for the policy to judge.
         def lost():
             if not watch: return None
             state, gap = finger_gap()
             if state == 'empty':
                 return {'finger_gap_at_start_m': m(gap0), 'finger_gap_now_m': m(gap), 'grip_state_now': state,
                         'empty_below_finger_sum_m': float(self.p['gripper']['empty_close_finger_sum_m'])}
+            if had_resistance0:
+                excess_now = self._finger_excess_m(arm)
+                if excess_now is not None and excess_now < unresisted_margin_m:
+                    return {'finger_gap_at_start_m': m(gap0), 'finger_gap_now_m': m(gap), 'grip_state_now': state,
+                            'finger_excess_at_start_m': m(excess0),
+                            'finger_excess_over_drive_target_m': m(excess_now),
+                            'unresisted_margin_m': m(unresisted_margin_m)}
             return None
 
         def lost_abort(where, drop):
-            # scene_read is named only in runs that offer it (it was named in sensor-only runs until v0.4.28; the tool was called scene_truth until v0.4.43).
             look = 'observe / scene_read' if self.offered('scene_read') else 'observe'
+            msg = ('the fingers had resistance against an object when this tool started and lost it now (finger excess below unresisted_margin_m). '
+                   if drop.get('grip_state_now') != 'empty' else
+                   f'the fingers read {state0} when this tool started and read empty now. ')
             return abort('held_object_lost:' + where, **drop,
-                         advice='the fingers read holding when this tool started and read empty now. '
-                                'Nothing was opened.' + guide(f' Locate the object ({look}) before doing anything else.'))
-        self.carry(stages, 'above', arm, [float(ctrl[0]), float(ctrl[1]), float(pose[2])])
-        drop = lost()
-        if drop: return lost_abort('carry', drop)
-        xy_now = np.array(self.ee(arm)['pose_xyz_xyzw'][:2], float); err = float(np.linalg.norm(xy_now - ctrl))
-        above = {'xy_error_m': m(err), 'xy_error_per_axis_m': [m(v) for v in (ctrl - xy_now)], 'above_tolerance_m': ABOVE_TOLERANCE_M,
-                 'xy_error_m_source': EE_READING + ' after the carry above, against controlled_point_target_xy'}
-        if err > ABOVE_TOLERANCE_M:
-            return abort('above_not_reached', **above)
-        # fingertip z = controlled z + tip * approach_z (approach_z < 0 when pointing down)
-        floor = float(a['support_surface_z_m']) + clear + below - tip*approach[2]
-        stop = None; settle = int(motion['settle_ticks']); lag_limit = float(motion['contact_lag_m'])
-        cz = self.ee(arm)['pose_xyz_xyzw'][2]
-        if cz - floor > DESCENT_LIMIT_M: return abort('descent_too_long', distance_m=m(cz - floor), descent_limit_m=DESCENT_LIMIT_M,
-                                                      descent_floor_z_m=m(floor))
-        for _ in range(DESCENT_STEP_CAP):
-            cz = self.ee(arm)['pose_xyz_xyzw'][2]
-            if cz <= floor + CLEARANCE_STOP_BAND_M: stop = 'reached_clearance'; break
-            fine = cz - floor <= FINE_DESCENT_M + 1e-6
-            nz = max(floor, cz - .01) if fine else (floor + FINE_DESCENT_M if self.line else max(floor + FINE_DESCENT_M, cz - 2*float(motion['max_step_m'])))
-            st = self.stage(stages, 'descend', 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
-                            'position_m': [float(ctrl[0]), float(ctrl[1]), round(float(nz), 5)], 'orientation_mode': 'hold_current',
-                            'interaction': 'contact_approach' if fine else 'precision'}}})
+                         advice=msg + 'Nothing was opened.' + guide(f' Locate the object ({look}) before doing anything else.'))
+
+        with self._lazy():
+            self.carry(stages, 'above', arm, [float(ctrl[0]), float(ctrl[1]), float(pose[2])])
             drop = lost()
-            if drop: return lost_abort('descent', drop)
-            if st['execution_status'] in OK:
-                if not fine: continue
-                self.raw('wait_ticks', {'ticks': settle})
-                lag = self.ee(arm)['pose_xyz_xyzw'][2] - nz
-                if lag > lag_limit:
+            if drop: return lost_abort('carry', drop)
+            xy_now = np.array(self.ee(arm)['pose_xyz_xyzw'][:2], float); err = float(np.linalg.norm(xy_now - ctrl))
+            above = {'xy_error_m': m(err), 'xy_error_per_axis_m': [m(v) for v in (ctrl - xy_now)], 'above_tolerance_m': ABOVE_TOLERANCE_M,
+                     'xy_error_m_source': EE_READING + ' after the carry above, against controlled_point_target_xy'}
+            if err > ABOVE_TOLERANCE_M:
+                return abort('above_not_reached', **above)
+            # fingertip z = controlled z + tip * approach_z (approach_z < 0 when pointing down)
+            floor = float(a['support_surface_z_m']) + clear + below - tip*approach[2]
+            stop = None; settle = int(motion['settle_ticks']); lag_limit = float(motion['contact_lag_m'])
+            cz = self.ee(arm)['pose_xyz_xyzw'][2]
+            if cz - floor > DESCENT_LIMIT_M: return abort('descent_too_long', distance_m=m(cz - floor), descent_limit_m=DESCENT_LIMIT_M,
+                                                          descent_floor_z_m=m(floor))
+            for _ in range(DESCENT_STEP_CAP):
+                cz = self.ee(arm)['pose_xyz_xyzw'][2]
+                if cz <= floor + CLEARANCE_STOP_BAND_M: stop = 'reached_clearance'; break
+                fine = cz - floor <= FINE_DESCENT_M + 1e-6
+                nz = max(floor, cz - .01) if fine else (floor + FINE_DESCENT_M if self.line else max(floor + FINE_DESCENT_M, cz - 2*float(motion['max_step_m'])))
+                st = self.stage(stages, 'descend', 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
+                                'position_m': [float(ctrl[0]), float(ctrl[1]), round(float(nz), 5)], 'orientation_mode': 'hold_current',
+                                'interaction': 'contact_approach' if fine else 'precision'}}})
+                drop = lost()
+                if drop: return lost_abort('descent', drop)
+                if st['execution_status'] in OK:
+                    if not fine: continue
                     self.raw('wait_ticks', {'ticks': settle})
                     lag = self.ee(arm)['pose_xyz_xyzw'][2] - nz
-                stages[-1]['settled_lag_m'] = m(lag)
-                if lag > lag_limit: stop = 'contact_measured_lag'; break
-            elif 'stall' in str(st['failure_code']) or 'contact' in str(st['failure_code']):
-                stop = 'contact_controller_stalled'; break
-            else:
+                    if lag > lag_limit:
+                        self.raw('wait_ticks', {'ticks': settle})
+                        lag = self.ee(arm)['pose_xyz_xyzw'][2] - nz
+                    stages[-1]['settled_lag_m'] = m(lag)
+                    if lag > lag_limit: stop = 'contact_measured_lag'; break
+                elif 'stall' in str(st['failure_code']) or 'contact' in str(st['failure_code']):
+                    if 'stall' in str(st['failure_code']):
+                        hull_gap = self._elbow_hull_clearance_m(arm)
+                        if hull_gap is not None and hull_gap <= 0.0005:
+                            try: self.t.channel.hold_measured([arm], gripper=False)
+                            except Exception: pass
+                            z_now = float(self.ee(arm)['pose_xyz_xyzw'][2])
+                            return abort('elbow_self_collision_stalled', elbow_hull_clearance_m=m(hull_gap),
+                                         elbow_hull_threshold_m=0.0005, reached_z_m=m(z_now),
+                                         descent_floor_z_m=m(floor), height_above_floor_m=m(z_now - floor),
+                                         failure_code=str(st['failure_code']))
+                    stop = 'contact_controller_stalled'; break
+                else:
+                    z_now = float(self.ee(arm)['pose_xyz_xyzw'][2])
+                    return abort('descent_failed:' + str(st['failure_code']), reached_z_m=m(z_now), descent_floor_z_m=m(floor),
+                                 height_above_floor_m=m(z_now - floor))
+            if stop is None:
                 z_now = float(self.ee(arm)['pose_xyz_xyzw'][2])
-                return abort('descent_failed:' + str(st['failure_code']), reached_z_m=m(z_now), descent_floor_z_m=m(floor),
-                             height_above_floor_m=m(z_now - floor))
-        if stop is None:
-            z_now = float(self.ee(arm)['pose_xyz_xyzw'][2])
-            return abort('descent_step_cap', descent_step_cap=DESCENT_STEP_CAP, descent_floor_z_m=m(floor), height_above_floor_m=m(z_now - floor))
-        above_floor = float(self.ee(arm)['pose_xyz_xyzw'][2]) - floor
-        allowed = float(a.get('max_contact_above_floor_m', .03))
-        if stop.startswith('contact') and above_floor > allowed:
-            # v0.4.3: touching something this far above where the object should end up is not a placement (v0.4.1 insert_tubes:
-            # the tube met the rack top 16 mm beside the hole, was released there and fell over).
-            try: self.t.channel.hold_measured([arm], gripper=False)
-            except Exception: pass
-            return abort('contact_above_expected_floor', stop_reason=stop, stopped_above_floor_m=m(above_floor),
-                         max_contact_above_floor_m=allowed, descent_floor_z_m=m(floor),
-                         advice='the held object or the gripper touched something before reaching the place height'
-                                + guide(': lift, correct target_xy / tilt, or pass a larger max_contact_above_floor_m if releasing here is intended'))
-        if stop.startswith('contact'):
-            # Stop pushing: re-command the measured arm pose before opening.
-            try: self.t.channel.hold_measured([arm], gripper=False)
-            except Exception: pass
-        release = np.array(self.ee(arm)['pose_xyz_xyzw'][:3], float)
-        state1, gap1 = finger_gap()
-        st = self.stage(stages, 'open', 'set_gripper', {'targets': {arm: 'open'}})
-        state2, gap2 = finger_gap()
-        # v0.4.22 (user 2026-11-13): the tool knows the fingers, not the object. It reports the measured finger opening and
-        # the measured height gained, and acts on the opening; whether the object left the fingers is for the policy to
-        # judge from its images. Until v0.4.21 the result said released=true/false from the open command's status, and
-        # retreated=true without looking at the height (Codex review E1).
-        opened = self.opened(gap1, gap2)
-        lags = [s['settled_lag_m'] for s in stages if 'settled_lag_m' in s]; g = self.p['gripper']; top = g.get('finger_joint_range_m')
-        facts = {'stop_reason': stop, 'release_controlled_point_m': [m(x) for x in release],
-                 'release_fingertip_m': [m(x) for x in release + tip*approach],
-                 'release_point_source': EE_READING + '; the fingertip adds fingertip_offset_m along the measured approach axis',
-                 **above,
-                 'descent_floor_z_m': m(floor), 'stopped_above_floor_m': m(above_floor),
-                 'clearance_stop_band_m': CLEARANCE_STOP_BAND_M, 'contact_lag_limit_m': lag_limit,
-                 'last_settled_lag_m': lags[-1] if lags else 'unknown',
-                 'grip_state_at_start': state0, 'finger_gap_at_start_m': m(gap0),
-                 'grip_state_before_open': state1, 'finger_gap_before_open_m': m(gap1),
-                 'finger_gap_after_open_m': m(gap2), 'finger_opened_by_m': m(gap2 - gap1), 'finger_gap_source': FINGER_READING,
-                 'open_confirm_gain_m': float(g.get('open_confirm_gain_m', OPEN_CONFIRM_GAIN_M)),
-                 'open_end_finger_sum_m': m(.9*2*float(top[1])) if top else 'unknown',
-                 'open_command_status': str(st['failure_code'] or st['execution_status']),
-                 'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])], 'retreat_requested_m': m(up)}
-        if not opened:
-            self.interrupt_round = (f'place_and_release: the gripper did not open; measured finger gap {mm(gap1)} before and '
-                                    f'{mm(gap2)} after the open command (open_confirm_gain_m {mm(facts["open_confirm_gain_m"])})')
-            return {**base, 'gripper_opened': False, 'reason': 'open_not_confirmed:' + facts['open_command_status'], **facts,
-                    'retreated': False, 'retreat_measured_m': m(float(self.ee(arm)['pose_xyz_xyzw'][2]) - float(release[2])),
-                    'retreat_measured_m_source': EE_READING + ', height now minus height at the release point (no retreat move was run)',
-                    'note': 'the measured finger opening did not grow and the arm did not retreat',
-                    'observation_id': self.t.publisher.current['observation_id']}
-        z1 = float(self.ee(arm)['pose_xyz_xyzw'][2]); before = len(stages)
-        self.vertical(stages, 'retreat', arm, up)
-        gained = float(self.ee(arm)['pose_xyz_xyzw'][2]) - z1
-        # v0.4.23 (Codex review R4): v0.4.22 accepted a retreat that fell short by up to max(1 cm, 20%) whatever the move's
-        # own outcome, without saying so: 1.1 cm of a requested 2 cm with status not_reached came back as retreated=true.
-        # Now the move must have finished normally and the shortfall must be within a stated tolerance (the measured pose
-        # lags the command by about 3 mm at the end of an action); the numbers are all in the result.
-        moves = stages[before:]; move_status = next((str(s.get('failure_code') or s['execution_status']) for s in moves if s['execution_status'] not in OK), None)
-        tolerance = retreat_tolerance(up); shortfall = up - gained
-        retreated = bool(moves) and move_status is None and shortfall <= tolerance
-        if not retreated: self.interrupt_round = (f'place_and_release: the retreat stopped early; measured {mm(gained)} of the '
-                                                  f'requested {mm(up)}, retreat move {move_status or "finished"}')
+                return abort('descent_step_cap', descent_step_cap=DESCENT_STEP_CAP, descent_floor_z_m=m(floor), height_above_floor_m=m(z_now - floor))
+            above_floor = float(self.ee(arm)['pose_xyz_xyzw'][2]) - floor
+            allowed = float(a.get('max_contact_above_floor_m', .03))
+            if stop.startswith('contact') and above_floor > allowed:
+                # v0.4.3: touching something this far above where the object should end up is not a placement (v0.4.1 insert_tubes:
+                # the tube met the rack top 16 mm beside the hole, was released there and fell over).
+                try: self.t.channel.hold_measured([arm], gripper=False)
+                except Exception: pass
+                return abort('contact_above_expected_floor', stop_reason=stop, stopped_above_floor_m=m(above_floor),
+                             max_contact_above_floor_m=allowed, descent_floor_z_m=m(floor),
+                             advice='the held object or the gripper touched something before reaching the place height'
+                                    + guide(': lift, correct target_xy / tilt, or pass a larger max_contact_above_floor_m if releasing here is intended'))
+            if stop.startswith('contact'):
+                # Stop pushing: re-command the measured arm pose before opening.
+                try: self.t.channel.hold_measured([arm], gripper=False)
+                except Exception: pass
+            release = np.array(self.ee(arm)['pose_xyz_xyzw'][:3], float)
+            state1, gap1 = finger_gap()
+            st = self.stage(stages, 'open', 'set_gripper', {'targets': {arm: 'open'}})
+            state2, gap2 = finger_gap()
+            opened = self.opened(gap1, gap2)
+            lags = [s['settled_lag_m'] for s in stages if 'settled_lag_m' in s]; g = self.p['gripper']; top = g.get('finger_joint_range_m')
+            facts = {'stop_reason': stop, 'release_controlled_point_m': [m(x) for x in release],
+                     'release_fingertip_m': [m(x) for x in release + tip*approach],
+                     'release_point_source': EE_READING + '; the fingertip adds fingertip_offset_m along the measured approach axis',
+                     **above,
+                     'descent_floor_z_m': m(floor), 'stopped_above_floor_m': m(above_floor),
+                     'clearance_stop_band_m': CLEARANCE_STOP_BAND_M, 'contact_lag_limit_m': lag_limit,
+                     'last_settled_lag_m': lags[-1] if lags else 'unknown',
+                     'grip_state_at_start': state0, 'finger_gap_at_start_m': m(gap0),
+                     'grip_state_before_open': state1, 'finger_gap_before_open_m': m(gap1),
+                     'finger_gap_after_open_m': m(gap2), 'finger_opened_by_m': m(gap2 - gap1), 'finger_gap_source': FINGER_READING,
+                     'open_confirm_gain_m': float(g.get('open_confirm_gain_m', OPEN_CONFIRM_GAIN_M)),
+                     'open_end_finger_sum_m': m(.9*2*float(top[1])) if top else 'unknown',
+                     'open_command_status': str(st['failure_code'] or st['execution_status']),
+                     'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])], 'retreat_requested_m': m(up)}
+            if not opened:
+                self.interrupt_round = (f'place_and_release: the gripper did not open; measured finger gap {mm(gap1)} before and '
+                                        f'{mm(gap2)} after the open command (open_confirm_gain_m {mm(facts["open_confirm_gain_m"])})')
+                return {**base, 'gripper_opened': False, 'reason': 'open_not_confirmed:' + facts['open_command_status'], **facts,
+                        'retreated': False, 'retreat_measured_m': m(float(self.ee(arm)['pose_xyz_xyzw'][2]) - float(release[2])),
+                        'retreat_measured_m_source': EE_READING + ', height now minus height at the release point (no retreat move was run)',
+                        'note': 'the measured finger opening did not grow and the arm did not retreat',
+                        'observation_id': self._obs_id()}
+            z1 = float(self.ee(arm)['pose_xyz_xyzw'][2]); before = len(stages)
+            self.vertical(stages, 'retreat', arm, up)
+            gained = float(self.ee(arm)['pose_xyz_xyzw'][2]) - z1
+            moves = stages[before:]; move_status = next((str(s.get('failure_code') or s['execution_status']) for s in moves if s['execution_status'] not in OK), None)
+            tolerance = retreat_tolerance(up); shortfall = up - gained
+            retreated = bool(moves) and move_status is None and shortfall <= tolerance
+            if not retreated: self.interrupt_round = (f'place_and_release: the retreat stopped early; measured {mm(gained)} of the '
+                                                      f'requested {mm(up)}, retreat move {move_status or "finished"}')
         return {**base, 'gripper_opened': True, 'retreated': retreated, 'retreat_measured_m': m(gained),
                 'retreat_measured_m_source': EE_READING + ', height after the retreat minus height before it',
                 'retreat_shortfall_m': m(max(0., shortfall)), 'retreat_tolerance_m': m(tolerance),
                 'retreat_move_status': move_status or 'finished', **facts,
                 'claim_boundary': 'stages executed; gripper_opened is the measured finger opening, not evidence of where the object is'
                                   + guide(': verify the object stays placed in fresh RGB-D'),
-                'observation_id': self.t.publisher.current['observation_id']}
+                'observation_id': self._obs_id()}
 
     def opened(self, before, after):
         """Measured: the finger opening grew clearly, or the fingers stand at the open end of their range."""
@@ -736,18 +798,10 @@ class Composite:
         return bool(after - before >= float(g.get('open_confirm_gain_m', OPEN_CONFIRM_GAIN_M)) or (top and after >= .9*2*float(top[1])))
 
     def end_turn(self, a):
-        events = self.s.backend.task_events(); max_ticks = int(a.get('max_ticks', 400)); stages = []   # T2 step 11
-        turns, queue = events.opponent_turns, events.opponent_queue_len
-        t0 = turns()
-        self.stage(stages, 'home', 'recover_pose', {'targets': {'left': 'home', 'right': 'home'}})
-        used = 0; started = turns() > t0
-        while used < max_ticks:
-            if not queue() and (started or used >= 60): break
-            n = min(20, max_ticks - used)
-            self.raw('wait_ticks', {'ticks': n}); used += n
-            started = started or turns() > t0
-        return {'stages': stages, 'ticks_advanced': used, 'opponent_moved': started, 'opponent_queue_empty': queue() == 0,
-                'observation_id': self.t.publisher.current['observation_id']}
+        with self._lazy():
+            out = run_end_turn(self.t, a, raw_fn=self.raw, stage_fn=self.stage)
+        out['observation_id'] = self._obs_id()
+        return out
 
     # -- dispatch ----------------------------------------------------------------
     def invoke(self, name, arguments):
@@ -757,3 +811,30 @@ class Composite:
         if name == 'recover_pose': return self.recover(arguments)
         if name in COMPOSITES: return self.t.project(getattr(self, name)(arguments))
         return self.raw(name, arguments)
+
+
+def run_end_turn(tools, a, *, raw_fn=None, stage_fn=None):
+    events = tools.session.backend.task_events(); max_ticks = int((a or {}).get('max_ticks', 400)); stages = []
+    raw_call = raw_fn or tools._invoke_inner
+    def _stage(label, name, args):
+        if stage_fn is not None:
+            return stage_fn(stages, label, name, args)
+        try:
+            st = status(raw_call(name, args))
+        except Exception as exc:
+            st = {'action_id': None, 'execution_status': 'refused', 'failure_code': str(getattr(exc, 'code', type(exc).__name__)), 'physics_steps': 0}
+        stages.append({'stage': label, **st})
+        return st
+    turns, queue = events.opponent_turns, events.opponent_queue_len
+    t0 = turns()
+    with (tools.lazy_publish() if hasattr(tools, 'lazy_publish') else nullcontext()):
+        _stage('home', 'recover_pose', {'targets': {'left': 'home', 'right': 'home'}})
+        used = 0; started = turns() > t0
+        while used < max_ticks:
+            if not queue() and (started or used >= 60): break
+            n = min(20, max_ticks - used)
+            raw_call('wait_ticks', {'ticks': n}); used += n
+            started = started or turns() > t0
+    obs_id = tools.publisher.current['observation_id']
+    return {'stages': stages, 'ticks_advanced': used, 'opponent_moved': started, 'opponent_queue_empty': queue() == 0,
+            'observation_id': obs_id}

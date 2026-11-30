@@ -21,7 +21,12 @@ def helpers(run, session, publisher, tools, channel, recorder):
     def call(name, args):
         out = tools.invoke(name, args); log.append({'tool': name, 'args': args, 'result': out}); save(run/'acceptance-calls.json', log)
         return out
-    def truth(): return {o['label']: o for o in tools.invoke('scene_read', {})['objects']}
+    def _scene_read():
+        if getattr(tools, 'registry', None) is not None and tools.registry.definition('scene_read') is not None:
+            return tools.invoke('scene_read', {})
+        import truth_tools
+        return tools.project(truth_tools.scene_truth(session, {}, host_bench=True))
+    def truth(): return {o['label']: o for o in _scene_read()['objects']}
     def block(label):
         b = next((b for b in recorder.blocks() if b['label'] == label), None)
         return np.array(b['position_m']) if b else None
@@ -39,7 +44,7 @@ def helpers(run, session, publisher, tools, channel, recorder):
         r = (out or {}).get('action_result') or {}; i = r.get('result') or {}
         return i.get('execution_status') or r.get('state'), i.get('failure_code')
     def ee(arm): return session._proprioception()['end_effectors'][arm]
-    return checks, dict(record=record, call=call, truth=truth, block=block, bottom_top=bottom_top, quat_for=quat_for,
+    return checks, dict(record=record, call=call, scene_read=_scene_read, truth=truth, block=block, bottom_top=bottom_top, quat_for=quat_for,
                         pose_target=pose_target, st=st, ee=ee, tip=tip)
 
 
@@ -187,7 +192,7 @@ def scenario(run, session, publisher, tools, channel, recorder):
     if tools.composite is None: raise RuntimeError('acceptance checks need the composite tool set')
     T = basic_checks(session, tools, h)
     task = session.config['task']
-    table_z = float(tools.invoke('scene_read', {}).get('table', {}).get('height', .765))
+    table_z = float(h['scene_read']().get('table', {}).get('height', .765))
     if tools.models_enabled:
         words = {'arrange_largest_number': 'yellow digit', 'play_tic_tac_toe': 'ring', 'deposit_coin': 'coin'}
         model_tools_check(tools, h, words.get(task, 'object on the table'))

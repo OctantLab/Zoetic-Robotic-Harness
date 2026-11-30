@@ -283,12 +283,53 @@ class _TaskEvents:
         return len(getattr(self._environment, 'support_arm_action', [[]])[0])
 
 
+def _process_gate_dirs(path):
+    """Resolve (lock_dir, readback_cache_dir) for ``run`` or ``run/'runtime'``.
+
+    Test-container runs share node-level tmpfs locks under ``/run/user/<uid>/isaac-ipc/start-gate``
+    and persistent Vulkan readbacks under ``.isaac-test-data/shared-cache/graphics-readback``.
+    Paths outside ``.isaac-test-data`` (offline unit tests) fall back to ``runtime/cache``.
+    """
+    import os
+    raw = Path(path)
+    resolved = raw.resolve()
+    runtime = resolved if resolved.name == 'runtime' else resolved / 'runtime'
+    data_root = Path(os.environ.get('ISAAC_EXPERIMENT_DATA_ROOT')
+                     or (Path(__file__).resolve().parents[3] / '.isaac-test-data')).resolve()
+    if resolved.is_relative_to(data_root):
+        ipc_user = Path('/run/user') / str(os.getuid())
+        lock_dir = ((ipc_user / 'isaac-ipc/start-gate') if ipc_user.is_dir()
+                    else (Path('/dev/shm') if Path('/dev/shm').is_dir() else Path('/tmp')) / f'ora-robodojo-{os.getuid()}/start-gate')
+        lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try: lock_dir.chmod(0o700)
+        except OSError: pass
+        readback_dir = (data_root / 'shared-cache/graphics-readback' if os.environ.get('ISAAC_SHARED_CACHE', '1') != '0'
+                        else runtime / 'cache/graphics-readback')
+        readback_dir.mkdir(parents=True, exist_ok=True)
+        return lock_dir, readback_dir
+    fallback_runtime = raw if raw.name == 'runtime' else raw / 'runtime'
+    lock_dir = fallback_runtime / 'cache/start-gate'
+    readback_dir = fallback_runtime / 'cache/graphics-readback'
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    readback_dir.mkdir(parents=True, exist_ok=True)
+    return lock_dir, readback_dir
+
+
 def prepare_process(run):
-    """Process-wide simulator settings that must be in place before a session is made: the start gate's cache goes to
-    this run's folder (formal_worker set this itself until v0.4.27)."""
+    """Process-wide simulator settings that must be in place before a session is made: tmpfs start-gate locks and shared
+    Vulkan readback cache for Test-container runs, with automatic ``run/'runtime/cache'`` fallback for offline unit tests."""
     from ora.environment.backends.robodojo import start_gate
-    cache = Path(run) / 'runtime/cache/start-gate'; cache.mkdir(parents=True, exist_ok=True); start_gate.root = lambda: cache
-    return cache
+    lock_dir, readback_dir = _process_gate_dirs(run)
+    orig_gate = getattr(start_gate, '_orig_gate', start_gate.gate)
+    orig_cached = getattr(start_gate, '_orig_cached', start_gate.cached)
+    start_gate._orig_gate = orig_gate
+    start_gate._orig_cached = orig_cached
+    start_gate.root = lambda: lock_dir
+    start_gate.gate = lambda name, slots, *, timeout_s, directory=None: orig_gate(
+        name, slots, timeout_s=timeout_s, directory=lock_dir if directory in (None, readback_dir) else directory)
+    start_gate.cached = lambda name, inputs, produce, *, timeout_s, directory=None: orig_cached(
+        name, inputs, produce, timeout_s=timeout_s, directory=directory or readback_dir)
+    return lock_dir
 
 
 class IsaacHostPrivate:
@@ -365,8 +406,37 @@ class IsaacHostPrivate:
         return rows
 
     def camera_frames(self):
-        """Raw observation of the three cameras for the motion record (the environment's own get_obs())."""
-        return self._session.environment.get_obs()
+        """Lightweight single-render RGB-only readback of the three cameras for the host motion record.
+
+        Formal policy observations keep ``observe()`` (double-frame synchronization, depth readback and
+        ``_robot_geometry_gate``) untouched; fake unit-test environments without capture views fall back to ``get_obs()``.
+        """
+        env = self._session.environment
+        cm = getattr(env, 'capture_manager', None)
+        cam_mgr = getattr(env, 'camera_manager', None)
+        if (not hasattr(env, 'render') or cm is None or cam_mgr is None
+                or not getattr(cm, 'tiled_cameras', None) or not getattr(cam_mgr, 'camera_names', None)):
+            return env.get_obs()
+        before = int(self._session._clock())
+        env.render()
+        if int(self._session._clock()) != before:
+            raise RuntimeError('motion camera render advanced physics')
+        buffers = getattr(cm, '_output_buffers', {})
+        vision = {}
+        for cam_id, camera_name in enumerate(cam_mgr.camera_names[0]):
+            pre_out = buffers.get(cam_id, {}).get('rgb')
+            try:
+                out, _ = cm.tiled_cameras[cam_id].get_data('rgb', out=pre_out)
+            except ValueError as exc:
+                if '(0,)' not in str(exc): raise
+                env.render()
+                if int(self._session._clock()) != before:
+                    raise RuntimeError('motion camera render advanced physics')
+                out, _ = cm.tiled_cameras[cam_id].get_data('rgb', out=pre_out)
+            arr = out.numpy() if hasattr(out, 'numpy') else (out.cpu().numpy() if hasattr(out, 'cpu') else out)
+            color = arr[0][:, :, :3]
+            vision[camera_name] = {'color': color, 'shape': color.shape}
+        return {'vision': vision}
 
 
 def attach(session, run=None, mode=None):
@@ -375,6 +445,7 @@ def attach(session, run=None, mode=None):
     policy = IsaacRobodojoBackend(session, mode); host = IsaacHostPrivate(session, mode)
     session.backend = policy
     if run is not None:
+        from formal_io import save
         info = {'policy_backend': policy.describe(), 'host_private': host.describe()}
-        Path(run, 'backend-info.json').write_text(json.dumps(info, indent=1, ensure_ascii=False))
+        save(Path(run, 'backend-info.json'), info)
     return policy, host
