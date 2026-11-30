@@ -162,6 +162,4 @@ if __name__ == "__main__":
     _code = main()
     sys.stdout.flush()
     sys.stderr.flush()
-    if "omni.kit.app" in sys.modules:
-        os._exit(_code)
-    raise SystemExit(_code)
+    os._exit(_code)
