@@ -327,9 +327,12 @@ def finish(run, mount, code=None):
                 rec.result["physical_goal_met"] = physical[name]
                 break
     common = _json(run, "private-common-physics/audit.json")
+    if cfg.get("task") in ("stack_blocks", "deposit_coin", "push_T"):
+        rec.stats["common_state_passed"] = common.get("state_passed")
+        rec.stats["common_action_and_state_passed"] = common.get("passed")
+        if not common:
+            rec.gap("common_physics", "本场缺少跨版本共同物理核验读数")
     if common:
-        rec.result["common_state_passed"] = common.get("state_passed")
-        rec.result["common_action_and_state_passed"] = common.get("passed")
         def status(value):
             return "通过" if value is True else "失败" if value is False else "未知"
         rec.stats.setdefault("findings", []).append(
