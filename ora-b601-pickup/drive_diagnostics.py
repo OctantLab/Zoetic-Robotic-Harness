@@ -318,18 +318,13 @@ class DriveDiagnostics:
                 raise
             if active and not self.closed:
                 after = session._clock()
-                sampled_ok = False
-                if self.contact_enabled and self.source_stream is not None:
-                    sampled_ok = self.sample_buffer(before, after)
-                if sampled_ok:
-                    n_dedup = len(self._deferred_callback_rows)
-                    if n_dedup:
-                        self.totals['callback']['deduped_to_source_buffer'] += n_dedup
-                        self.action_filter_counts['deduped_to_source_buffer'] += n_dedup
-                        self._deferred_callback_rows.clear()
-                else:
-                    self._flush_deferred_callbacks()
-                self._defer_non_robot_callback = False
+                written = Counter()
+                try:
+                    if self.contact_enabled and self.source_stream is not None:
+                        self.sample_buffer(before, after, written=written)
+                finally:
+                    self._flush_deferred_callbacks(written)
+                    self._defer_non_robot_callback = False
                 self.sample()
             else:
                 self._flush_deferred_callbacks()
@@ -350,13 +345,28 @@ class DriveDiagnostics:
             cache[raw_id] = found
         return found
 
-    def _flush_deferred_callbacks(self):
+    @staticmethod
+    def _contact_key(row, step):
+        return (step, row['actor0'], row['actor1'], row['collider0'], row['collider1'],
+                row.get('event_type'), json.dumps(row['contacts'], allow_nan=False))
+
+    def _flush_deferred_callbacks(self, written=None):
         pending = getattr(self, '_deferred_callback_rows', None)
         if not pending:
             return
         counts = self.totals['callback']
         act_counts = getattr(self, 'action_filter_counts', None)
-        for row in pending:
+        for row, reported_step in pending:
+            # Native callbacks carry a delivery clock, which can lag the event.
+            # Only an explicit source stamp from a reporting adapter is comparable.
+            if written and reported_step is not None:
+                key = self._contact_key(row, reported_step)
+                if written[key] > 0:
+                    written[key] -= 1
+                    counts['deduped_to_source_buffer'] += 1
+                    if act_counts is not None:
+                        act_counts['deduped_to_source_buffer'] += 1
+                    continue
             _tag(row, 'contact_report')
             self.stream.write(json.dumps(row, allow_nan=False)+'\n')
             counts['retained'] += 1
@@ -364,7 +374,7 @@ class DriveDiagnostics:
                 act_counts['retained'] += 1
         pending.clear()
 
-    def _record_reports(self, headers, data, *, source_step=None):
+    def _record_reports(self, headers, data, *, source_step=None, written=None):
         direct = source_step is not None
         method = 'current_step_buffer' if direct else 'callback'
         stream = self.source_stream if direct else self.stream
@@ -396,7 +406,7 @@ class DriveDiagnostics:
                    'collider0': self._sdf_path(h.collider0),
                    'collider1': self._sdf_path(h.collider1),
                    'action_id': context.get('action_id'), 'contact_event_physics_step': source_step,
-                   'contacts': []}
+                   'event_type': str(h.type) if hasattr(h, 'type') else None, 'contacts': []}
             if direct:
                 row['buffer_read_physics_clock'] = clock
                 row['action_association'] = 'sampled_action'
@@ -409,13 +419,15 @@ class DriveDiagnostics:
                 row['contacts'].append({'separation_m': float(separation) if separation is not None and np.isfinite(separation) else None,
                                         'impulse': list(c.impulse), 'normal': list(c.normal), 'position': list(c.position)})
             if defer_non_robot and not robot_involved:
-                self._deferred_callback_rows.append(row)
+                self._deferred_callback_rows.append((row, getattr(h, 'contact_event_physics_step', None)))
                 continue
             _tag(row, 'source_contact' if direct else 'contact_report')
             stream.write(json.dumps(row, allow_nan=False)+'\n')
             counts['retained'] += 1
             if act_counts is not None:
                 act_counts['retained'] += 1
+            if direct and written is not None and not robot_involved:
+                written[self._contact_key(row, source_step)] += 1
             if not direct and self.context and robot_involved:
                 self.contacts.append(row)
 
@@ -429,7 +441,7 @@ class DriveDiagnostics:
             if len(self.errors) < 30:
                 self.errors.append({'contact_callback': repr(exc)})
 
-    def sample_buffer(self, before, after):
+    def sample_buffer(self, before, after, *, written=None):
         # The native API exposes a one-step buffer. A callback has no source index.
         # Never assign this stamp to a deferred callback or to a multi-step interval.
         counts = self.totals['current_step_buffer']
@@ -443,7 +455,7 @@ class DriveDiagnostics:
                 headers, data, *_ = self.interface.get_contact_report()
                 if self.session._clock() != after:
                     raise ValueError('physics clock advanced during contact read')
-                self._record_reports(headers, data, source_step=after)
+                self._record_reports(headers, data, source_step=after, written=written)
             except Exception as exc:
                 reason = repr(exc)
         counts['unavailable_steps' if reason else 'sampled_steps'] += 1
@@ -553,7 +565,7 @@ class DriveDiagnostics:
             'distractor_paths_excluded': len(getattr(self, 'distractor_paths', ())),
             'capture_after': 'diagnostics attached after environment initialization',
             'source_scope': 'independent get_contact_report() read after each single native physics step of an active action',
-            'callback_scope': 'robot contacts on every delivery; non-robot contacts written to physics.jsonl.gz only when source buffer is inactive or unavailable on that step',
+            'callback_scope': 'robot contacts on every delivery; non-robot callbacks retained unless an explicit source step and complete contact payload match a written source row one-to-one',
             'clock_bounds_by_channel': self.windows, 'counts': self.totals,
             'contact_filter': {
                 'headers_seen': int(cb.get('headers_seen', 0) + sb.get('headers_seen', 0)),

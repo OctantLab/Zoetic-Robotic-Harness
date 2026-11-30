@@ -200,6 +200,8 @@ def test_single_copy_source_contacts_speculative_filter_and_private_marker(tmp_p
                 if tick == 5:
                     pts.append(make_pt([0., 0., 0.2], 0.0))
                     hdrs.append(make_header(paths[c], '/World/robot0/finger', 5, 1))
+                for h in hdrs:
+                    h.contact_event_physics_step = tick
                 cur_report['headers'] = hdrs
                 cur_report['data'] = pts
                 env.sim_step()
@@ -249,3 +251,46 @@ def test_single_copy_source_contacts_speculative_filter_and_private_marker(tmp_p
         assert scan['passed'] is True
     finally:
         pm.STATE.update(marker=None, tagged={}, boundary_checked=0, boundary_hits=[])
+
+
+@pytest.mark.parametrize('stamps,direct_impulses,expected_dedup,available', [
+    ([14], [], 0, True),
+    ([14], [1], 1, True),
+    ([14, 14], [1], 1, True),
+    ([14], [2], 0, True),
+    ([13, None], [1, 1], 0, True),
+    ([14, 14], [1, None], 1, False),
+])
+def test_contact_callback_reconciliation(stamps, direct_impulses, expected_dedup, available):
+    from collections import Counter
+    from io import StringIO
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'ora-b601-pickup'))
+    from drive_diagnostics import DriveDiagnostics
+
+    def header(offset, stamp=None):
+        return SimpleNamespace(actor0='/env/rigid/block/a', actor1='/env/Table/top',
+                               collider0='/a/c', collider1='/table/c', contact_data_offset=offset,
+                               num_contact_data=1, contact_event_physics_step=stamp)
+
+    def point(impulse):
+        return SimpleNamespace(impulse=[0, 0, impulse], separation=0., normal=[0, 0, 1], position=[0, 0, 0])
+
+    diag = DriveDiagnostics.__new__(DriveDiagnostics)
+    diag.session = SimpleNamespace(_clock=lambda: 14)
+    diag.context = {'action_id': 'hold'}
+    diag.task = 'stack_blocks'
+    diag.stream, diag.source_stream = StringIO(), StringIO()
+    diag.totals = {'callback': Counter(), 'current_step_buffer': Counter()}
+    diag._defer_non_robot_callback = True
+    diag._deferred_callback_rows = []
+    diag._record_reports([header(i, stamp) for i, stamp in enumerate(stamps)], [point(1)] * len(stamps))
+    diag.interface = SimpleNamespace(get_contact_report=lambda: (
+        [header(i) for i in range(len(direct_impulses))], [point(v) for v in direct_impulses if v is not None]))
+    written = Counter()
+    assert diag.sample_buffer(13, 14, written=written) is available
+    diag._flush_deferred_callbacks(written)
+    assert diag.totals['callback']['deduped_to_source_buffer'] == expected_dedup
+    retained = list(map(json.loads, diag.stream.getvalue().splitlines()))
+    assert len(retained) == len(stamps) - expected_dedup
+    assert all(r['contact_event_physics_step'] is None and r['callback_delivery_physics_clock'] == 14 for r in retained)
