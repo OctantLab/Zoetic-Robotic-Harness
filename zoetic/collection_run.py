@@ -359,13 +359,13 @@ def finish(run, mount):
     )
     task_common = (evaluation.get("physical_evidence") or {}).get("common_physics")
     if cfg.get("task") in ("stack_blocks", "deposit_coin", "push_T"):
-        rec.result["common_state_passed"] = (task_common or {}).get("state_passed")
-        rec.result["common_action_and_state_passed"] = (task_common or {}).get("passed")
+        rec.stats["common_state_passed"] = (task_common or {}).get("state_passed")
+        rec.stats["common_action_and_state_passed"] = (task_common or {}).get("passed")
         label = {True: "是", False: "否", None: "未知"}
         rec.stats["findings"].append(
             "跨版本共同判据：终态几何、稳定与承托 "
-            + label[rec.result["common_state_passed"]] + "，含机器人动作历史的完整结果 "
-            + label[rec.result["common_action_and_state_passed"]] + "。"
+            + label[rec.stats["common_state_passed"]] + "，含机器人动作历史的完整结果 "
+            + label[rec.stats["common_action_and_state_passed"]] + "。"
         )
         if not task_common:
             rec.gap("common_physics", "本场缺少跨版本共同物理核验读数")
