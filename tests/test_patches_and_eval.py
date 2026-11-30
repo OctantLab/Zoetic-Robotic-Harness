@@ -219,6 +219,8 @@ def test_asset_patch_gating_and_all_50_digits_plus_profiles():
     assert patches_enabled("b601", "cpu") is True
     assert patches_enabled("arx_x5", "cpu") is False
     assert patches_enabled("b601", "cuda:0") is False
+    assert patches_enabled("b601", "cuda:0", "fill_egg_holder") is True
+    assert patches_enabled("b601", "cuda:0", "arrange_largest_number") is False
     assert patches_enabled("arx_x5", "cuda:0") is False
 
     tbl = load_patch_table()

@@ -10,6 +10,7 @@ from collections import deque
 from copy import deepcopy
 import contextlib
 import fcntl
+from functools import lru_cache
 import hashlib
 import importlib
 import json
@@ -29,6 +30,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .raw_contacts import RawContacts, action_scope, native_header
 from .task_physics import ARMS, TASK_OBJECTS, TaskContacts, check_startup_contacts, discover_task_actors, startup_contact_fixture
 from .asset_patches import install_asset_patches, run_settle_precheck
 from .evaluator import FourWayEvaluator, collect_scene_visible_meshes
@@ -797,6 +799,7 @@ class SimRobodojoBackend:
         art = rm.robot_key[rm.robot_list.index(robot)]
         return float(np.max(np.abs(_to_np(art.data.applied_torque[0, robot.arm_joint_indices]))))
 
+    @action_scope
     def stream_joint_path(
         self, arm: str, waypoints_q: Sequence[Sequence[float]], *,
         planned_path_kind: Literal["cartesian_line", "joint_interpolation"] = "cartesian_line",
@@ -897,6 +900,7 @@ class SimRobodojoBackend:
             measurement_source="simulator_link_pose_and_joint_encoders",
         )
 
+    @action_scope
     def drive_gripper(self, targets_width_m: Mapping[str, float], *, max_ticks: int = 25) -> ActionReceipt:
         self._action_seq += 1
         aid = f"act-{self._action_seq:04d}"
@@ -944,6 +948,7 @@ class SimRobodojoBackend:
             measurement_source="simulator_link_pose_and_joint_encoders",
         )
 
+    @action_scope
     def hold_steps(self, ticks: int) -> ActionReceipt:
         self._action_seq += 1
         aid = f"act-{self._action_seq:04d}"
@@ -961,6 +966,7 @@ class SimRobodojoBackend:
             measurement_source="simulator_link_pose_and_joint_encoders",
         )
 
+    @action_scope
     def step_opponent_turn(self, max_ticks: int = 250) -> ActionReceipt:
         self._action_seq += 1
         aid = f"act-{self._action_seq:04d}"
@@ -985,6 +991,9 @@ class SimRobodojoBackend:
         )
 
     def flush_recordings(self) -> dict[str, Any]:
+        if getattr(self, "_raw_contacts", None) is not None:
+            self._raw_contacts.flush()
+            self._db.set_meta("raw_contact_timing", self._raw_contacts.timings)
         flushed_rows = self._ring.flush()
         vmeta = self._video.close() if self._video is not None else {}
         payload = {
@@ -1003,7 +1012,11 @@ class SimRobodojoBackend:
         # Do NOT call self._app.close(): omni.syntheticdata.plugin deadlocks in C++ while holding
         # the GIL during plugin unload; __main__.py calls os._exit(code) after DB & stdout flush,
         # allowing the Linux kernel to reclaim CUDA/Vulkan contexts in <5ms with zero hang.
-        self.flush_recordings()
+        try:
+            self.flush_recordings()
+        finally:
+            if getattr(self, "_raw_contacts", None) is not None:
+                self._raw_contacts.close()
 
 
 class RobodojoSimInspector:
@@ -1116,11 +1129,17 @@ def create_sim_session(config: RunConfig, run_dir: Path, db: RunDB) -> tuple[Rob
         launcher = AppLauncher(headless=True, enable_cameras=True, fast_shutdown=True, device=cfg.physics_device, experience=str(exp_file), kit_args=kit_args)
         app = launcher.app
     _LIVE_KIT_REFS.append((launcher, app))
-    return _init_live_session(cfg=cfg, run_dir=run_dir, db=db, app=app, rt_dir=rt_dir, privacy_file=privacy_file, vk_binding=vk_binding, vk_paths=vk_paths)
+    raw = RawContacts(run_dir, cfg.physics_device)
+    try:
+        return _init_live_session(cfg=cfg, run_dir=run_dir, db=db, app=app, rt_dir=rt_dir,
+                                  privacy_file=privacy_file, vk_binding=vk_binding, vk_paths=vk_paths, raw=raw)
+    except BaseException:
+        raw.close()
+        raise
 
 
 def _init_live_session(
-    *, cfg: RunConfig, run_dir: Path, db: RunDB, app: Any, rt_dir: Path,
+    *, cfg: RunConfig, run_dir: Path, db: RunDB, app: Any, rt_dir: Path, raw: RawContacts,
     privacy_file: Path, vk_binding: dict[str, Any], vk_paths: Mapping[str, Path],
 ) -> tuple[RobotBackend, SimInspector, dict[str, Any]]:
     if str(vk_paths["layer"]) not in Path("/proc/self/maps").read_text(encoding="utf-8"):
@@ -1154,6 +1173,8 @@ def _init_live_session(
     composed = process_randomization(composed)
     composed, _ = process_config(composed, task_name=cfg.task)
     composed.sim.scene.num_envs = 1
+    from .cuda_joint_limits import install_cuda_joint_limits
+    install_cuda_joint_limits(cfg.physics_device)
     composed.sim.device = cfg.physics_device
     composed.sim.seed = [0]
     composed.camera.default_frequency = 25
@@ -1229,6 +1250,10 @@ def _init_live_session(
     env.scene_manager.apply_saved_poses(env_idx_list=[0])
     env.robot_manager.set_origin_endpose()
     env.robot_manager.set_robot_init_state()
+    if cfg.physics_device.startswith("cuda"):
+        from .cuda_joint_limits import HostLayoutPoses
+        parser = env.reward_manager.func_parser
+        parser.layout_manager = HostLayoutPoses(parser.layout_manager)
     env.reward_manager.init_state()
     env.run_reward()
     if hasattr(env, "get_score"):
@@ -1333,6 +1358,47 @@ def _init_live_session(
     direct_error = None
     contact_peak = [0.0]
     interface = None
+    action_phase = 0
+
+    @lru_cache(maxsize=4096)
+    def native_path(identifier):
+        return str(PhysicsSchemaTools.intToSdfPath(identifier))
+
+    # Carb's documented pickle state is a detached (x, y, z) float tuple.
+    # Sequence iteration otherwise crosses the native boundary for each component.
+    copy_vector = carb.Float3.__getstate__
+
+    def capture(headers, data, *, source_step=None, delivery_step=None, friction=None):
+        channel = "direct" if source_step is not None else "callback"
+        record = {"channel": channel, "source_step": source_step, "delivery_step": delivery_step,
+                  "read_step": int(env.sim.sim.current_time_step_index), "action_phase": action_phase,
+                  "native_header_count": len(headers), "headers": [], "available": True, "missing_reason": None}
+        try:
+            started = time.perf_counter()
+            for h in headers:
+                record["headers"].append(native_header(h, data, native_path, friction, copy_vector=copy_vector))
+            detached = time.perf_counter()
+            raw.timings["detach_native_s"] += detached - started
+            for copied in record["headers"]:
+                actors = (copied["paths"]["actor0"], copied["paths"]["actor1"])
+                points = ((p["impulse"], p["separation"]) for p in copied["contacts"])
+                if channel == "direct":
+                    direct.collect_points(points, actors, None, source_step)
+                else:
+                    peak = tracker.collect_points(points, actors, delivery_step,
+                                                  robot_peak=any("/robot" in a for a in actors))
+                    contact_peak[0] = max(contact_peak[0], peak / PHYSICS_STEP_S)
+            raw.timings["aggregate_s"] += time.perf_counter() - detached
+            if channel == "direct" and source_step != int(env.sim.sim.current_time_step_index):
+                raise ValueError("physics clock advanced during raw native copy")
+            if not headers and cfg.physics_device.startswith("cuda"):
+                record["coverage"] = "empty_native_read_on_cuda_unverified"
+        except Exception as exc:
+            record.update(available=False, missing_reason=repr(exc))
+            raise
+        finally:
+            raw.append(record)
+
     try:
         from omni.physx import get_physx_simulation_interface
         interface = get_physx_simulation_interface()
@@ -1340,12 +1406,7 @@ def _init_live_session(
         def _on_contacts(headers: Any, data: Any) -> None:
             try:
                 counts["callback_headers"] += len(headers)
-                for h in headers:
-                    actors = tuple(str(PhysicsSchemaTools.intToSdfPath(a)) for a in (h.actor0,h.actor1))
-                    tracker.collect(h,data,actors,int(env.sim.sim.current_time_step_index))
-                    if any("/robot" in a for a in actors):
-                        for i in range(h.contact_data_offset, h.contact_data_offset+h.num_contact_data):
-                            contact_peak[0] = max(contact_peak[0], float(np.linalg.norm(data[i].impulse))/PHYSICS_STEP_S)
+                capture(headers, data, delivery_step=int(env.sim.sim.current_time_step_index))
             except Exception as exc:
                 tracker.error = repr(exc)
         tracker.subscription = interface.subscribe_contact_report_events(_on_contacts)
@@ -1367,25 +1428,36 @@ def _init_live_session(
         before_step = int(env.sim.sim.current_time_step_index)
         tracker.reset()
         direct.reset()
-        res = orig_sim_step(render=render)
+        try:
+            res = orig_sim_step(render=render)
+        except BaseException as exc:
+            raw.append({"channel":"direct", "source_step":None, "delivery_step":None,
+                        "previous_step":before_step, "read_step":int(env.sim.sim.current_time_step_index),
+                        "action_phase":action_phase, "available":False, "headers":[],
+                        "missing_reason":f"native step interrupted: {type(exc).__name__}"})
+            raise
         step_idx = int(env.sim.sim.current_time_step_index)
         direct_ok = False
+        attempted_capture = False
         try:
             if interface is None or step_idx != before_step + 1:
                 raise ValueError("single-step contact buffer unavailable")
-            headers, data, *_ = interface.get_contact_report()
+            headers, data, *anchors = interface.get_contact_report()
             if int(env.sim.sim.current_time_step_index) != step_idx:
                 raise ValueError("clock changed during contact buffer read")
             counts["direct_headers"] += len(headers)
-            for h in headers:
-                actors = tuple(str(PhysicsSchemaTools.intToSdfPath(a)) for a in (h.actor0,h.actor1))
-                direct.collect(h,data,actors,None,source_step=step_idx)
+            attempted_capture = True
+            capture(headers, data, source_step=step_idx, friction=anchors[0] if anchors else None)
             direct.subscription = True
             direct_ok = True
             counts["direct_steps"] += 1
         except Exception as exc:
             direct_error = repr(exc)
             counts["direct_missing_steps"] += 1
+            if not attempted_capture:
+                raw.append({"channel":"direct", "source_step":None, "delivery_step":None,
+                            "read_step":step_idx, "previous_step":before_step, "action_phase":action_phase,
+                            "available":False, "missing_reason":direct_error, "headers":[]})
         opens, tcp = [], []
         for arm in ARMS:
             try:
@@ -1437,6 +1509,7 @@ def _init_live_session(
             "processing_disabled_before_setup":prior_disabled, "processing_enabled_after_setup":contact_processing_enabled,
             "registered_at_spawn":contact_roots, "task_actor_paths":paths, "arm_actor_paths":arm_paths,
             **counts, "callback_error":tracker.error, "direct_read_error":direct_error,
+            "raw_archive":"private-native-contacts/contacts-*.jsonl.gz",
             "sampling":"250 Hz; native post-single-step buffer and callback aggregates recorded separately",
         })
         return ring.recorded()
@@ -1445,6 +1518,7 @@ def _init_live_session(
         config=cfg, env=env, app=app, run_dir=run_dir, db=db, robots=robots,
         ring=ring, video=video, sync_wrist_fn=_sync_wrists, sim_step_contact_peak=contact_peak, lock_handle=KIT_LOCK_PATH,
     )
+    backend._raw_contacts = raw
     if video is not None:
         _sync_wrists()
         env.render()

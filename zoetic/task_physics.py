@@ -1,6 +1,7 @@
 """M11 host-private placement and manipulation evidence. Lengths are metres and impulses are N·s."""
 from __future__ import annotations
 
+import math
 from itertools import combinations
 from typing import Any, Mapping, Sequence
 
@@ -182,9 +183,16 @@ class TaskContacts:
         return None
 
     def collect(self, h, data, actors, delivery_step, source_step=None):
+        native = (data[i] for i in range(h.contact_data_offset, h.contact_data_offset + h.num_contact_data))
+        return self.collect_points(((p.impulse, getattr(p, "separation", None)) for p in native),
+                                   actors, delivery_step, source_step)
+
+    def collect_points(self, points, actors, delivery_step, source_step=None, *, robot_peak=False):
         c0, c1 = self._classify(actors[0]), self._classify(actors[1])
         if c0[0] != "target" and c1[0] != "target":
-            return
+            if robot_peak:
+                return max((math.hypot(*vec) for vec, _ in points), default=0.)
+            return 0.
         names = (
             c0[1] if c0[0] in ("target", "table") else None,
             c1[1] if c1[0] in ("target", "table") else None,
@@ -203,35 +211,51 @@ class TaskContacts:
             elif c1[0] == "arm" and c0[0] == "target":
                 arm_pair = (c1[1], c0[1])
 
-        for i in range(h.contact_data_offset, h.contact_data_offset + h.num_contact_data):
-            pt = data[i]
-            vec = np.asarray(pt.impulse, dtype=float)
-            if not np.isfinite(vec).all():
+        sum_x = sum_y = sum_z = magnitude = peak = 0.0
+        has_points = False
+        gap = math.inf
+        horizontal = pair_imp in self.horizontal
+        named_tool = horizontal and pair_imp[0] != "table"
+        for vec, d in points:
+            has_points = True
+            x, y, z = vec
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
                 raise ValueError("non-finite contact impulse")
             if pair_imp is not None:
-                self.impulses[pair_imp] += sign * float(vec[2])
-                if pair_imp in self.horizontal:
-                    self.horizontal[pair_imp] += sign * vec[:2]
-                    if pair_imp[0] != "table":
-                        # Preserve the pre-existing per-object aggregate alongside
-                        # the new named tool contact for old consumers.
-                        magnitude = float(np.linalg.norm(vec))
-                        for name in pair_imp:
-                            self.other[name] += magnitude
-                d = getattr(pt, "separation", None)
-                if d is not None and np.isfinite(d):
-                    self.gaps[pair_imp] = float(np.fmin(self.gaps[pair_imp], d))
-            elif finger_pair is not None and finger_pair in self.finger:
-                self.finger[finger_pair] += float(np.linalg.norm(vec))
-            elif arm_pair is not None and arm_pair in self.arm_impulses:
-                self.arm_impulses[arm_pair] += float(np.linalg.norm(vec))
-            else:
-                mag = float(np.linalg.norm(vec))
-                for kind, n in (c0, c1):
-                    if kind == "target" and n in self.other:
-                        self.other[n] += mag
-            self.delivery.append(delivery_step)
-            self.source.append(source_step)
+                sum_z += z
+                if horizontal:
+                    sum_x += x
+                    sum_y += y
+                if d is not None and math.isfinite(d):
+                    gap = min(gap, d)
+            if pair_imp is None or named_tool or robot_peak:
+                norm = math.sqrt(x*x + y*y + z*z)
+                magnitude += norm
+                if robot_peak:
+                    peak = max(peak, norm)
+        if not has_points:
+            return 0.
+        if pair_imp is not None:
+            self.impulses[pair_imp] += sign * sum_z
+            if horizontal:
+                self.horizontal[pair_imp][0] += sign * sum_x
+                self.horizontal[pair_imp][1] += sign * sum_y
+            if gap != math.inf:
+                self.gaps[pair_imp] = min(float(gap), self.gaps[pair_imp])
+            if named_tool:
+                for name in pair_imp:
+                    self.other[name] += magnitude
+        elif finger_pair in self.finger:
+            self.finger[finger_pair] += magnitude
+        elif arm_pair in self.arm_impulses:
+            self.arm_impulses[arm_pair] += magnitude
+        else:
+            for kind, name in (c0, c1):
+                if kind == "target" and name in self.other:
+                    self.other[name] += magnitude
+        self.delivery.append(delivery_step)
+        self.source.append(source_step)
+        return peak
 
     def values(self):
         if self.subscription is None or self.error:

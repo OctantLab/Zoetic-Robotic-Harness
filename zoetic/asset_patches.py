@@ -18,9 +18,9 @@ from scipy.spatial.transform import Rotation
 PATCH_TABLE_PATH = Path(__file__).with_name("asset_patches.json")
 
 
-def patches_enabled(robot: str, physics_device: str) -> bool:
-    """Enable declarative physics patches strictly for robot=='b601' and physics_device=='cpu'."""
-    return robot == "b601" and physics_device == "cpu"
+def patches_enabled(robot: str, physics_device: str, task: str | None = None) -> bool:
+    """Use corrected egg geometry on both devices. Other repairs remain CPU-specific."""
+    return robot == "b601" and (physics_device == "cpu" or (task == "fill_egg_holder" and physics_device == "cuda:0"))
 
 
 @lru_cache(maxsize=None)
@@ -64,7 +64,7 @@ def match_asset_patch(
     category: str | None = None, model_idx: int | None = None, table: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Match an asset against `asset_patches.json` by SHA-256, category, unit scale, and mass."""
-    if not patches_enabled(robot, physics_device):
+    if not patches_enabled(robot, physics_device, task):
         return None
     tbl = table or load_patch_table()
     task_spec = tbl.get("tasks", {}).get(task)
@@ -361,8 +361,10 @@ def apply_stage_patches(env: Any, task: str, table: Mapping[str, Any]) -> dict[s
 
 def install_asset_patches(env: Any, *, config: Any, run_dir: Path, db: Any = None) -> dict[str, Any]:
     """Attach pre-cook USD layer patching + stage patching to a RoboDojo task environment."""
-    enabled, table = patches_enabled(config.robot, config.physics_device), load_patch_table()
+    enabled, table = patches_enabled(config.robot, config.physics_device, config.task), load_patch_table()
     summary: dict[str, Any] = {"enabled": enabled, "robot": config.robot, "physics_device": config.physics_device, "task": config.task, "applied": {}, "stage_patch": {}}
+    if config.task == "fill_egg_holder" and config.physics_device == "cuda:0":
+        summary["scientific_device_comparison"] = "CUDA egg physics is diagnostic. CPU is the reference device for cross-version comparisons. The fixed-load fixture produced different contact forces and empty CUDA native contact headers under confirmed load. Filtered tensor forces are a separate channel."
     if not enabled or config.task not in table.get("tasks", {}):
         if db is not None:
             db.set_meta("asset_patches", summary)
