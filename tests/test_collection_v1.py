@@ -93,3 +93,17 @@ def test_failed_task_admitted_only_if_input_is_verifiable(tmp_path):
     r.write(tmp_path)
     state = c.read(c.registry_path(tmp_path))
     assert state["registered_run_ids"] == [run.name] and state["eligible_run_ids"] == []
+
+
+def test_inspection_preserves_raw_database_hash(tmp_path):
+    from zoetic.__main__ import _inspect_db
+    from zoetic.storage import RunDB
+
+    path = tmp_path / "run.db"
+    db = RunDB(path)
+    db.set_meta("run_id", "new-run")
+    db.close()
+    before = c.digest(path)
+    assert _inspect_db(path, "tokens")["tokens"]["single_requests"] == 0
+    assert before == c.digest(path)
+    assert not path.with_name("run.db-wal").exists()

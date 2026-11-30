@@ -107,7 +107,7 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
 def _inspect_db(db_path: Path, section: str) -> dict[str, Any]:
     if not db_path.is_file():
         raise FileNotFoundError(f"RunDB file not found: {db_path}")
-    db = RunDB(db_path)
+    db = RunDB(db_path, read_only=True)
     try:
         meta = db.all_meta()
         tokens = db.token_summary()
@@ -181,7 +181,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    _code = main()
+    # Isaac Kit's Python exit handlers can hang even when an unexpected export error
+    # has already closed all run files. Flush the traceback and terminate on every path.
+    try:
+        _code = main()
+    except KeyboardInterrupt:
+        _code = 130
+    except SystemExit as exc:
+        _code = exc.code if isinstance(exc.code, int) else 1 if exc.code else 0
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        _code = 1
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(_code)

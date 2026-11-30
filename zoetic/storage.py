@@ -261,8 +261,16 @@ CREATE TABLE IF NOT EXISTS experience_records (
 class RunDB:
     """Single-file SQLite WAL store keeping one persistent descriptor for an entire episode."""
 
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, *, read_only: bool = False):
         self.path = Path(db_path)
+        self.read_only = read_only
+        if read_only:
+            uri = self.path.resolve(strict=True).as_uri() + "?mode=ro"
+            wal = self.path.with_name(self.path.name + "-wal")
+            if not wal.exists() or wal.stat().st_size == 0:
+                uri += "&immutable=1"
+            self.conn = sqlite3.connect(uri, uri=True)
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
@@ -465,6 +473,9 @@ class RunDB:
         }
 
     def close(self) -> None:
+        if self.read_only:
+            self.conn.close()
+            return
         try:
             self.conn.commit()
             self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
