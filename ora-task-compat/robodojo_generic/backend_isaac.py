@@ -12,6 +12,7 @@ with a different rule. ``COVERAGE`` / ``HOST_COVERAGE`` say what is here and wha
 The policy-face object still holds the session internally (it has to, while it forwards); what the structure guarantees
 is that the host-private face is a separate object that the policy face does not reference.
 """
+from contextlib import nullcontext
 import json
 import time
 from pathlib import Path
@@ -417,26 +418,30 @@ class IsaacHostPrivate:
         if (not hasattr(env, 'render') or cm is None or cam_mgr is None
                 or not getattr(cm, 'tiled_cameras', None) or not getattr(cam_mgr, 'camera_names', None)):
             return env.get_obs()
-        before = int(self._session._clock())
-        env.render()
-        if int(self._session._clock()) != before:
-            raise RuntimeError('motion camera render advanced physics')
-        buffers = getattr(cm, '_output_buffers', {})
-        vision = {}
-        for cam_id, camera_name in enumerate(cam_mgr.camera_names[0]):
-            pre_out = buffers.get(cam_id, {}).get('rgb')
-            try:
-                out, _ = cm.tiled_cameras[cam_id].get_data('rgb', out=pre_out)
-            except ValueError as exc:
-                if '(0,)' not in str(exc): raise
-                env.render()
-                if int(self._session._clock()) != before:
-                    raise RuntimeError('motion camera render advanced physics')
-                out, _ = cm.tiled_cameras[cam_id].get_data('rgb', out=pre_out)
-            arr = out.numpy() if hasattr(out, 'numpy') else (out.cpu().numpy() if hasattr(out, 'cpu') else out)
-            color = arr[0][:, :, :3]
-            vision[camera_name] = {'color': color, 'shape': color.shape}
-        return {'vision': vision}
+        capture = getattr(self._session, "rgb_capture", None)
+        with capture("motion_rgb") if capture else nullcontext({}) as audit:
+            before = int(self._session._clock())
+            env.render()
+            audit["render_calls"] = 1
+            if int(self._session._clock()) != before:
+                raise RuntimeError('motion camera render advanced physics')
+            buffers = getattr(cm, '_output_buffers', {})
+            vision = {}
+            for cam_id, camera_name in enumerate(cam_mgr.camera_names[0]):
+                pre_out = buffers.get(cam_id, {}).get('rgb')
+                try:
+                    out, _ = cm.tiled_cameras[cam_id].get_data('rgb', out=pre_out)
+                except ValueError as exc:
+                    if '(0,)' not in str(exc): raise
+                    env.render()
+                    audit["render_calls"] += 1
+                    if int(self._session._clock()) != before:
+                        raise RuntimeError('motion camera render advanced physics')
+                    out, _ = cm.tiled_cameras[cam_id].get_data('rgb', out=pre_out)
+                arr = out.numpy() if hasattr(out, 'numpy') else (out.cpu().numpy() if hasattr(out, 'cpu') else out)
+                color = arr[0][:, :, :3]
+                vision[camera_name] = {'color': color, 'shape': color.shape}
+            return {'vision': vision}
 
 
 def attach(session, run=None, mode=None):

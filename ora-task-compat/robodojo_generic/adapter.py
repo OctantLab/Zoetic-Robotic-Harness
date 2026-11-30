@@ -282,6 +282,16 @@ def make_session(config,output_root):
     else:
         from session import B601Session as Base
     class GenericTaskSession(Base):
+        def rgb_capture(self, channel):
+            from rgb_history import capture
+            return capture(self, channel)
+
+        def observe(self, destination):
+            with self.rgb_capture("policy_observation") as audit:
+                result = super().observe(destination)
+                audit["observation_sequence"] = result[0]["sequence"]
+                return result
+
         def _reset_environment(self,*args,**kwargs):
             global ACCEPT_UNSETTLED_LAYOUT;ACCEPT_UNSETTLED_LAYOUT=bool(self.config.get('accept_unsettled_layout'))
             install_stability_diagnostic(self.output_root)
