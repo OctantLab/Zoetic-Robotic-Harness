@@ -88,6 +88,13 @@ def pair_fields(task: str, dynamic_targets: Sequence[str] = ()) -> list[tuple[st
         pairs.append(("piggy_bank", "coin0"))
     elif task in PUSH_T_TASKS:
         pairs.append(("table", "t"))
+    elif task == "sweep_blocks":
+        cubes = [name for name in dynamic_targets if name.startswith("cube_")]
+        for tool in ("broom", "broom_shovel"):
+            if tool in dynamic_targets:
+                pairs.extend((tool, cube) for cube in cubes)
+        if "broom" in dynamic_targets and "broom_shovel" in dynamic_targets:
+            pairs.append(("broom", "broom_shovel"))
     existing = {frozenset(p) for p in pairs}
     for obj in dynamic_targets:
         cand = ("table", obj)
@@ -124,6 +131,9 @@ class TaskContacts:
         self.paths = dict(paths)
         self.arm_paths = dict(arm_paths)
         self.pairs = pair_fields(task, dyn)
+        # A sweep pushes horizontally; retain the world-frame XY impulse on the
+        # second actor as well as the existing Z impulse and proxy separation.
+        self.horizontal_pairs = self.pairs if task == "sweep_blocks" else ()
         self.hands = [(arm, name) for arm in ARMS for name in self.targets]
         self.arm_links = [(arm, name) for arm in ARMS for name in self.targets]
         self.columns = [
@@ -135,12 +145,15 @@ class TaskContacts:
         self.columns += [f"{a}:{b}:finger_impulse_Ns" for a, b in self.hands]
         self.columns += [f"{a}:{b}:arm_impulse_Ns" for a, b in self.arm_links]
         self.columns += [f"{name}:other_contact_Ns" for name in self.targets]
+        for a, b in self.horizontal_pairs:
+            self.columns.extend((f"{a}:{b}:impulse_x_Ns", f"{a}:{b}:impulse_y_Ns"))
         self.subscription = None
         self.error = None
         self.reset()
 
     def reset(self):
         self.impulses = dict.fromkeys(self.pairs, 0.0)
+        self.horizontal = {pair: np.zeros(2) for pair in self.horizontal_pairs}
         self.gaps = dict.fromkeys(self.pairs, np.nan)
         self.finger = dict.fromkeys(self.hands, 0.0)
         self.arm_impulses = dict.fromkeys(self.arm_links, 0.0)
@@ -197,6 +210,14 @@ class TaskContacts:
                 raise ValueError("non-finite contact impulse")
             if pair_imp is not None:
                 self.impulses[pair_imp] += sign * float(vec[2])
+                if pair_imp in self.horizontal:
+                    self.horizontal[pair_imp] += sign * vec[:2]
+                    if pair_imp[0] != "table":
+                        # Preserve the pre-existing per-object aggregate alongside
+                        # the new named tool contact for old consumers.
+                        magnitude = float(np.linalg.norm(vec))
+                        for name in pair_imp:
+                            self.other[name] += magnitude
                 d = getattr(pt, "separation", None)
                 if d is not None and np.isfinite(d):
                     self.gaps[pair_imp] = float(np.fmin(self.gaps[pair_imp], d))
@@ -225,6 +246,7 @@ class TaskContacts:
             + list(self.finger.values())
             + list(self.arm_impulses.values())
             + list(self.other.values())
+            + [component for vector in self.horizontal.values() for component in vector]
         )
 
 

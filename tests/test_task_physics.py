@@ -161,7 +161,7 @@ def test_known_startup_load_requires_real_impulse_both_channels_and_source_clock
     assert check_startup_contacts(rows, cols)["ok"] is False
 
 
-def test_universal_dynamic_actor_discovery_and_contact_telemetry_22_tasks():
+def test_discovery_cap_and_robot_contact_telemetry_on_synthetic_organize_table():
     records = {
         "camera_stand": {"label": "camera_stand", "prim_path": "/World/envs/env_0/geom/cam", "physics": {"type": "geometry"}},
         "_clutter_0": {"label": "_clutter_0", "prim_path": "/World/envs/env_0/rigid/c0", "physics": {"type": "rigid"}},
@@ -206,6 +206,30 @@ def test_universal_dynamic_actor_discovery_and_contact_telemetry_22_tasks():
     assert vals["table:obj_00:impulse_z_Ns"] == pytest.approx(0.02)
     assert vals["left:btn_0:finger_impulse_Ns"] == pytest.approx(0.03)
     assert vals["right:obj_00:arm_impulse_Ns"] == pytest.approx(0.04)
+
+
+def test_sweep_keeps_tool_pairs_horizontal_impulses_and_legacy_aggregate():
+    from types import SimpleNamespace
+
+    names = ["broom", "broom_shovel", "cube_0", "cube_1"]
+    paths = {name: f"/World/envs/env_0/rigid/{name}" for name in names}
+    contacts = TaskContacts("sweep_blocks", paths, {}, targets=names, dynamic_targets=names)
+    contacts.subscription = True
+    header = SimpleNamespace(contact_data_offset=0, num_contact_data=1)
+    point = SimpleNamespace(impulse=[0.03, -0.04, 0], separation=-0.0002)
+    # The impulse in the raw report acts on actor zero. Reversing the actor
+    # order must retain the sign in the named broom-to-cube channel.
+    contacts.collect(header, [point], (paths["cube_0"], paths["broom"]), 20, source_step=19)
+    point = SimpleNamespace(impulse=[-0.03, 0.04, 0], separation=-0.0001)
+    contacts.collect(header, [point], (paths["broom"], paths["cube_0"]), 20, source_step=19)
+    values = dict(zip(contacts.columns, contacts.values(), strict=True))
+    assert values["broom:cube_0:impulse_x_Ns"] == pytest.approx(0.06)
+    assert values["broom:cube_0:impulse_y_Ns"] == pytest.approx(-0.08)
+    assert values["broom:cube_0:impulse_z_Ns"] == 0
+    assert values["broom:cube_0:min_proxy_distance_m"] == pytest.approx(-0.0002)
+    assert values["cube_0:other_contact_Ns"] == pytest.approx(0.10)
+    for pair in ["broom:cube_1", "broom_shovel:cube_0", "broom:broom_shovel", "table:broom_shovel"]:
+        assert values[f"{pair}:impulse_x_Ns"] == 0
 
 
 def _build_push_t_fixture(*, total_post_steps: int = 240, push_until: int = 90):
