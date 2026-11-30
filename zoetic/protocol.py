@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Mapping, Protocol, Sequence, runtime_checkable
 
-RunMode = Literal["formal", "smoke", "acceptance", "settle_check"]
+RunMode = Literal["qualification", "formal", "smoke", "acceptance", "settle_check"]
 InfoMode = Literal["sensor_only", "spatial_open", "full_feasibility"]
 SpatialGuidance = Literal["off", "pointer", "first"]
 PolicyKind = Literal["codex_cli", "local_http"]
@@ -61,8 +61,18 @@ class RunConfig:
     record_video: bool = True
     experience_records: bool = True
 
+    qualification_proof: str | None = None
+
     def validated(self) -> "RunConfig":
         """Validate invariants and apply explicit user-mandated rules."""
+        if self.mode not in ("formal", "smoke", "qualification", "acceptance", "settle_check"):
+            raise ValueError(f"Unsupported run mode {self.mode!r}")
+        if not self.task.isidentifier():
+            raise ValueError("task must be a RoboDojo task identifier")
+        if self.info_mode not in ("sensor_only", "spatial_open", "full_feasibility"):
+            raise ValueError(f"Unsupported information mode {self.info_mode!r}")
+        if self.policy_kind not in ("codex_cli", "local_http"):
+            raise ValueError(f"Unsupported policy kind {self.policy_kind!r}")
         if self.eval_seed not in (0, 1, 2):
             raise ValueError(f"eval_seed must be 0, 1, or 2; got {self.eval_seed}")
         if self.layout_id < 0:
@@ -172,6 +182,7 @@ class EvalReadout:
     model_declared_finished: bool
     model_final_self_check: dict[str, Any] | None
     self_check_matches_physical: bool | None
+    physical_evidence: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -209,37 +220,35 @@ def verify_pairwise_suite(
         c = cfg.validated()
         by_cell.setdefault((c.task, c.eval_seed, c.layout_id), []).append(c)
 
-    invariant_fields = (
-        "robot",
-        "physics_device",
-        "table_plane_mode",
-        "max_rounds",
-        "run_all_rounds",
-        "policy_time_limit_s",
-        "task_time_limit_ticks",
-        "elbow_clearance_min_m",
-    )
+    expected_values = None
     for cell, group in by_cell.items():
         if len(group) < 2:
-            continue
+            raise PairwiseLockViolation(f"Cell {cell} requires at least two distinct {vary_axis} settings")
+        values = frozenset(getattr(c, vary_axis) for c in group)
+        if len(values) != len(group):
+            raise PairwiseLockViolation(f"Cell {cell} has duplicate {vary_axis} settings; verify each repetition separately")
+        if expected_values is not None and values != expected_values:
+            raise PairwiseLockViolation(f"Cell {cell} is missing a comparison arm or contains an unexpected arm")
+        expected_values = values
         ref = group[0].as_dict()
         for other in group[1:]:
-            od = other.as_dict()
-            for k in invariant_fields:
-                if k != vary_axis and ref[k] != od[k]:
-                    raise PairwiseLockViolation(
-                        f"Cell {cell} mixes confounding invariant {k!r}: {ref[k]!r} vs {od[k]!r}"
-                    )
-            diffs = [
-                k for k in ref
-                if k not in ("spatial_guidance",) and k != vary_axis and ref[k] != od[k]
-            ]
-            if diffs:
-                raise PairwiseLockViolation(
-                    f"Cell {cell} varies multiple axes ({vary_axis!r} plus {diffs}); only one axis may vary"
-                )
-        if layout_hashes is not None and cell not in layout_hashes:
-            raise PairwiseLockViolation(f"Missing verified layout SHA-256 for cell {cell}")
+            changed = {k for k,v in other.as_dict().items() if ref[k] != v}
+            # Opening coordinates also enables the mandatory default guidance. Only
+            # this prescribed transition is a component of the information treatment.
+            if vary_axis == "info_mode":
+                if all(c.spatial_guidance == ("off" if c.info_mode == "sensor_only" else "first") for c in group):
+                    changed.discard("spatial_guidance")
+            # Proofs of different treatments have different receipt paths by design.
+            # Admission verifies each receipt independently before the real launch.
+            if bool(ref["qualification_proof"]) == bool(other.qualification_proof):
+                changed.discard("qualification_proof")
+            changed.discard(vary_axis)
+            if changed:
+                raise PairwiseLockViolation(f"Cell {cell} mixes confounding fields {sorted(changed)}")
+        if layout_hashes is not None:
+            digest = layout_hashes.get(cell)
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise PairwiseLockViolation(f"Missing or invalid layout SHA-256 for cell {cell}")
 
     return {
         "verified": True,
@@ -247,6 +256,9 @@ def verify_pairwise_suite(
         "cells": len(by_cell),
         "total_runs": len(configs),
         "git_commit": git_commit,
+        "layout_hashes_verified": layout_hashes is not None,
+        "layout_sha256": {f"{task}/{seed}/{layout}": layout_hashes[(task, seed, layout)]
+                          for task, seed, layout in by_cell} if layout_hashes is not None else {},
     }
 
 

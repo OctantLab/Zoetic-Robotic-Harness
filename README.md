@@ -27,7 +27,7 @@ Zoetic 在设计理念上源自 ORA（`hao-ai-lab/ORA`，UCSD Hao AI Lab，Apach
 ## 信息模式与关键选项（术语规范）
 
 - **信息模式 (`--info-mode`)**：
-  - `sensor_only`：**仅传感器模式**（默认，与真机对齐，仅提供顶部与腕部 RGB-D、相机标定和机器人自身读数）。
+  - `sensor_only`：**仅传感器模式**（默认，与真机对齐，提供头部与双腕 RGB-D、相机标定和机器人自身读数。公开观测注明桌面采用声明标定还是本次深度估计）。
   - `spatial_open`：**空间坐标开放模式**（允许查询仿真中物体位姿与尺寸，自动启用 `--spatial-guidance`）。
   - `full_feasibility`：**全信息可行性测试**（开放全部场景信息与任务源码成功条件，用于可行性与资产校验）。
 - **无操作建议模式 (`--clean` / `--no-clean`)**：关闭手写通用操作建议，作为严谨对比基线。
@@ -43,10 +43,13 @@ python -m zoetic run --task deposit_coin --mode formal --info-mode sensor_only -
 python -m zoetic run --task deposit_coin --mode acceptance
 
 # 3. 仅传感器模式短冒烟运行（开启无操作建议模式）
-python -m zoetic run --task deposit_coin --mode smoke --info-mode sensor_only --clean --max-rounds 5
+python -m zoetic run --task deposit_coin --mode qualification --info-mode sensor_only --clean
+# 使用上条命令输出的 qualification_proof 绝对路径。
+python -m zoetic run --task deposit_coin --layout-id 33 --mode smoke --info-mode sensor_only --clean --qualification-proof "$sensor_proof" --max-rounds 5
 
 # 4. 空间坐标开放模式正式运行（自动携带 spatial_guidance=first）
-python -m zoetic run --task deposit_coin --mode formal --info-mode spatial_open --eval-seed 0 --layout-id 10
+python -m zoetic run --task deposit_coin --mode qualification --info-mode spatial_open --spatial-guidance first
+python -m zoetic run --task deposit_coin --mode formal --info-mode spatial_open --eval-seed 0 --layout-id 33 --qualification-proof "$spatial_proof"
 
 # 5. 校验成对比较配置锁
 python -m zoetic verify-suite --suite-json suite.json --vary-axis info_mode
@@ -55,11 +58,13 @@ python -m zoetic verify-suite --suite-json suite.json --vary-axis info_mode
 python -m zoetic inspect-db /path/to/run.db --section eval
 ```
 
+M01 运行管理读取 `--config-json` 时，全部任务参数来自这份文件。对照输入应保存实际运行配置。单路线的 `verify-suite` 要求每个任务、种子、布局都包含相同的一组不同参数值；独立重复请分别验证。跨路线用 `--vary-axis route_skill` 读一份含 `cells` 和 `runs` 的清单。每个 cell 写 `task, eval_seed, layout_id, replicate`，每个 run 写 `replicate, arm, run_dir`，组名为 `a_atomic, a_legacy_composite, b_atomic`。校验器读取运行目录的配置、提交与布局摘要，成功表示配置满足对照条件。
+
 ## 四维离线评估规范
 
 每次任务运行结束时，宿主私有 `SimInspector.evaluate_four_way(...)` 写入 `EvalReadout`，并由 `viewer.py` 在 `report.md` 顶部表格与 `replay.html` 中强制并列展示全部四项及所有物理发现明细：
 
 1. **① 原版评分与时限**：`original_score`、`original_reward`、是否在原版控制步数上限内完成及未满足条件清单。
 2. **② 去回原位读法**：去掉 `all_robot_back_to_origin` 后的通过判定与剩余未满足条件。
-3. **③ 物理穿透毫米数与承托比例**：`physical_verification_passed`（失败项绝不省略）、`max_mesh_penetration_mm`、`open_gripper_support_ratio` 及全部 `physical_findings`。
+3. **③ 物理穿透毫米数与承托比例**：`physical_verification_passed`（通过、失败、证据不足）、`max_mesh_penetration_mm`、`open_gripper_support_ratio` 及全部 `physical_findings`。
 4. **④ 模型自评对照**：`model_declared_finished`、`model_final_self_check` 与 `self_check_matches_physical`。

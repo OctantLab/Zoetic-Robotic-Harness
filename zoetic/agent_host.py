@@ -23,14 +23,12 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from .prompts import output_schema as default_output_schema, validate_turn_output
 from .protocol import ALLOWED_CLI_MODELS, RunConfig
-from .storage import RunDB, allocate_ipc_dir, write_atomic, write_json_atomic
+from .sandbox import BWRAP_BINARY, public_sandbox
+from .storage import WORKSPACE_ROOT, RunDB, allocate_ipc_dir, write_atomic, write_json_atomic
 
-DEFAULT_CODEX_BINARY, BWRAP_BINARY = Path("/usr/lib/chatgpt/resources/codex"), Path("/usr/bin/bwrap")
+DEFAULT_CODEX_BINARY = Path("/usr/lib/chatgpt/resources/codex")
 CHATGPT_AUTH_FILE = (Path.home() / ".codex/auth.json")
 DEEPSEEK_KEY_FILE = (Path.home() / ".config/zrh/deepseek.md")
-NUMERIC_ROOT = Path("/srv/zrh/ora-runtime/robodojo-runtime")
-NUMERIC_PACKAGES = ("numpy", "numpy.libs", "PIL", "pillow.libs", "scipy", "scipy.libs", "cv2", "opencv_python_headless.libs")
-
 UPSTREAM_HOST, DEEPSEEK_HOST, UPSTREAM_PREFIX = "chatgpt.com", "api.deepseek.com", "/backend-api/codex"
 MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_CONVERSATION_FILE_BYTES = 64 * 1024**2, 16 * 1024**2, 512 * 1024**2
 DEFAULT_RSS_LIMIT_BYTES, DEFAULT_BACKOFF_DELAYS_S = 8 * 1024**3, (2.0, 4.0, 8.0, 16.0, 32.0, 60.0)
@@ -312,6 +310,8 @@ class AuditedGateway:
     def exchange(self, method: str, path: str, auth_header: str | None, body: bytes, emit_status: Callable[[int, str, Mapping[str, str]], None], emit_chunk: Callable[[bytes], None], req_headers: Mapping[str, str] | None = None) -> None:
         t0, http_status, usage, resp_chunks = self._mono(), None, _empty_usage(), list[bytes]()
 
+        pending_id = None
+
         def _reject(code: int, msg: bytes) -> None:
             nonlocal http_status
             http_status = code
@@ -334,6 +334,8 @@ class AuditedGateway:
                 return _reject(400, json.dumps({"error": {"message": str(exc), "type": "invalid_request_error"}}).encode("utf-8"))
 
             auth = self.auth_loader()
+            with self._lock:
+                pending_id = self.db.begin_request(self.round_idx, self.provider, self.model, body)
             try:
                 status, ctype, chunks, ret_hdrs = self.transport(method, route, body, auth, headers=req_headers)
             except _UpstreamConnectError:
@@ -419,7 +421,7 @@ class AuditedGateway:
             with self._lock:
                 self.db.record_model_request(
                     round_idx=self.round_idx, provider=self.provider, model=self.model, http_status=http_status,
-                    duration_s=max(0.0, self._mono() - t0), usage=usage, req_bytes=body, resp_bytes=b"".join(resp_chunks),
+                    duration_s=max(0.0, self._mono() - t0), usage=usage, req_bytes=body, resp_bytes=b"".join(resp_chunks), pending_id=pending_id,
                 )
 
 
@@ -521,10 +523,12 @@ if __name__ == '__main__': raise SystemExit(main())
 """
 
 
+MODEL_CATALOG = WORKSPACE_ROOT / "work/ora-codex-cli/runtime/model_catalog.json"
+
+
 def _build_model_catalog_bytes() -> bytes:
-    levels = [{"effort": e, "description": e} for e in ("low", "medium", "high", "xhigh", "max", "ultra")]
-    models = [{"slug": s, "display_name": s, "description": "Zoetic audited model", "default_reasoning_level": "high", "supported_reasoning_levels": levels, "shell_type": "shell_command", "visibility": "list", "supported_in_api": True, "priority": i, "input_modalities": ["text", "image"], "supports_image_detail_original": True, "context_window": 272000, "max_context_window": 872000, "truncation_policy": {"mode": "tokens", "limit": 10000}, "service_tiers": [{"id": "priority", "name": "Fast", "description": "Fast"}], "additional_speed_tiers": ["fast"]} for i, s in enumerate(("gpt-6-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.2-astra"))]
-    return json.dumps({"models": models}, indent=2).encode("utf-8")
+    """Use the deployed native CLI's full project-pinned vendor catalog."""
+    return MODEL_CATALOG.read_bytes()
 
 
 def process_tree_rss_bytes(root_pid: int) -> int:
@@ -584,11 +588,9 @@ class CodexCLIDriver:
             d.mkdir(parents=True, exist_ok=True)
         self.ipc_dir = allocate_ipc_dir(self.run_dir.name)
         self._session_file, self._observed_file = self.runtime_dir / "cli-session.json", self.runtime_dir / "observed-encrypted.json"
-        self._runner_file, self._catalog_file, self._fallback_skills = self.runtime_dir / "_sandbox_runner.py", self.runtime_dir / "_model_catalog.json", self.runtime_dir / "_fallback_skills.py"
+        self._runner_file, self._catalog_file = self.runtime_dir / "_sandbox_runner.py", self.runtime_dir / "_model_catalog.json"
         write_atomic(self._runner_file, _SANDBOX_RUNNER_SOURCE)
         write_atomic(self._catalog_file, _build_model_catalog_bytes())
-        if not self._fallback_skills.exists():
-            write_atomic(self._fallback_skills, '"""Transparent helper module placeholder when skills.py is not yet present."""\n')
         self._thread_id, self._observed_hashes = self._load_session_thread(), set(self._load_observed())
 
     def _load_session_thread(self) -> str | None:
@@ -642,32 +644,8 @@ class CodexCLIDriver:
             return saved_tid is not None
 
     def _build_bwrap_cmd(self, call_ws: Path, sock_path: Path, token: str) -> list[str]:
-        skills_src = s if (s := Path(__file__).with_name("skills.py")).is_file() else self._fallback_skills
-        cmd = [str(BWRAP_BINARY), "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--hostname", "zoetic-sandbox", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin"]
-        for link, target in (("/lib64", "usr/lib64"), ("/sbin", "usr/sbin")):
-            if Path("/" + target).exists():
-                cmd += ["--symlink", target, link]
-        cmd += ["--tmpfs", "/lib"]
-        for sub in ("x86_64-linux-gnu", "locale"):
-            if Path(f"/usr/lib/{sub}").exists():
-                cmd += ["--symlink", f"/usr/lib/{sub}", f"/lib/{sub}"]
-        cmd += ["--ro-bind", str(skills_src.resolve()), "/lib/skills.py", "--remount-ro", "/lib"]
-
-        path_env, py_path_env = "/usr/bin:/bin", "/lib"
-        cpython_dir, site_pkgs = NUMERIC_ROOT / "python/cpython-3.11-linux-x86_64-gnu", NUMERIC_ROOT / "env/lib/python3.11/site-packages"
-        if cpython_dir.exists() and site_pkgs.is_dir():
-            cmd += ["--ro-bind", str(cpython_dir.resolve()), "/opt/python", "--tmpfs", "/opt/packages"]
-            for pkg in NUMERIC_PACKAGES:
-                if (p := site_pkgs / pkg).exists():
-                    cmd += ["--ro-bind", str(p.resolve()), f"/opt/packages/{pkg}"]
-            cmd += ["--remount-ro", "/opt/packages"]
-            path_env, py_path_env = f"/opt/python/bin:{path_env}", "/lib:/opt/packages"
-
+        cmd, path_env, py_path_env = public_sandbox(self.public_dir)
         cmd += [
-            "--proc", "/proc", "--dev", "/dev", "--size", "268435456", "--tmpfs", "/tmp",
-            "--ro-bind", str(self.public_dir), "/public", "--symlink", "public/observations", "/observations",
-            "--symlink", "public/robot", "/robot", "--symlink", "public/task", "/task",
-            "--bind", str(self.work_dir), "/work", "--bind", str(self.memory_dir), "/memory",
             "--bind", str(self.cli_home), "/codexhome", "--bind", str(call_ws), "/workspace",
             "--ro-bind", str(sock_path), "/gateway.sock", "--ro-bind", str(self._runner_file), "/_sandbox_runner.py",
             "--ro-bind", str(self._catalog_file), "/model-catalog.json", "--ro-bind", str(self.codex_binary), "/native-codex",
@@ -703,9 +681,11 @@ class CodexCLIDriver:
         snap, saved_tid, saved_obs = self._take_snapshot(round_idx)
         t_round_start, credited_s, oom_retries, transient_retries, restarted = self._mono(), 0.0, 0, 0, False
         cur_sys, cur_user, cur_imgs = system_prompt, user_prompt, list(image_paths)
+        attempt = 0
 
         try:
             while True:
+                attempt += 1
                 t_attempt, resuming, token = self._mono(), self.has_active_conversation(), secrets.token_urlsafe(32)
                 gw = AuditedGateway(
                     db=self.db, round_idx=round_idx, provider=self.provider, model=self.config.model, gateway_token=token,
@@ -735,8 +715,11 @@ class CodexCLIDriver:
                     srv.gateway = gw
                     threading.Thread(target=srv.serve_forever, daemon=True).start()
                     proc, rss_exceeded = None, False
+                    audit = self.runtime_dir / "cli-attempts" / f"round-{round_idx:03d}-attempt-{attempt:02d}"
+                    audit.mkdir(parents=True, exist_ok=False)
+                    wrapper_log = tempfile.TemporaryFile(dir=self.runtime_dir)
                     try:
-                        proc = subprocess.Popen(self._build_bwrap_cmd(ws, sock_path, token), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, start_new_session=True)
+                        proc = subprocess.Popen(self._build_bwrap_cmd(ws, sock_path, token), stdin=subprocess.DEVNULL, stdout=wrapper_log, stderr=wrapper_log, close_fds=True, start_new_session=True)
                         while True:
                             try:
                                 returncode = proc.wait(timeout=0.05)
@@ -753,6 +736,18 @@ class CodexCLIDriver:
                             proc.wait()
                         srv.shutdown()
                         srv.server_close()
+                        wrapper_log.seek(0)
+                        diagnostic = wrapper_log.read(MAX_OUTPUT_BYTES)
+                        wrapper_log.close()
+                        write_atomic(audit / "launcher.log", diagnostic.replace(token.encode(), b"[redacted]"), mode=0o600)
+                        for name in ("cli-events.jsonl", "cli-stderr.txt"):
+                            if (ws / name).is_file():
+                                raw = _read_regular_file(ws / name, MAX_CONVERSATION_FILE_BYTES)
+                                write_atomic(audit / name, raw.replace(token.encode(), b"[redacted]"), mode=0o600)
+                        write_json_atomic(audit / "attempt.json", {"elapsed_s": self._mono()-t_attempt,
+                            "active_conversation": resuming, "exit_code": proc.returncode if proc is not None else None,
+                            "rss_limit": rss_exceeded, "upstream_retry": gw.upstream_transient_failure,
+                            "request_budget_exhausted": gw.budget_exhausted})
 
                     if rss_exceeded:
                         if self._rollback_snapshot(snap, saved_tid, saved_obs, round_idx) and rebuild_on_restart is not None:
@@ -786,6 +781,15 @@ class CodexCLIDriver:
                     final_path = ws / "final.txt"
                     if returncode != 0 or not gw.last_response_completed or not final_path.is_file():
                         self._rollback_snapshot(snap, saved_tid, saved_obs, round_idx)
+                        if resuming and not restarted and gw.request_count == 0 and rebuild_on_restart:
+                            # A resume which never reached the gateway can be retried once from full inputs.
+                            saved_tid, saved_obs = None, set()
+                            self._observed_hashes.clear()
+                            self._persist_session(None, round_idx - 1)
+                            cur_sys, cur_user, rebuilt = rebuild_on_restart()
+                            cur_imgs, restarted = list(rebuilt), True
+                            write_json_atomic(audit / "recovery.json", {"reason": "resume_failed_before_request"})
+                            continue
                         w = max(0.0, self._mono() - t_round_start)
                         raise PolicyDriverError(f"codex_cli_failed:rc={returncode}", model_own_s=max(0.0, w - credited_s), reply_wait_s=w, credited_wait_s=credited_s)
 
@@ -853,6 +857,7 @@ class LocalHTTPDriver:
         t_round_start, credited_s, retries, opener = self._mono(), 0.0, 0, build_opener(ProxyHandler({}), _NoRedirect())
         while True:
             t_req, http_status, resp_bytes, usage, transient = self._mono(), None, b"", _empty_usage(), None
+            pending_id = self.db.begin_request(round_idx, "local_http", self.config.model, req_bytes)
             try:
                 req = Request(self.endpoint, data=req_bytes, method="POST", headers={"Content-Type": "application/json", "Accept": "application/json"})
                 try:
@@ -876,7 +881,7 @@ class LocalHTTPDriver:
                             if http_status >= 400 and b"at capacity" in resp_bytes.lower():
                                 transient = "at_capacity"
             finally:
-                self.db.record_model_request(round_idx=round_idx, provider="local_http", model=self.config.model, http_status=http_status, duration_s=max(0.0, self._mono() - t_req), usage=usage, req_bytes=req_bytes, resp_bytes=resp_bytes)
+                self.db.record_model_request(round_idx=round_idx, provider="local_http", model=self.config.model, http_status=http_status, duration_s=max(0.0, self._mono() - t_req), usage=usage, req_bytes=req_bytes, resp_bytes=resp_bytes, pending_id=pending_id)
 
             if transient is not None:
                 if retries < len(self.backoff_delays_s):

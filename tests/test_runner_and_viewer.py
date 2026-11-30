@@ -235,21 +235,29 @@ class FakePolicyDriver:
         self.seen_feedback: list[list[dict[str, Any]]] = []
         self.seen_obs_ids: list[str] = []
 
-    def run_round(
-        self,
-        *,
-        round_idx: int,
-        observation_packet: dict[str, Any],
-        previous_tool_results: list[dict[str, Any]],
-        tool_definitions: list[dict[str, Any]],
-        run_status: dict[str, Any],
-        task_instruction: str,
-        earlier_digest: str | None,
-    ) -> dict[str, Any]:
-        self.seen_statuses.append(dict(run_status))
-        self.seen_feedback.append(list(previous_tool_results))
-        self.seen_obs_ids.append(str(observation_packet.get("obs_id")))
+    def has_active_conversation(self):
+        return False
 
+    def close(self):
+        pass
+
+    def run_round(self, *, round_idx, system_prompt, user_prompt, image_paths, rebuild_on_restart):
+        from zoetic.agent_host import PolicyTurnResult
+        from zoetic.prompts import REPORT_FIELDS
+        packet = json.loads(user_prompt)
+        self.seen_statuses.append(packet["run_status"])
+        self.seen_feedback.append(packet["previous_tool_results"])
+        self.seen_obs_ids.append(packet["latest_observation"]["obs_id"])
+        legacy = self._round(round_idx)
+        fields = {key: legacy["report"].get(key, "unknown") for key in REPORT_FIELDS}
+        calls = legacy["tool_calls"]
+        for call in calls:
+            if not isinstance(call["arguments"], str):
+                call["arguments"] = json.dumps(call["arguments"])
+        return PolicyTurnResult(round_idx, {"report": fields, "tool_calls": calls}, "", legacy["model_own_s"],
+                                legacy["reply_wait_s"], 0.0, False, False)
+
+    def _round(self, round_idx):
         usage = (
             {"input_tokens": 1200, "cached_tokens": 400, "output_tokens": 150, "reasoning_tokens": 20}
             if round_idx == 0
@@ -269,10 +277,10 @@ class FakePolicyDriver:
         if self.config.mode == "smoke":
             return {
                 "report": {
-                    "observation_summary": "物体在桌面坐标 [-0.25, 0.15, 0.88] 附近",
-                    "goal": "安全完成抓取验证",
-                    "next_step": "移动到 x=-0.25, y=0.15, z=0.90 后抓取",
-                    "goal_state": "夹爪稳定闭合",
+                    "observation": "物体在桌面坐标 [-0.25, 0.15, 0.88] 附近",
+                    "target": "安全完成抓取验证",
+                    "next_action": "移动到 x=-0.25, y=0.15, z=0.90 后抓取",
+                    "target_state": "夹爪稳定闭合",
                 },
                 "tool_calls": [
                     {"name": "move_line", "arguments": {"arm": "left", "position_m": [-0.25, 0.15, 0.90]}},
@@ -287,10 +295,10 @@ class FakePolicyDriver:
         if round_idx == 0:
             return {
                 "report": {
-                    "observation_summary": "目标靠近 [0.12, -0.34, 0.85]",
-                    "goal": "移动并调整夹爪",
-                    "next_step": "直线接近并张开夹爪",
-                    "goal_state": "夹爪处于目标上方",
+                    "observation": "目标靠近 [0.12, -0.34, 0.85]",
+                    "target": "移动并调整夹爪",
+                    "next_action": "直线接近并张开夹爪",
+                    "target_state": "夹爪处于目标上方",
                     "previous_result": "初始状态",
                 },
                 "tool_calls": [
@@ -307,9 +315,9 @@ class FakePolicyDriver:
         if round_idx == 1:
             return {
                 "report": {
-                    "observation_summary": "准备尝试异常路径并测试结束拦截",
-                    "goal": "测试异常后不得直接结束",
-                    "next_step": "触发异常后调用 finish_episode",
+                    "observation": "准备尝试异常路径并测试结束拦截",
+                    "target": "测试异常后不得直接结束",
+                    "next_action": "触发异常后调用 finish_episode",
                 },
                 "tool_calls": [
                     {"name": "raise_test_error", "arguments": {}},
@@ -323,10 +331,10 @@ class FakePolicyDriver:
             }
         return {
             "report": {
-                "observation_summary": "已核对状态",
-                "goal": "确认状态后结束本次任务运行",
-                "next_step": "声明任务结束",
-                "self_check": {"goal": "coin placed", "goal_state": "completed", "previous_verified": True},
+                "observation": "已核对状态",
+                "target": "确认状态后结束本次任务运行",
+                "next_action": "声明任务结束",
+                "target_state": "completed", "previous_step_check": "met",
             },
             "tool_calls": [{"name": "finish_episode", "arguments": {"summary": "confirmed"}}],
             "model_own_s": 0.7,
@@ -435,7 +443,8 @@ def test_acceptance_and_settle_check(tmp_path: Path, stub_colleague_modules: Any
     assert settle_summary["stop_reason"] == "settle_check_complete"
 
 
-def test_formal_and_smoke_end_to_end(tmp_path: Path, stub_colleague_modules: Any) -> None:
+def test_formal_and_smoke_end_to_end(tmp_path: Path, stub_colleague_modules: Any, monkeypatch) -> None:
+    monkeypatch.setattr("zoetic.admission.require_qualification", lambda cfg: {"fixture": True})
     cards_dir = tmp_path / "cards"
     cards_dir.mkdir()
     (cards_dir / "grasp.md").write_text("card content", encoding="utf-8")
@@ -493,7 +502,7 @@ def test_formal_and_smoke_end_to_end(tmp_path: Path, stub_colleague_modules: Any
     r1_fb = drivers[1].seen_feedback[2]
     assert len(r1_fb) == 3
     assert r1_fb[0]["ok"] is False
-    assert "reminder" in r1_fb[1]
+    assert r1_fb[1]["error"] == "earlier_tool_incomplete" or r1_fb[1]["error"] == "pending_tool_calls"
     assert r1_fb[2]["ok"] is True
 
     run_dir = Path(formal_res["run_dir"])

@@ -41,6 +41,19 @@ def verify_test_storage(min_free_gib: float | None = None) -> dict[str, Any]:
     if not os.path.ismount(DATA_MOUNT):
         raise StorageError(f"{DATA_MOUNT} is not mounted; run python3 work/isaac_storage.py first")
 
+    def mount_at(path):
+        info = subprocess.run(["findmnt", "-J", "-o", "TARGET,SOURCE,UUID,FSTYPE,OPTIONS",
+                               "-T", str(path)], capture_output=True, text=True, check=True)
+        return json.loads(info.stdout)["filesystems"][0]
+    outer = mount_at(STORAGE_MOUNT)
+    inner = mount_at(DATA_MOUNT)
+    if outer["uuid"] != STORAGE_UUID or "rw" not in outer["options"].split(","):
+        raise StorageError("Wrong or read-only outer STORAGE mount")
+    if (inner["target"] != str(DATA_MOUNT) or inner["source"] != str(CONTAINER_IMAGE)
+            or inner["fstype"] not in {"fuse.ext4", "fuse2fs", "ext4"} or "rw" not in inner["options"].split(",")):
+        raise StorageError("Data mount must be the expected writable ext4 image")
+    if floor_gib < 3:
+        raise StorageError("Retain at least 3 GiB in the Test container")
     stat = os.statvfs(DATA_MOUNT)
     free_bytes = stat.f_bavail * stat.f_frsize
     total_bytes = stat.f_blocks * stat.f_frsize
@@ -191,6 +204,11 @@ CREATE TABLE IF NOT EXISTS rounds (
     tool_results_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pending_model_requests (
+    id INTEGER PRIMARY KEY, round_idx INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+    started_unix_s REAL NOT NULL, req_blob BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS model_requests (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     round_idx INTEGER NOT NULL,
@@ -271,6 +289,15 @@ class RunDB:
         rows = self.conn.execute("SELECT key, value_json FROM metadata").fetchall()
         return {k: json.loads(v) for k, v in rows}
 
+    def begin_request(self, round_idx: int, provider: str, model: str, body: bytes) -> int:
+        """Persist the outgoing body before transmission. A crashed attempt remains inspectable."""
+        cursor = self.conn.execute(
+            "INSERT INTO pending_model_requests(round_idx,provider,model,started_unix_s,req_blob) VALUES(?,?,?,?,?)",
+            (round_idx, provider, model, time.time(), zlib.compress(body, level=1)),
+        )
+        self.conn.commit()
+        return cursor.lastrowid
+
     def record_model_request(
         self,
         *,
@@ -282,6 +309,7 @@ class RunDB:
         usage: dict[str, int | None],
         req_bytes: bytes,
         resp_bytes: bytes,
+        pending_id: int | None = None,
     ) -> str:
         """Append one audited single request with in-memory SHA-256 hash chain and zlib-compressed payload."""
         req_sha = hashlib.sha256(req_bytes).hexdigest()
@@ -324,6 +352,8 @@ class RunDB:
                 zlib.compress(resp_bytes, level=1),
             ),
         )
+        if pending_id is not None:
+            self.conn.execute("DELETE FROM pending_model_requests WHERE id=?", (pending_id,))
         self.conn.commit()
         self._chain_prev = chain_sha
         return chain_sha
@@ -413,7 +443,11 @@ class RunDB:
         known_reas = [r[3] for r in rows if r[3] is not None]
         return {
             "single_requests": len(rows),
+            "pending_requests": self.conn.execute("SELECT COUNT(*) FROM pending_model_requests").fetchone()[0],
             "has_unknown_tokens": has_unknown,
+            "usage_coverage": {key: {"known_requests": sum(row[idx] is not None for row in rows),
+                                     "requests": len(rows)}
+                               for idx, key in enumerate(("input_tokens", "cached_tokens", "output_tokens", "reasoning_tokens"))},
             "input_tokens": sum(known_in) if known_in else (None if rows else 0),
             "cached_tokens": sum(known_cache) if known_cache else (None if rows else 0),
             "output_tokens": sum(known_out) if known_out else (None if rows else 0),

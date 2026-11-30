@@ -1,0 +1,265 @@
+"""M11 host-private placement evidence. Lengths are metres and impulses are N·s."""
+from itertools import combinations
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+BLOCKS = ("block_0", "block_1", "block_2")
+TASK_OBJECTS = {"stack_blocks": BLOCKS, "deposit_coin": ("coin0", "piggy_bank")}
+HOLD = 125  # 0.5 seconds at 250 Hz, counted by consecutive post-action physics samples.
+ARMS = ("left", "right")
+
+
+def conjunction(values):
+    vals = list(values)
+    return False if False in vals else (True if vals and all(v is True for v in vals) else None)
+
+
+def pair_fields(task):
+    """The signed impulse acts on the second named object."""
+    if task == "stack_blocks":
+        return [("table", b) for b in BLOCKS] + list(combinations(BLOCKS, 2))
+    if task == "deposit_coin":
+        return [("piggy_bank", "coin0")]
+    return []
+
+
+class TaskContacts:
+    """Keep only task-scoped impulses, proxy distances and actual callback clocks."""
+
+    def __init__(self, task, paths, arm_paths):
+        self.targets = TASK_OBJECTS.get(task, ())
+        self.paths = paths
+        self.arm_paths = arm_paths
+        self.pairs = pair_fields(task)
+        self.hands = [(arm, name) for arm in ARMS for name in self.targets]
+        self.columns = ["contact_delivery_step_min", "contact_delivery_step_max",
+                        "contact_source_step_min", "contact_source_step_max"]
+        for a, b in self.pairs:
+            self.columns += [f"{a}:{b}:impulse_z_Ns", f"{a}:{b}:min_proxy_distance_m"]
+        self.columns += [f"{a}:{b}:finger_impulse_Ns" for a,b in self.hands]
+        self.columns += [f"{name}:other_contact_Ns" for name in self.targets]
+        self.subscription = None
+        self.error = None
+        self.reset()
+
+    def reset(self):
+        self.impulses = dict.fromkeys(self.pairs, 0.)
+        self.gaps = dict.fromkeys(self.pairs, np.nan)
+        self.finger = dict.fromkeys(self.hands, 0.)
+        self.other = dict.fromkeys(self.targets, 0.)
+        self.delivery = []
+        self.source = []
+
+    def identify(self, path):
+        for name, root in self.paths.items():
+            if path == root or path.startswith(root + "/"):
+                return name
+        for name, root in self.arm_paths.items():
+            if path.startswith(root + "/") and path.rsplit("/",1)[-1] in ("gripper_left", "gripper_right"):
+                return name
+        return "table" if "/Table/" in path else None
+
+    def collect(self, h, data, actors, delivery_step, source_step=None):
+        names = tuple(self.identify(a) for a in actors)
+        reverse = names[::-1]
+        pair = names if names in self.impulses or names in self.finger else reverse
+        if not any(n in self.targets for n in names):
+            return
+        # PhysX reports impulse on actor0; actor1 receives its negative.
+        sign = -1. if pair == names else 1.
+        for i in range(h.contact_data_offset, h.contact_data_offset + h.num_contact_data):
+            pt = data[i]
+            vec = np.asarray(pt.impulse, dtype=float)
+            if not np.isfinite(vec).all():
+                raise ValueError("non-finite contact impulse")
+            if pair in self.impulses:
+                self.impulses[pair] += sign * float(vec[2])
+                d = getattr(pt, "separation", None)
+                if d is not None and np.isfinite(d):
+                    self.gaps[pair] = float(np.fmin(self.gaps[pair], d))
+            elif pair in self.finger:
+                self.finger[pair] += float(np.linalg.norm(vec))
+            else:
+                for n in names:
+                    if n in self.other:
+                        self.other[n] += float(np.linalg.norm(vec))
+            self.delivery.append(delivery_step)
+            self.source.append(source_step)
+
+    def values(self):
+        if self.subscription is None or self.error:
+            return [np.nan] * len(self.columns)
+        clocks = []
+        for stamps in (self.delivery, self.source):
+            clocks += [min(stamps), max(stamps)] if stamps and None not in stamps else [np.nan, np.nan]
+        for pair in self.pairs:
+            clocks += [self.impulses[pair], self.gaps[pair]]
+        return clocks + list(self.finger.values()) + list(self.other.values())
+
+
+def _release_trace(rows, idx, target, max_drift_mm):
+    """Opening must follow a measured closed-hand contact on the same object."""
+    result = dict(release=None, withdrawal=None, position_stable=None, target=target,
+                  release_step=None, withdrawal_step=None, max_drift_mm=None, findings=[])
+    keys = [f"{target}__{k}" for k in "xyz"]
+    if len(rows) < 2 or not all(k in idx for k in [*keys, "left_gripper", "right_gripper", "step_idx"]):
+        return result
+    xyz = rows[:, [idx[k] for k in keys]]
+    tick = rows[:,idx["step_idx"]]
+    if not np.isfinite(tick).all() or not np.all(np.diff(tick) == 1):
+        result["findings"].append("missing_consecutive_physics_steps")
+        return result
+    candidate = None
+    for arm in ARMS:
+        g = rows[:,idx[f"{arm}_gripper"]]
+        touch_key = f"{arm}:{target}:finger_impulse_Ns"
+        if touch_key not in idx:
+            continue
+        force = rows[:,idx[touch_key]]
+        for j in np.flatnonzero((g[1:] >= .8) & (g[:-1] < .8)) + 1:
+            # Allow the fingers to lose contact before reaching the open threshold.
+            prev = slice(max(0,j-HOLD), j)
+            held = np.flatnonzero((force[prev] > 1e-9) & (g[prev] < .8))
+            if not len(held):
+                continue
+            held_idx = prev.start + int(held[-1])
+            if np.min(g[held_idx:j+1]) < g[held_idx]-.03:
+                continue
+            after = np.flatnonzero(force[j:] > 1e-9)
+            lost = j + int(after[-1]) if len(after) else held_idx
+            if lost >= j+25 or lost+1 >= len(rows) or not np.isfinite(force[held_idx:]).all():
+                continue
+            if candidate is None or j > candidate[0]:
+                candidate = (j, arm, held_idx, lost)
+    if candidate is None:
+        result["findings"].append("no_observed_target_release")
+        return result
+    j, arm, held_idx, lost = candidate
+    result.update(release=True, opening_threshold_step=int(tick[j]), last_loaded_finger_step=int(tick[lost]),
+                  release_step=int(tick[lost+1]), release_arm=arm,
+                  release_clock="first physics sample after last observed finger load; see contact clock for source or delivery precision")
+    # The observation window begins at the latest verified withdrawal, not an earlier open episode.
+    tip_keys = [f"{arm}_tcp_{k}" for k in "xyz"]
+    if not all(k in idx for k in tip_keys):
+        return result
+    tcp = rows[:,[idx[k] for k in tip_keys]]
+    if not np.isfinite(tcp[j:]).all() or not np.isfinite(xyz[j:]).all():
+        return result
+    # Compare actual TCP displacement away from the released object's location.
+    gap = np.linalg.norm(tcp - xyz, axis=1)
+    away = (gap >= gap[held_idx] + .020) & (np.linalg.norm(tcp - tcp[held_idx], axis=1) >= .020)
+    if not np.isfinite(gap[held_idx]):
+        return result
+    if not away[-1]:
+        result["withdrawal"] = False
+        return result
+    start = max(j,lost+1)
+    if np.any(~away[start:]):
+        start += int(np.flatnonzero(~away[start:])[-1])+1
+    result.update(withdrawal=True, withdrawal_step=int(tick[start]), withdrawn_samples=int(len(rows)-start),
+                  final_tcp_target_distance_m=float(gap[-1]))
+    if len(rows)-start < HOLD:
+        return result
+    drift = float(np.linalg.norm(xyz[start:]-xyz[start],axis=1).max()*1000)
+    result.update(position_stable=drift < max_drift_mm, max_drift_mm=drift)
+    if drift >= max_drift_mm:
+        result["findings"].append(f"post_release_drift:{target}:{drift:.3f}mm")
+    return result
+
+
+def task_evidence(task, rows, columns, meshes, mesh_check, *, max_drift_mm=2.):
+    detail = dict(task=task, release=None, withdrawal=None, position_stable=None, support=None,
+                  task_geometry=None, support_ratio=None, findings=[], required_window_samples=HOLD)
+    if task not in TASK_OBJECTS:
+        detail.update(passed=None, findings=["no_task_specific_physical_verifier"])
+        return detail
+    if rows is None or not columns or not len(rows) or "action_phase" not in columns:
+        detail.update(passed=None, findings=["post_startup_physics_samples_unavailable"])
+        return detail
+    idx = {c:i for i,c in enumerate(columns)}
+    rows = np.asarray(rows)
+    rows = rows[rows[:,idx["action_phase"]] == 1]
+    labels = TASK_OBJECTS[task]
+    if not len(rows) or not all(label+"__z" in idx for label in labels):
+        detail.update(passed=None, findings=["task_pose_coverage_missing"])
+        return detail
+    detail["action_sample_count"] = len(rows)
+    detail["action_step_range"] = [int(rows[0,idx["step_idx"]]), int(rows[-1,idx["step_idx"]])]
+    detail["contact_clock"] = ("post-single-step PhysX buffer when acquired, otherwise callback delivery; raw callback aggregates recorded separately"
+                               if "direct_buffer_available" in idx else "callback delivery; per-event source unavailable unless recorded")
+    for typ in ("delivery", "source"):
+        key = "contact_"+typ+"_step_min"
+        if key in idx:
+            vals = rows[:,idx[key]]
+            detail[typ+"_steps_with_clock"] = int(np.isfinite(vals).sum())
+    ordered = sorted(labels, key=lambda name: rows[-1,idx[name+"__z"]])
+    target = "coin0" if task == "deposit_coin" else ordered[-1]
+    detail.update(_release_trace(rows,idx,target,max_drift_mm))
+    tail = rows[-HOLD:]
+    continuous = len(tail) == HOLD and np.all(np.diff(tail[:,idx["step_idx"]]) == 1)
+    links = [("piggy_bank","coin0")] if task=="deposit_coin" else list(zip(("table",*ordered[:-1]),ordered))
+    detail["support_links"] = []
+    for a,b in links:
+        pair = (a,b) if (a,b) in pair_fields(task) else (b,a)
+        key = f"{pair[0]}:{pair[1]}:"
+        gap_key = key+"min_proxy_distance_m"
+        force_key = key+"impulse_z_Ns"
+        link = dict(objects=[a,b], passed=None, min_proxy_distance_m=None, positive_delivery_samples=None)
+        if gap_key in idx:
+            ds = tail[:,idx[gap_key]]
+            if np.any(np.isfinite(ds)):
+                link["min_proxy_distance_m"] = float(np.nanmin(ds))
+        if continuous and force_key in idx:
+            f = tail[:,idx[force_key]] * (1 if pair==(a,b) else -1)
+            if np.isfinite(f).all():
+                npos = (f>1e-9).reshape(-1,25).sum(axis=1)
+                link.update(positive_delivery_samples=int(npos.sum()), per_100ms=npos.tolist(),
+                            net_vertical_impulse_Ns=float(f.sum()), passed=True if np.all(npos>0) else None)
+        detail["support_links"].append(link)
+    support = detail["support_links"]
+    detail["support"] = conjunction(l["passed"] for l in support)
+    # A second hand or an unassigned object supporting the target invalidates independent placement.
+    manipulated = BLOCKS if task == "stack_blocks" else ("coin0",)
+    unwanted = [f"{name}:other_contact_Ns" for name in manipulated]
+    unwanted += [f"{arm}:{name}:finger_impulse_Ns" for arm in ARMS for name in manipulated]
+    if task == "stack_blocks":
+        # The middle/top cannot simultaneously be supported by the table or a nonadjacent block.
+        expected = {frozenset(pair) for pair in links}
+        unwanted += [f"{a}:{b}:impulse_z_Ns" for a,b in pair_fields(task) if frozenset((a,b)) not in expected]
+    independent = None
+    if continuous and all(k in idx for k in unwanted):
+        loads = tail[:, [idx[k] for k in unwanted]]
+        if np.isfinite(loads).all():
+            independent = not bool(np.any(np.abs(loads)>1e-9))
+    detail["unassisted_final_window"] = independent
+    # A load observation has its own denominator and clock.
+    if all(l["positive_delivery_samples"] is not None for l in support):
+        masks = []
+        for a,b in links:
+            pair = (a,b) if (a,b) in pair_fields(task) else (b,a)
+            masks.append(tail[:,idx[f"{pair[0]}:{pair[1]}:impulse_z_Ns"]] * (1 if pair==(a,b) else -1) > 1e-9)
+        detail["support_ratio"] = float(np.logical_and.reduce(masks).mean())
+    if task == "stack_blocks":
+        readouts = {tuple(r["objects"]):r["triangle_surface_distance_mm"] for r in mesh_check.get("pairs",[])}
+        ds = [readouts.get(tuple(sorted(pair))) for pair in links[1:]]
+        detail["block_surface_distances_mm"] = ds
+        if all(d is not None for d in ds):
+            detail["task_geometry"] = all(d <= 2.0 for d in ds)
+        if continuous:
+            for name in labels:
+                xyz = tail[:,[idx[name+"__"+a] for a in "xyz"]]
+                if not np.isfinite(xyz).all():
+                    detail["position_stable"] = conjunction([detail["position_stable"],None])
+                elif np.linalg.norm(xyz-xyz[0],axis=1).max()*1000 >= max_drift_mm:
+                    detail["position_stable"] = False
+    elif all(label in meshes for label in labels):
+        from .coin_geometry import verify_coin
+        try:
+            detail["coin_geometry"] = verify_coin(rows,idx,meshes)
+            detail["task_geometry"] = detail["coin_geometry"]["passed"]
+        except (ValueError, KeyError, RuntimeError, ImportError) as exc:
+            detail["findings"].append(f"coin_geometry_unavailable:{exc}")
+    keys = ("release","withdrawal","position_stable","support","task_geometry","unassisted_final_window")
+    detail["passed"] = conjunction(detail[k] for k in keys)
+    return detail

@@ -28,6 +28,7 @@ from scipy.spatial.transform import Rotation
 
 from zoetic.kinematics import RobotKinematics, estimate_table_plane_from_depth
 from zoetic.protocol import DECLARED_TABLE_TOP_Z_M, ActionReceipt, RobotBackend, RunConfig, SimInspector
+from zoetic.sandbox import public_sandbox
 from zoetic.storage import RunDB, write_atomic, write_json_atomic
 
 MAX_PYTHON_TOOL_CALLS = 80
@@ -193,31 +194,32 @@ class ToolBox:
             if cname in ("head", "top") or not top_written:
                 write_atomic(obs_root / "top_rgb.jpg", jpg_bytes)
                 top_written = True
-            image_paths.append(str(rgb_file))
+            image_paths.append("/" + rgb_file.relative_to(self.run_dir).as_posix())
             write_json_atomic(cdir / "calibration.json", {"camera": cname, "width": w, "height": h, "intrinsic_3x3": intrinsic.tolist(), "cam2world_4x4": cam2world.tolist()})
 
             depth_rel, depth_arr = None, None
             if self.cfg.depth_enabled and cdata.get("depth_m", cdata.get("depth")) is not None:
                 depth_arr = np.asarray(cdata.get("depth_m", cdata.get("depth")), dtype=np.float32)
                 write_atomic(cdir / "depth.npz", _encode_depth_npz(depth_arr))
-                depth_rel = f"public/observations/{obs_id}/{cname}/depth.npz"
+                depth_rel = f"/public/observations/{obs_id}/{cname}/depth.npz"
 
             cam_records[cname] = {
-                "rgb_path": f"public/observations/{obs_id}/{cname}/rgb.jpg",
-                "calibration_path": f"public/observations/{obs_id}/{cname}/calibration.json",
+                "rgb_path": f"/public/observations/{obs_id}/{cname}/rgb.jpg",
+                "calibration_path": f"/public/observations/{obs_id}/{cname}/calibration.json",
                 "depth_path": depth_rel, "width": w, "height": h,
                 "intrinsic_3x3": intrinsic.tolist(), "cam2world_4x4": cam2world.tolist(),
             }
             mem_cams[cname] = {"width": w, "height": h, "intrinsic": intrinsic, "cam2world": cam2world, "depth_m": depth_arr}
 
-        table_info: dict[str, Any] = {"mode": self.cfg.table_plane_mode, "table_top_z_m": DECLARED_TABLE_TOP_Z_M}
+        table_info: dict[str, Any] = {"mode": self.cfg.table_plane_mode, "table_top_z_m": DECLARED_TABLE_TOP_Z_M, "source": "declared calibration constant"}
         if self.cfg.table_plane_mode == "depth_estimate" and self.cfg.depth_enabled:
+            table_info = {"mode": "depth_estimate", "table_top_z_m": None, "source": "depth observation unavailable"}
             hkey = next((k for k in ("head", "top") if k in mem_cams and mem_cams[k]["depth_m"] is not None), None)
             if hkey is not None:
                 est = estimate_table_plane_from_depth(mem_cams[hkey]["depth_m"], mem_cams[hkey]["intrinsic"], mem_cams[hkey]["cam2world"], expected_z=DECLARED_TABLE_TOP_Z_M)
                 if est.get("table_top_z_m") is not None:
                     self._estimated_table_z = float(est["table_top_z_m"])
-                table_info = est
+                table_info = {**est, "source": "current depth observation"}
 
         packet = {
             "obs_id": obs_id, "sequence": self._obs_seq, "reason": reason, "clock": clock,
@@ -562,18 +564,25 @@ class ToolBox:
     def _tool_run_python(self, args: dict[str, Any], round_idx: int | None) -> dict[str, Any]:
         code, timeout_s = str(args.get("code") or ""), max(1.0, min(120.0, float(args.get("timeout_s", 30.0))))
         allowed = sorted(name for name, sp in self._active_specs().items() if sp.atomic_for_python)
-        skills_dir = str((Path(__file__).resolve().parent / "sandbox_skills").resolve())
-        work_dir = self.run_dir / "public/work"
-        work_dir.mkdir(parents=True, exist_ok=True)
-
+        public = self.run_dir / "public"
+        for directory in ("work", "memory"):
+            (public / directory).mkdir(parents=True, exist_ok=True)
+        cmd, path_env, py_path = public_sandbox(public)
+        cmd += [
+            "--clearenv", "--setenv", "PATH", path_env, "--setenv", "PYTHONPATH", py_path,
+            "--setenv", "HOME", "/work", "--setenv", "OPENBLAS_NUM_THREADS", "1",
+            "--chdir", "/work", "--", "python3", "-B", "-u", "-c", _CHILD_RUNNER,
+            "0", "/lib", str(int(math.ceil(timeout_s))),
+        ]
         parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        os.set_inheritable(child_sock.fileno(), True)
-        child_env = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
-        proc = subprocess.Popen(
-            [sys.executable, "-u", "-c", _CHILD_RUNNER, str(child_sock.fileno()), skills_dir, str(int(math.ceil(timeout_s)))],
-            cwd=str(work_dir), env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(child_sock.fileno(),),
-        )
-        child_sock.close()
+        try:
+            proc = subprocess.Popen(cmd, env={}, stdin=child_sock, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, start_new_session=True)
+        except BaseException:
+            parent_sock.close()
+            raise
+        finally:
+            child_sock.close()
         parent_sock.setblocking(False)
         assert proc.stdout is not None and proc.stderr is not None
         os.set_blocking(proc.stdout.fileno(), False)
@@ -583,6 +592,7 @@ class ToolBox:
         out_buf, in_buf = bytearray(struct.pack(">I", len(init_raw)) + init_raw), bytearray()
         out_chunks, err_chunks, out_len, err_len, calls_made, done_msg = [], [], 0, 0, 0, None
 
+        action_receipts = []
         sel = selectors.DefaultSelector()
         sel.register(parent_sock, selectors.EVENT_READ | selectors.EVENT_WRITE, "rpc")
         sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
@@ -630,6 +640,8 @@ class ToolBox:
                             in_buf.extend(data)
                             while len(in_buf) >= 4:
                                 (mlen,) = struct.unpack(">I", bytes(in_buf[:4]))
+                                if mlen > 2 * 1024 * 1024:
+                                    raise ValueError("program RPC message exceeds 2 MiB")
                                 if len(in_buf) < 4 + mlen:
                                     break
                                 msg = json.loads(bytes(in_buf[4 : 4 + mlen]).decode("utf-8"))
@@ -637,12 +649,17 @@ class ToolBox:
                                 if msg.get("op") == "done":
                                     done_msg = msg
                                 elif msg.get("op") == "call":
-                                    if calls_made >= MAX_PYTHON_TOOL_CALLS:
+                                    if msg.get("name") not in allowed:
+                                        rep = {"ok": False, "error": "tool unavailable in program"}
+                                    elif calls_made >= MAX_PYTHON_TOOL_CALLS:
                                         rep = {"ok": False, "error": f"Exceeded max atomic tool calls ({MAX_PYTHON_TOOL_CALLS})"}
                                     else:
                                         calls_made += 1
                                         try:
-                                            rep = {"ok": True, "result": self.invoke(str(msg["name"]), dict(msg.get("args") or {}), round_idx=round_idx)}
+                                            value = self.invoke(msg["name"], dict(msg.get("args") or {}), round_idx=round_idx)
+                                            if isinstance(value, dict) and "action_id" in value:
+                                                action_receipts.append(value)
+                                            rep = {"ok": True, "result": value}
                                         except Exception as exc:
                                             rep = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
                                     rb = json.dumps(rep, ensure_ascii=False).encode("utf-8")
@@ -653,13 +670,15 @@ class ToolBox:
             parent_sock.close()
             proc.stdout.close()
             proc.stderr.close()
+            if proc.poll() is None:
+                proc.kill()
             rc = proc.wait(timeout=5)
 
         stdout_s, stderr_s = b"".join(out_chunks).decode("utf-8", "replace"), b"".join(err_chunks).decode("utf-8", "replace")
         if timed_out or done_msg is None:
             err = f"Timeout after {timeout_s:.1f}s" if timed_out else f"Subprocess exited with code {rc}"
-            return {"ok": False, "error": err, "tool_calls_made": calls_made, "stdout": stdout_s, "stderr": stderr_s}
-        return {"ok": bool(done_msg.get("ok")), "result": done_msg.get("result"), "error": done_msg.get("error"), "traceback": done_msg.get("traceback"), "tool_calls_made": calls_made, "stdout": stdout_s, "stderr": stderr_s}
+            return {"ok": False, "error": err, "tool_calls_made": calls_made, "action_receipts": action_receipts, "stdout": stdout_s, "stderr": stderr_s}
+        return {"ok": bool(done_msg.get("ok")), "result": done_msg.get("result"), "error": done_msg.get("error"), "traceback": done_msg.get("traceback"), "tool_calls_made": calls_made, "action_receipts": action_receipts, "stdout": stdout_s, "stderr": stderr_s}
 
     def invoke(self, name: str, args: dict[str, Any], *, round_idx: int | None = None) -> dict[str, Any]:
         active = self._active_specs()
@@ -683,7 +702,7 @@ class ToolBox:
             ToolSpec("project_camera", "Project 3D world points to RGB pixels or cast calibrated RGB pixel rays (no depth required).", {"type": "object", "properties": {"camera": {"type": "string"}, "points_world": {"type": "array", "items": num_arr}, "pixels_uv": {"type": "array", "items": num_arr}, "plane_z_m": {"type": "number"}}, "required": ["camera"]}, self._tool_project_camera),
             ToolSpec("depth_query", "Back-project pixel or bounding-box metric depth to 3D world points, centroid, and local plane normal.", {"type": "object", "properties": {"camera": {"type": "string"}, "pixel_uv": num_arr, "bbox_uv": num_arr, "patch_radius_px": {"type": "integer"}}, "required": ["camera"]}, self._tool_depth_query, requires=("depth_camera",)),
             ToolSpec("step_opponent", "Advance scripted opponent turn in interactive tasks.", {"type": "object", "properties": {"max_ticks": {"type": "integer"}}}, self._tool_step_opponent, requires=("scripted_opponent",)),
-            ToolSpec("finish_episode", "Write policy completion declaration to public/control/policy-finish.json.", {"type": "object", "properties": {"summary": {"type": "string"}, "self_check": {"type": "object"}}}, self._tool_finish_episode),
+            ToolSpec("finish_episode", "Write policy completion declaration to public/control/policy-finish.json.", {"type": "object", "properties": {"summary": {"type": "string"}, "self_check": {"type": "object"}}}, self._tool_finish_episode, atomic_for_python=False),
             ToolSpec("run_python", "Execute closed-loop Python script in isolated RLIMIT subprocess (up to 80 atomic calls).", {"type": "object", "properties": {"code": {"type": "string"}, "timeout_s": {"type": "number"}}, "required": ["code"]}, self._tool_run_python, atomic_for_python=False),
         ]
         if self.cfg.info_mode != "sensor_only":

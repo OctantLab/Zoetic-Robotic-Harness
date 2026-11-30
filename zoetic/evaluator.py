@@ -9,6 +9,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .protocol import EvalReadout
+from .task_physics import TASK_OBJECTS, conjunction, task_evidence
 
 HOME_FUNCS = frozenset({"all_robot_back_to_origin", "is_robot_back_to_origin"})
 STATEFUL_FUNCS = frozenset({
@@ -159,18 +160,18 @@ def _build_fcl_geom(verts_mm: np.ndarray, faces: np.ndarray) -> dict[str, Any]:
     bvh.addVertices(verts_mm)
     bvh.addTriangles(faces)
     bvh.endModel()
+    # A volume ratio alone can erase functional slots. Only replace a closed
+    # convex surface whose local adjacent faces also pass the convexity test.
+    import trimesh
+    surface = trimesh.Trimesh(vertices=verts_mm, faces=faces, process=True)
     convex = None
-    try:
+    if surface.is_volume and surface.is_convex and len(surface.split(only_watertight=False)) == 1:
         bvh.buildConvexHull(True, "Qt")
-        cv = bvh.convex
-        v0, v1, v2 = verts_mm[faces[:, 0]], verts_mm[faces[:, 1]], verts_mm[faces[:, 2]]
-        vol_mesh = abs(float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))) / 6.0))
-        vol_cv = float(cv.computeVolume())
-        if vol_cv > 1e-9 and 0.97 <= (vol_mesh / vol_cv) <= 1.03:
-            convex = cv
-    except Exception:
-        convex = None
-    return {"verts_mm": verts_mm, "faces": faces, "bvh": bvh, "convex": convex}
+        hull = bvh.convex
+        if np.isclose(float(hull.computeVolume()), surface.volume, rtol=1e-10, atol=1e-12):
+            convex = hull
+    return {"verts_mm": verts_mm, "faces": faces, "bvh": bvh, "convex": convex,
+            "closed": bool(surface.is_watertight or trimesh.Trimesh(verts_mm,faces,process=False).is_watertight)}
 
 
 def _pair_penetration_mm(ga: Mapping[str, Any], tfa: tuple[np.ndarray, np.ndarray], gb: Mapping[str, Any], tfb: tuple[np.ndarray, np.ndarray]) -> float:
@@ -197,7 +198,7 @@ def _pair_penetration_mm(ga: Mapping[str, Any], tfa: tuple[np.ndarray, np.ndarra
             depths = [float(c.penetration_depth) for c in cres.getContacts() if np.isfinite(c.penetration_depth)]
             if depths and max(depths) < 1e5:
                 return max(0.0, max(depths))
-        return 0.0
+        return float("nan")
 
     oa_bvh, ob_bvh = hppfcl.CollisionObject(ga["bvh"], ta_fcl), hppfcl.CollisionObject(gb["bvh"], tb_fcl)
     creq = hppfcl.CollisionRequest(); creq.enable_contact = True; creq.num_max_contacts = 64
@@ -207,11 +208,11 @@ def _pair_penetration_mm(ga: Mapping[str, Any], tfa: tuple[np.ndarray, np.ndarra
     if ncol == 0:
         a_in_b = bool((va.min(0) >= vb.min(0) - 1e-6).all() and (va.max(0) <= vb.max(0) + 1e-6).all())
         b_in_a = bool((vb.min(0) >= va.min(0) - 1e-6).all() and (vb.max(0) <= va.max(0) + 1e-6).all())
-        if a_in_b and len(va):
+        if a_in_b and gb["closed"] and len(va):
             for pt in va[::max(1, len(va) // 8)]:
                 if _ray_parity_inside(pt, vb, gb["faces"]):
                     return max(0.0, float(hppfcl.distance(hppfcl.CollisionObject(hppfcl.Sphere(1e-6), hppfcl.Transform3f(np.eye(3), pt)), ob_bvh, dreq, hppfcl.DistanceResult())))
-        if b_in_a and len(vb):
+        if b_in_a and ga["closed"] and len(vb):
             for pt in vb[::max(1, len(vb) // 8)]:
                 if _ray_parity_inside(pt, va, ga["faces"]):
                     return max(0.0, float(hppfcl.distance(hppfcl.CollisionObject(hppfcl.Sphere(1e-6), hppfcl.Transform3f(np.eye(3), pt)), oa_bvh, dreq, hppfcl.DistanceResult())))
@@ -223,10 +224,11 @@ def _pair_penetration_mm(ga: Mapping[str, Any], tfa: tuple[np.ndarray, np.ndarra
     cand_b = np.unique([int(vi) for c in contacts if c.b2 >= 0 for vi in gb["faces"][c.b2]])
     for pts, ov, of, obvh in ((va[cand_a] if len(cand_a) else (), vb, gb["faces"], ob_bvh), (vb[cand_b] if len(cand_b) else (), va, ga["faces"], oa_bvh)):
         for pt in pts:
-            if _ray_parity_inside(pt, ov, of):
+            if (gb["closed"] if obvh is ob_bvh else ga["closed"]) and _ray_parity_inside(pt, ov, of):
                 max_depth = max(max_depth, float(hppfcl.distance(hppfcl.CollisionObject(hppfcl.Sphere(1e-6), hppfcl.Transform3f(np.eye(3), pt)), obvh, dreq, hppfcl.DistanceResult())))
     if max_depth == 0.0 and any(c.b1 >= 0 and c.b2 >= 0 and _transverse_tri(va[ga["faces"]][c.b1], vb[gb["faces"]][c.b2]) for c in contacts):
-        return max(float(widths.min()), 0.001)
+        # Intersecting triangles establish a crossing but do not quantify its depth.
+        return float("nan")
     return max(0.0, max_depth)
 
 
@@ -245,44 +247,39 @@ def check_mesh_penetration(meshes_with_poses: Mapping[str, Mapping[str, Any]], *
         geoms[name] = _build_fcl_geom(verts, faces)
         tfs[name] = (Rotation.from_quat([q_wxyz[1], q_wxyz[2], q_wxyz[3], q_wxyz[0]]).as_matrix(), pos_mm)
 
+    import hppfcl
+    pairs = []
+    unknown = False
     max_mm = 0.0
     bad_pairs: list[tuple[str, str, float]] = []
     for a, b in combinations(sorted(meshes_with_poses), 2):
         depth = _pair_penetration_mm(geoms[a], tfs[a], geoms[b], tfs[b])
+        dist = hppfcl.distance(
+            hppfcl.CollisionObject(geoms[a]["bvh"], hppfcl.Transform3f(*tfs[a])),
+            hppfcl.CollisionObject(geoms[b]["bvh"], hppfcl.Transform3f(*tfs[b])),
+            hppfcl.DistanceRequest(), hppfcl.DistanceResult())
+        pairs.append({"objects": [a,b], "triangle_surface_distance_mm": max(0., float(dist)),
+                      "penetration_estimate_mm": float(depth) if np.isfinite(depth) else None})
+        if not np.isfinite(depth):
+            unknown = True
+            continue
         max_mm = max(max_mm, depth)
         if depth > threshold_mm:
             bad_pairs.append((a, b, depth))
-    return {"available": True, "passed": len(bad_pairs) == 0, "max_penetration_mm": float(max_mm), "penetrating_pairs": bad_pairs}
+    return {"available": True, "passed": False if bad_pairs else (None if unknown else True),
+            "max_penetration_mm": None if unknown else float(max_mm), "penetrating_pairs": bad_pairs,
+            "geometry": {name: "verified_convex_hull" if g["convex"] is not None else "visible_triangles"
+                         for name, g in geoms.items()}, "pairs": pairs, "threshold_mm": threshold_mm,
+            "scope": "terminal sampled poses; concave depth is a sampled vertex-to-surface estimate; unquantified transverse intersections are unknown"}
 
 
 def check_ring_buffer_stability(
     rows: np.ndarray | None, columns: Sequence[str] | None, *,
     max_drift_mm: float = POST_OPEN_DRIFT_LIMIT_MM, tail_steps: int = TAIL_PHYSICS_STEPS,
 ) -> dict[str, Any]:
-    """Verify object stillness (< 2 mm) after grippers open in the last 500 physics steps."""
-    if rows is None or columns is None or len(rows) == 0:
-        return {"available": False, "passed": None, "open_gripper_support_ratio": None, "findings": []}
-    arr = np.asarray(rows, dtype=np.float64)[-tail_steps:]
-    col_idx = {c: i for i, c in enumerate(columns)}
-    if "left_gripper" not in col_idx or "right_gripper" not in col_idx:
-        return {"available": False, "passed": None, "open_gripper_support_ratio": None, "findings": ["missing_gripper_columns"]}
-    open_mask = (arr[:, col_idx["left_gripper"]] >= OPEN_GRIPPER_THRESHOLD) & (arr[:, col_idx["right_gripper"]] >= OPEN_GRIPPER_THRESHOLD)
-    labels = [c[:-3] for c in columns if c.endswith("__x") and f"{c[:-3]}__y" in col_idx and f"{c[:-3]}__z" in col_idx]
-    if not np.any(open_mask):
-        return {"available": True, "passed": True, "open_gripper_support_ratio": 0.0, "findings": ["no_open_gripper_steps_in_final_500_physics_steps"]}
-    open_rows = arr[open_mask]
-    findings: list[str] = []
-    stable_per_step = np.ones(len(open_rows), dtype=bool)
-    passed = True
-    for lbl in labels:
-        xyz = open_rows[:, [col_idx[f"{lbl}__x"], col_idx[f"{lbl}__y"], col_idx[f"{lbl}__z"]]]
-        disp_mm = np.linalg.norm(xyz - xyz[0], axis=1) * 1000.0
-        peak_mm = float(np.max(disp_mm))
-        if peak_mm >= max_drift_mm:
-            passed = False
-            findings.append(f"post_release_drift:{lbl}:{peak_mm:.3f}mm>={max_drift_mm:.1f}mm")
-        stable_per_step &= (disp_mm < max_drift_mm)
-    return {"available": True, "passed": passed, "open_gripper_support_ratio": float(np.sum(stable_per_step)) / float(len(arr)), "findings": findings}
+    """Legacy XYZ-only records have neither target release nor designated support identity."""
+    return {"available": False, "passed": None, "open_gripper_support_ratio": None,
+            "findings": ["task_scoped_release_and_support_required"]}
 
 
 def collect_scene_visible_meshes(env: Any) -> dict[str, dict[str, Any]]:
@@ -614,28 +611,34 @@ class FourWayEvaluator:
             wo_home = self.without_arms_home()
 
         mesh_res: dict[str, Any] = {"available": False, "passed": None, "max_penetration_mm": None, "penetrating_pairs": []}
-        meshes = self.mesh_provider() if self.mesh_provider is not None else (collect_scene_visible_meshes(self.env) if hasattr(self.env, "scene_manager") else {})
-        if meshes:
-            mesh_res = check_mesh_penetration(meshes)
+        task = getattr(self.env, "task_name", None)
+        meshes = {}
+        try:
+            meshes = self.mesh_provider() if self.mesh_provider is not None else (collect_scene_visible_meshes(self.env) if hasattr(self.env, "scene_manager") else {})
+            required = TASK_OBJECTS.get(task, ())
+            scoped = {k:meshes[k] for k in required if k in meshes} if required else meshes
+            if scoped:
+                mesh_res = check_mesh_penetration(scoped)
+            if set(required) - set(scoped):
+                mesh_res["missing_objects"] = sorted(set(required)-set(scoped))
+                mesh_res["passed"] = conjunction([mesh_res["passed"],None])
+        except (RuntimeError, ValueError, KeyError, ImportError) as exc:
+            mesh_res["error"] = repr(exc)
 
-        ring_res: dict[str, Any] = {"available": False, "passed": None, "open_gripper_support_ratio": None, "findings": []}
-        if self.ring_tail_fn is not None:
-            rows, cols = self.ring_tail_fn()
-            ring_res = check_ring_buffer_stability(rows, cols)
-
-        findings = [f"mesh_penetration:{a}<->{b}:{d:.3f}mm>{PENETRATION_LIMIT_MM}mm" for a, b, d in mesh_res["penetrating_pairs"]]
-        findings.extend(ring_res.get("findings", []))
-        phys_passed: bool | None = ((mesh_res["passed"] is not False) and (ring_res["passed"] is not False)) if (mesh_res["available"] or ring_res["available"]) else None
-
+        rows, cols = self.ring_tail_fn() if self.ring_tail_fn is not None else (None,None)
+        physical = task_evidence(task, rows, cols, meshes, mesh_res)
+        findings = [f"mesh_penetration:{a}<->{b}:{d:.3f}mm>{PENETRATION_LIMIT_MM}mm" for a,b,d in mesh_res["penetrating_pairs"]]
+        findings.extend(physical["findings"])
+        phys_passed = conjunction([mesh_res["passed"],physical["passed"]])
         wo_passed = wo_home["passed"]
         arms_only = bool(orig_reward is not None and orig_reward < 1.0 and wo_passed is True)
-        claimed = bool(model_declared_finished)
+        claimed = None
         if isinstance(model_final_self_check, Mapping):
             for key in ("claimed_success", "task_completed", "goal_achieved", "satisfied", "success", "self_check_passed"):
-                if key in model_final_self_check and isinstance(model_final_self_check[key], bool):
-                    claimed = bool(model_final_self_check[key])
+                if isinstance(model_final_self_check.get(key),bool):
+                    claimed = model_final_self_check[key]
                     break
-        self_matches = None if (phys_passed is None and wo_passed is None) else bool(claimed == ((phys_passed is not False) and (True if wo_passed is None else bool(wo_passed))))
+        self_matches = None if claimed is None or phys_passed is None else claimed == phys_passed
 
         return EvalReadout(
             original_reward=orig_reward, original_score=orig_score, met_within_original_tick_limit=within_orig,
@@ -643,8 +646,8 @@ class FourWayEvaluator:
             unmet_original_conditions=unmet_orig, without_arms_home_passed=wo_passed,
             arms_home_was_only_blocker=arms_only, without_arms_home_unmet=list(wo_home["unmet"]),
             physical_verification_passed=phys_passed, max_mesh_penetration_mm=mesh_res["max_penetration_mm"],
-            open_gripper_support_ratio=ring_res["open_gripper_support_ratio"], physical_findings=findings,
+            open_gripper_support_ratio=None, physical_findings=findings,
             model_declared_finished=bool(model_declared_finished),
             model_final_self_check=deepcopy(model_final_self_check) if model_final_self_check is not None else None,
-            self_check_matches_physical=self_matches,
+            self_check_matches_physical=self_matches, physical_evidence={"task":physical,"visible_mesh":mesh_res},
         )

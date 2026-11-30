@@ -26,7 +26,7 @@ def _build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="Validate or execute one isolated task run")
     r.add_argument("--config-json", type=Path, help="Load RunConfig fields from JSON file")
     r.add_argument("--task", help="Task name (required unless --config-json is provided)")
-    r.add_argument("--mode", default="formal", choices=["formal", "smoke", "acceptance", "settle_check"])
+    r.add_argument("--mode", default="formal", choices=["formal", "smoke", "qualification", "acceptance", "settle_check"])
     r.add_argument("--eval-seed", type=int, default=0, choices=[0, 1, 2])
     r.add_argument("--layout-id", type=int, default=10)
     r.add_argument("--robot", default="b601", choices=["b601", "arx_x5"])
@@ -51,6 +51,7 @@ def _build_parser() -> argparse.ArgumentParser:
     r.add_argument("--parallel", action=argparse.BooleanOptionalAction, default=True)
     r.add_argument("--record-video", action=argparse.BooleanOptionalAction, default=True)
     r.add_argument("--experience-records", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--qualification-proof", help="Native policy qualification receipt")
     r.add_argument("--base-data-root", type=Path, default=None)
     r.add_argument("--dry-run", action="store_true", help="Validate RunConfig and print resolved JSON without running")
 
@@ -97,6 +98,7 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
         parallel=args.parallel,
         record_video=args.record_video,
         experience_records=args.experience_records,
+        qualification_proof=args.qualification_proof,
     ).validated()
 
 
@@ -133,27 +135,41 @@ def _inspect_db(db_path: Path, section: str) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(tokens)
     try:
         if args.command == "run":
+            if args.config_json is not None:
+                controls = {"--config-json", "--dry-run", "--base-data-root"}
+                mixed = [t for t in tokens[1:] if t.startswith("--") and t.split("=", 1)[0] not in controls]
+                if mixed:
+                    raise ValueError(f"--config-json is exclusive with run configuration options: {mixed}")
             cfg = _config_from_args(args)
             if args.dry_run:
                 print(json.dumps({"dry_run": True, "validated_config": cfg.as_dict()}, indent=2, ensure_ascii=False))
                 return 0
+            if cfg.mode != "qualification":
+                from zoetic.native_runtime import prepare_cli
+                prepare_cli(tokens)
             summary = execute_run(cfg, base_data_root=args.base_data_root)
             print(json.dumps(summary, indent=2, ensure_ascii=False))
-            return 0
+            return 2 if summary.get("stop_reason") in ("acceptance_failed", "qualification_failed", "policy_driver_failed") or summary.get("passed") is False else 0
         if args.command == "verify-suite":
             raw_list = json.loads(args.suite_json.read_text(encoding="utf-8"))
+            if args.vary_axis == "route_skill":
+                from zoetic.benchmark import verify_recorded_suite
+                print(json.dumps(verify_recorded_suite(raw_list), indent=2))
+                return 0
             configs = [RunConfig(**item) for item in raw_list]
-            res = verify_pairwise_suite(configs, vary_axis=args.vary_axis)
+            from zoetic.benchmark import layout_digests
+            res = verify_pairwise_suite(configs, vary_axis=args.vary_axis, layout_hashes=layout_digests(configs))
             print(json.dumps(res, indent=2, ensure_ascii=False))
             return 0
         if args.command == "inspect-db":
             res = _inspect_db(args.db_path, args.section)
             print(json.dumps(res, indent=2, ensure_ascii=False))
             return 0
-    except (ValueError, PairwiseLockViolation, FileNotFoundError) as exc:
+    except (ValueError, RuntimeError, PairwiseLockViolation, FileNotFoundError) as exc:
         print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False), file=sys.stderr)
         return 2
     return 0

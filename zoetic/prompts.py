@@ -175,7 +175,7 @@ def build_system_prompt(config: RunConfig, task_instruction: str, *, offered_too
         lines.append("`scene_read_all` exports the scene USD, object meshes, physics properties, and task source files (including completion conditions for this feasibility test) to `/public/task/scene_read_all/`.")
     if config.mode == "smoke":
         sensor_target = "all three depth arrays" if config.depth_enabled else "all three RGB images and calibration files"
-        lines.append(f"This run is an interface smoke check: inspect {sensor_target} and the robot URDF, request `observe`, `compute`, and one empty-arm move of at most 5 mm, then call `finish_episode`.")
+        lines.append(f"This run is an interface smoke check: inspect {sensor_target} and the robot URDF, request `observe`, `run_python`, and one empty-arm move of at most 5 mm, then call `finish_episode`.")
     for extra in (spatial_guidance_block(config, offered_tool_names), experience_cards_block(config.experience_cards_dir)):
         if extra:
             lines.append(extra)

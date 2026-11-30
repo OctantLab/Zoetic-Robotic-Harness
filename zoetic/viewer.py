@@ -139,6 +139,9 @@ def _render_four_way_markdown(ev: dict[str, Any]) -> list[str]:
         ),
         "",
     ]
+    if ev.get("physical_evidence"):
+        lines.extend(["", "宿主物理分项读数", "", "```json",
+                      json.dumps(ev["physical_evidence"], ensure_ascii=False, indent=2), "```"])
     findings = ev.get("physical_findings") or []
     if ev.get("physical_verification_passed") is False or findings:
         lines.append("### 物理验证异常与穿透/承托明细（强制保留）")
@@ -398,6 +401,11 @@ def _build_replay_html(run_dir: Path, snap: dict[str, Any]) -> str:
         </tr>
       </tbody>
     </table>
+  </div>
+
+  <div class="card">
+    <h2>宿主物理分项读数</h2>
+    <pre>{_esc(json.dumps(ev.get('physical_evidence'), ensure_ascii=False, indent=2)) if ev.get('physical_evidence') else '此档案无分项读数'}</pre>
   </div>
 
   <div class="card">

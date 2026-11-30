@@ -20,6 +20,7 @@ from zoetic.protocol import (
     verify_pairwise_suite,
 )
 from zoetic.storage import (
+    DATA_MOUNT,
     IPC_ROOT,
     RunDB,
     WORKSPACE_ROOT,
@@ -28,6 +29,8 @@ from zoetic.storage import (
     write_json_atomic,
 )
 from zoetic import viewer
+from zoetic.agent_host import PolicyDriverError
+from zoetic.prompts import build_round_inputs
 
 REQUIRED_RECEIPT_FIELDS = (
     "action_id",
@@ -147,44 +150,6 @@ def _signal_state(run_dir: Path, state: str, run_id: str, **extra: Any) -> None:
         write_json_atomic(Path(ready_file), payload)
 
 
-def _build_run_status(config: RunConfig, turn: int, backend: RobotBackend) -> dict[str, Any]:
-    budget = backend.budget() or {}
-    clock = backend.clock() or {}
-    ticks_used = int(budget.get("ticks_used", clock.get("ticks", 0)) or 0)
-    ticks_allowed = budget.get("ticks_allowed", config.task_time_limit_ticks)
-    try:
-        from zoetic.prompts import build_run_status as _prompts_build_run_status
-        status = dict(_prompts_build_run_status(
-            round_idx=turn,
-            max_rounds=config.max_rounds,
-            ticks_used=ticks_used,
-            ticks_allowed=ticks_allowed,
-        ))
-    except Exception:
-        status = {
-            "round": turn,
-            "rounds_allowed": config.max_rounds,
-            "rounds_left_after_this": config.max_rounds - 1 - turn,
-            "native_control_ticks_used": ticks_used,
-            "native_control_ticks_allowed": ticks_allowed,
-        }
-    # Host thinking time must never be disclosed to the policy.
-    for forbidden in ("policy_time_limit_s", "policy_elapsed_s", "model_own_s", "thinking_seconds"):
-        status.pop(forbidden, None)
-    return status
-
-
-def _build_earlier_digest(config: RunConfig, history: list[dict[str, Any]]) -> str | None:
-    if config.single_run_memory or len(history) < 2:
-        return None
-    lines = []
-    for item in history[:-1]:
-        lines.append(
-            f"Round {item['round_idx']}: tools={item['tools']} outcomes={item['outcomes']} goal={item['goal']}"
-        )
-    return "\n".join(lines)
-
-
 def _strip_3d_coordinates(value: Any) -> str:
     if value is None:
         return ""
@@ -228,6 +193,8 @@ def _summarize_execution(tool_calls: list[dict[str, Any]], tool_results: list[di
             outcomes.append(
                 f"{name}:{receipt.get('stop_reason')}(ticks={receipt.get('ticks_executed')},sim_s={receipt.get('sim_seconds')})"
             )
+        elif tr.get("ok") is False:
+            outcomes.append(f"{name}:failed({tr.get('error') or tr.get('result', {}).get('error') or 'incomplete'})")
         elif tr.get("error"):
             outcomes.append(f"{name}:error({tr.get('error')})")
         else:
@@ -249,16 +216,16 @@ def _build_experience_record(
 ) -> dict[str, Any]:
     """Build 8-item coordinate-free experience record for M13 dataset construction."""
     strategy, method, outcome = _summarize_execution(tool_calls, tool_results)
-    situation = _strip_3d_coordinates(report.get("observation_summary") or report.get("situation"))
-    task_goal = _strip_3d_coordinates(report.get("goal") or instruction)
-    subtask = _strip_3d_coordinates(report.get("next_step") or report.get("subtask") or method)
-    target_state = _strip_3d_coordinates(report.get("goal_state") or report.get("verification_criteria"))
+    situation = _strip_3d_coordinates(report.get("observation"))
+    task_goal = _strip_3d_coordinates(report.get("target") or instruction)
+    subtask = _strip_3d_coordinates(report.get("next_action") or method)
+    target_state = _strip_3d_coordinates(report.get("target_state"))
     constraints = _strip_3d_coordinates(
         report.get("constraints")
         or report.get("uncertainty")
         or f"robot={config.robot}, info_mode={config.info_mode}, depth_enabled={config.depth_enabled}"
     )
-    motion_strategy = _strip_3d_coordinates(report.get("judgment_summary") or report.get("motion_strategy") or strategy)
+    motion_strategy = _strip_3d_coordinates(report.get("judgement") or strategy)
     execution_method = _strip_3d_coordinates(method)
     observed_outcome = _strip_3d_coordinates(
         f"{outcome}; self_report={report.get('previous_result')}" if report.get("previous_result") else outcome
@@ -296,7 +263,7 @@ def _verify_receipt_fields(receipt: dict[str, Any] | None, label: str) -> dict[s
     return {"ok": not missing, "label": label, "missing_fields": missing, "action_id": receipt.get("action_id")}
 
 
-def _run_acceptance(tools: Any, backend: RobotBackend, db: RunDB) -> dict[str, Any]:
+def _run_acceptance(tools: Any, backend: RobotBackend, db: RunDB, *, inspect_public: bool = False) -> dict[str, Any]:
     """Host-driven model-free acceptance suite using only public sensor/kinematic tools."""
     defs = tools.definitions()
     checks: dict[str, Any] = {}
@@ -396,6 +363,9 @@ def _run_acceptance(tools: Any, backend: RobotBackend, db: RunDB) -> dict[str, A
         "ok": grip_checks["open"]["ok"] and grip_checks["close"]["ok"],
         **grip_checks,
     }
+    if inspect_public:
+        from zoetic.scene_info import check_public_contract
+        checks["public_contract"] = check_public_contract(tools, obs)
     all_ok = all(bool(v.get("ok")) for v in checks.values())
     report = {"passed": all_ok, "checks": checks}
     db.set_meta("acceptance_results", report)
@@ -455,50 +425,88 @@ def _run_model_loop(
         started_s = time.time()
         obs_packet = tools.ensure_fresh_observation()
         obs_id = obs_packet.get("obs_id") if isinstance(obs_packet, dict) else None
-        run_status = _build_run_status(cfg, turn, backend)
-        digest = _build_earlier_digest(cfg, history)
+        images = []
+        for camera in (obs_packet.get("cameras") or {}).values():
+            if not isinstance(camera, dict) or not camera.get("rgb_path"):
+                continue
+            public_obs = (run_dir / "public/observations").resolve()
+            image_path = (run_dir / camera["rgb_path"].lstrip("/")).resolve()
+            if not image_path.is_relative_to(public_obs) or not image_path.is_file():
+                raise ValueError("invalid observation attachment path")
+            images.append(image_path)
 
-        reply = driver.run_round(
-            round_idx=turn,
-            observation_packet=obs_packet,
-            previous_tool_results=previous_feedback,
-            tool_definitions=defs,
-            run_status=run_status,
-            task_instruction=instruction,
-            earlier_digest=digest,
-        )
+        def inputs(restarted: bool = False):
+            return build_round_inputs(
+                cfg, task_instruction=instruction, round_idx=turn, latest_observation=obs_packet,
+                previous_tool_results=previous_feedback, available_tools=defs,
+                ticks_used=ticks_used or 0, ticks_allowed=ticks_allowed,
+                earlier_rounds=history[:-1] if not restarted else history,
+                image_paths=images, conversation_continued=driver.has_active_conversation(),
+                conversation_restarted=restarted,
+            )
+
+        system, user, images = inputs()
         rounds_executed += 1
-        report = reply.get("report") if isinstance(reply.get("report"), dict) else {}
-        if not reply.get("valid_json", True) and reply.get("error"):
-            report = {**report, "driver_error": reply.get("error"), "valid_json": False}
-        raw_calls = reply.get("tool_calls") or []
-        if not isinstance(raw_calls, list):
-            raw_calls = []
-        model_own_s = float(reply.get("model_own_s") or 0.0)
-        reply_wait_s = float(reply.get("reply_wait_s") or 0.0)
+        attempt_start = time.monotonic()
+        try:
+            result = driver.run_round(round_idx=turn, system_prompt=system, user_prompt=user,
+                                      image_paths=images, rebuild_on_restart=lambda: inputs(True))
+        except Exception as exc:
+            elapsed = max(0.0, time.monotonic() - attempt_start)
+            if isinstance(exc, PolicyDriverError):
+                own_s, wait_s, reason = exc.model_own_s, exc.reply_wait_s, exc.reason
+            else:
+                own_s, wait_s, reason = elapsed, elapsed, type(exc).__name__
+            cumulative_model_own_s += own_s
+            db.record_round(round_idx=turn, started_unix_s=started_s, finished_unix_s=time.time(),
+                            model_own_s=own_s, reply_wait_s=wait_s, obs_id=obs_id,
+                            report={"driver_error": reason}, tool_calls=[], tool_results=[])
+            db.set_meta("policy_error", {"reason": reason, "round_idx": turn})
+            stop_reason = "policy_driver_failed"
+            break
+
+        report = result.output.get("report", {})
+        if result.output.get("error"):
+            report = {"driver_error": result.output["error"], "detail": result.output.get("detail")}
+        raw_calls = result.output.get("tool_calls", [])
+        model_own_s, reply_wait_s = result.model_own_s, result.reply_wait_s
         cumulative_model_own_s += model_own_s
 
         tool_results: list[dict[str, Any]] = []
         had_prior_exception = False
-        for raw_call in raw_calls:
+        out_of_time = cfg.policy_time_limit_s is not None and cumulative_model_own_s >= cfg.policy_time_limit_s
+        for call_index, raw_call in enumerate(raw_calls):
+            if out_of_time:
+                tool_results.append({"tool": raw_call.get("name"), "ok": False, "error": "not_executed"})
+                continue
             name, parsed_args, parse_err = _parse_tool_call(raw_call)
             if parse_err is not None or parsed_args is None:
+                had_prior_exception = True
                 tool_results.append({"tool": name, "ok": False, "error": parse_err})
+                continue
+            if name == "finish_episode" and call_index != len(raw_calls) - 1:
+                tool_results.append({"tool": name, "ok": False, "accepted": False, "error": "pending_tool_calls"})
+                had_prior_exception = True
                 continue
             if name == "finish_episode" and had_prior_exception:
                 tool_results.append({
                     "tool": "finish_episode",
                     "ok": False,
                     "accepted": False,
-                    "reminder": (
-                        "An earlier tool call in this round raised an exception; "
-                        "please verify robot and scene state before calling finish_episode."
-                    ),
+                    "error": "earlier_tool_incomplete",
                 })
                 continue
             try:
                 res = tools.invoke(name, parsed_args, round_idx=turn)
-                tool_results.append({"tool": name, "ok": True, "result": res})
+                receipt = _extract_receipt(res)
+                receipts = [receipt] if receipt else (res.get("action_receipts", []) if isinstance(res, dict) else [])
+                partial = any(item.get("stop_reason") not in ("completed_trajectory", "opponent_finished", "noop") for item in receipts)
+                ok = not (isinstance(res, dict) and res.get("ok") is False) and not partial
+                had_prior_exception |= not ok
+                feedback = {"tool": name, "ok": ok, "result": res}
+                if receipts:
+                    feedback["action_status"] = "incomplete" if partial else "completed"
+                tool_results.append(feedback)
             except Exception as exc:
                 had_prior_exception = True
                 tool_results.append({"tool": name, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
@@ -524,18 +532,20 @@ def _run_model_loop(
             "round_idx": turn,
             "tools": methods_str,
             "outcomes": outcomes_str,
-            "goal": _strip_3d_coordinates(report.get("goal") or ""),
+            "goal": _strip_3d_coordinates(report.get("target") or ""),
+        })
+        write_json_atomic(run_dir / "public/history" / f"round-{turn:03d}.json", {
+            "round": turn, "obs_id": obs_id, "report": report, "tool_calls": raw_calls,
+            "tool_results": tool_results,
         })
         previous_feedback = tool_results
 
+        if cfg.policy_time_limit_s is not None and cumulative_model_own_s >= cfg.policy_time_limit_s:
+            stop_reason = "policy_time_limit"
+            break
         if tools.finish_declared():
             stop_reason = "model_declared_finished"
-            final_self_check = report.get("self_check") if isinstance(report.get("self_check"), dict) else {
-                "goal": report.get("goal"),
-                "goal_state": report.get("goal_state"),
-                "previous_verified": report.get("previous_verified"),
-                "uncertainty": report.get("uncertainty"),
-            }
+            final_self_check = {key: report.get(key) for key in ("target", "target_state", "previous_step_check", "uncertainty")}
             break
 
     return stop_reason, rounds_executed, cumulative_model_own_s, final_self_check
@@ -550,7 +560,12 @@ def execute_run(
 ) -> dict[str, Any]:
     """Execute one isolated Zoetic v2 run across settle_check, acceptance, smoke, or formal modes."""
     cfg = config.validated()
-    storage_info = verify_test_storage() if base_data_root is None else {"custom_base_root": str(base_data_root)}
+    if base_data_root is not None and (backend_factory is not None and cfg.mode != "qualification"):
+        storage_info = {"fixture_root": str(base_data_root)}
+    else:
+        storage_info = verify_test_storage()
+        if base_data_root is not None and not Path(base_data_root).resolve().is_relative_to(DATA_MOUNT):
+            raise ValueError("production output must be within the verified Test container")
     run_id, run_dir = allocate_run_dir(cfg.task, cfg.mode, base_root=base_data_root)
     db = RunDB(run_dir / "run.db")
     backend: RobotBackend | None = None
@@ -560,10 +575,27 @@ def execute_run(
         db.set_meta("run_id", run_id)
         db.set_meta("config", cfg.as_dict())
         db.set_meta("git_commit", _current_git_commit())
+        if backend_factory is None and cfg.mode != "qualification":
+            from zoetic.benchmark import layout_digest
+            db.set_meta("layout_sha256", layout_digest(cfg.task, cfg.eval_seed, cfg.layout_id))
+            repo = Path(__file__).resolve().parents[1]
+            status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True)
+            db.set_meta("source_clean", status.returncode == 0 and not status.stdout)
         db.set_meta("storage_verification", storage_info)
         cards_manifest = _collect_experience_cards_manifest(cfg.experience_cards_dir)
         if cards_manifest is not None:
             db.set_meta("experience_cards_manifest", cards_manifest)
+
+        from zoetic.admission import qualify, require_qualification, stage_robot
+        if cfg.mode == "qualification":
+            summary = qualify(cfg, run_dir, db)
+            write_json_atomic(run_dir / "summary.json", summary)
+            _signal_state(run_dir, "finished", run_id, stop_reason=summary["stop_reason"])
+            return summary
+        if cfg.mode in ("smoke", "formal"):
+            db.set_meta("qualification", require_qualification(cfg))
+        if backend_factory is None:
+            db.set_meta("robot_public_design", stage_robot(cfg.robot, run_dir / "public/robot"))
 
         with _GPULease(cfg, run_id, skip=(backend_factory is not None)) as gpu_info:
             db.set_meta("gpu_lease", gpu_info)
@@ -601,7 +633,7 @@ def execute_run(
                 })
                 stop_reason = "settle_check_complete"
             elif cfg.mode == "acceptance":
-                acceptance_report = _run_acceptance(tools, backend, db)
+                acceptance_report = _run_acceptance(tools, backend, db, inspect_public=(backend_factory is None))
                 stop_reason = "acceptance_passed" if acceptance_report["passed"] else "acceptance_failed"
             else:
                 if driver_factory is not None:
@@ -609,9 +641,12 @@ def execute_run(
                 else:
                     from zoetic.agent_host import create_policy_driver
                     driver = create_policy_driver(cfg, run_dir, db)
-                stop_reason, rounds_executed, cumulative_model_own_s, final_self_check = _run_model_loop(
-                    cfg, run_dir, db, backend, tools, driver
-                )
+                try:
+                    stop_reason, rounds_executed, cumulative_model_own_s, final_self_check = _run_model_loop(
+                        cfg, run_dir, db, backend, tools, driver
+                    )
+                finally:
+                    driver.close()
 
             flush_info = inspector.flush_recordings()
             eval_readout = inspector.evaluate_four_way(
@@ -677,7 +712,8 @@ def run_pairwise_queue(
     """Validate pairwise lock and schedule worker subprocesses, gating only until each enters running state."""
     if max_parallel < 1:
         raise ValueError(f"max_parallel must be >= 1; got {max_parallel}")
-    suite_info = verify_pairwise_suite(configs, vary_axis=vary_axis, git_commit=_current_git_commit())
+    from zoetic.benchmark import layout_digests
+    suite_info = verify_pairwise_suite(configs, vary_axis=vary_axis, git_commit=_current_git_commit(), layout_hashes=layout_digests(configs))
 
     IPC_ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     batch_dir = IPC_ROOT / f"queue-{uuid.uuid4().hex[:8]}"

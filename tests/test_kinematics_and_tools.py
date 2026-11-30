@@ -491,7 +491,7 @@ def test_lazy_observation_publish_and_rotate_ee_signed_direction(test_workspace:
         assert obs1_again["obs_id"] == obs1["obs_id"]
 
         # Verify lossless float32 depth.npz preserves exact NaN and values
-        npz_path = run_dir / obs1["cameras"]["head"]["depth_path"]
+        npz_path = run_dir / obs1["cameras"]["head"]["depth_path"].lstrip("/")
         with np.load(npz_path, allow_pickle=False) as loaded:
             d_arr = loaded["depth"]
             assert d_arr.dtype == np.float32

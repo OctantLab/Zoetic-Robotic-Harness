@@ -306,6 +306,13 @@ def test_settle_precheck_egg_exemption_and_db_metadata(temp_test_dir: Path):
         diag_fail = run_settle_precheck(_SettleEnv("stack_blocks", lm2), steps=10, eval_seed=0, layout_id=10, db=db)
         assert diag_fail["passed"] is False
         assert diag_fail["unstable_labels"] == ["target0"]
+        def intermittent(label, tick):
+            if tick == 3:
+                return [np.nan, 0., .8], [1.,0.,0.,0.]
+            return egg_motion(label,0)
+        for step_fn in (intermittent, lambda label,tick: (None,None)):
+            missing = run_settle_precheck(_SettleEnv("other",_LM({"obj":"block"},step_fn)),steps=5)
+            assert missing["passed"] is None and missing["missing_pose_samples"]["obj"] >= 1
     finally:
         db.close()
 
@@ -507,18 +514,12 @@ def test_ring_buffer_chunk_persistence_and_tail_stability(temp_test_dir: Path):
         assert tail_rows is not None and tail_rows.shape == (500, 8)
         ev_ok = FourWayEvaluator(MockEnv(5), ring_tail_fn=ring.tail)
         ro_ok = ev_ok.evaluate(model_declared_finished=True)
-        assert ro_ok.physical_verification_passed is True
-        assert ro_ok.open_gripper_support_ratio == pytest.approx(120.0 / 500.0)
-        assert ro_ok.self_check_matches_physical is True
-
-        # Now test post-release drift (>= 2 mm) in the tail -> must fail physical verification!
-        bad = tail_rows.copy()
-        bad[-10:, tail_cols.index("block__z")] += 0.0045
-        ev_bad = FourWayEvaluator(MockEnv(5), ring_tail_fn=lambda: (bad, tail_cols))
-        ro_bad = ev_bad.evaluate(model_declared_finished=True)
-        assert ro_bad.physical_verification_passed is False
-        assert any("post_release_drift:block" in f for f in ro_bad.physical_findings)
-        assert ro_bad.self_check_matches_physical is False
+        # XYZ-only history cannot attribute hand release, withdrawal or support to a target.
+        assert ro_ok.physical_verification_passed is None
+        assert ro_ok.open_gripper_support_ratio is None
+        assert ro_ok.self_check_matches_physical is None
+        recorded, recorded_cols = ring.recorded()
+        assert recorded.shape == (5120,8) and recorded_cols == tail_cols
     finally:
         db.close()
 

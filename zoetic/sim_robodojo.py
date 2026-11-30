@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import importlib
 import json
+import zlib
 import math
 import os
 from pathlib import Path
@@ -28,6 +29,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .task_physics import ARMS, TASK_OBJECTS, TaskContacts
 from .asset_patches import install_asset_patches, run_settle_precheck
 from .evaluator import FourWayEvaluator, collect_scene_visible_meshes
 from .protocol import (
@@ -381,12 +383,13 @@ def _register_b601_robot(composed: Any) -> None:
 class PhysicsRingBuffer:
     """Zero-small-file pre-allocated float32 ring buffer flushing 5,000-step chunks into RunDB."""
 
-    def __init__(self, db: RunDB, object_labels: Sequence[str], *, chunk_rows: int = 5000, tail_rows: int = 500) -> None:
+    def __init__(self, db: RunDB, object_labels: Sequence[str], *, chunk_rows: int = 5000, tail_rows: int = 500, extra_columns: Sequence[str] = ()) -> None:
         self.db = db
         self.labels = list(object_labels)
         self.columns = ["step_idx", "sim_time_s", "left_gripper", "right_gripper", "robot_contact_peak_N"]
         for lbl in self.labels:
             self.columns.extend((f"{lbl}__x", f"{lbl}__y", f"{lbl}__z"))
+        self.columns.extend(extra_columns)
         self.chunk_rows = int(chunk_rows)
         self.tail_rows = int(tail_rows)
         self._buf = np.zeros((self.chunk_rows, len(self.columns)), dtype=np.float32)
@@ -423,6 +426,18 @@ class PhysicsRingBuffer:
             return None, self.columns
         return np.vstack(list(self._tail)), self.columns
 
+    def recorded(self):
+        """Read all recorded physics steps at offline evaluation, including partial final chunk."""
+        self.flush()
+        chunks = []
+        for cols, blob in self.db.conn.execute(
+            "SELECT columns_json, zlib_f32_blob FROM physics_chunks ORDER BY chunk_idx"
+        ):
+            if json.loads(cols) != self.columns:
+                raise ValueError("inconsistent physics columns")
+            chunks.append(np.frombuffer(zlib.decompress(blob),dtype=np.float32).reshape(-1,len(self.columns)))
+        return (np.concatenate(chunks) if chunks else None), self.columns
+
 
 class VideoPipeManager:
     """Pipes uint8 RGB frames directly to background H.264 CRF-18 25fps FFmpeg processes (zero temp frames)."""
@@ -442,7 +457,7 @@ class VideoPipeManager:
             out_mp4 = self.videos_dir / f"{cam}.mp4"
             self._paths[cam] = out_mp4
             cmd = [
-                FFMPEG_BIN, "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
+                FFMPEG_BIN, "-nostdin", "-v", "error", "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
                 "-s", f"{w}x{h}", "-r", str(self.fps), "-i", "pipe:0",
                 "-an", "-vcodec", "libx264", "-crf", str(self.crf), "-preset", "veryfast",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_mp4),
@@ -453,19 +468,21 @@ class VideoPipeManager:
         if self._closed:
             return
         self._motion_sim_s += max(0.0, float(dt_motion_s))
-        target_idx = max(1, round(self._motion_sim_s * self.fps))
+        target_idx = round(self._motion_sim_s * self.fps)
         for cam, proc in self._procs.items():
             if cam not in frames_rgb or proc.stdin is None:
                 continue
             raw = np.ascontiguousarray(frames_rgb[cam][:, :, :3], dtype=np.uint8).tobytes()
             cur_n = self._frame_counts[cam]
             prev = self._last_rgb.get(cam, raw)
+            self._last_rgb[cam] = raw
+            if cur_n >= target_idx:
+                continue
             while cur_n < target_idx - 1:
                 proc.stdin.write(prev)
                 cur_n += 1
             proc.stdin.write(raw)
             self._frame_counts[cam] = cur_n + 1
-            self._last_rgb[cam] = raw
 
     def close(self) -> dict[str, Any]:
         if self._closed:
@@ -637,6 +654,8 @@ class SimRobodojoBackend:
     @staticmethod
     def _rendered_camera_pose_cv(params: Mapping[str, Any], origin: np.ndarray) -> np.ndarray:
         view = np.asarray(params["cameraViewTransform"], dtype=np.float64).reshape(4, 4).T
+        if not np.isfinite(view).all() or np.linalg.matrix_rank(view) != 4:
+            raise ValueError("Invalid renderer camera view transform; check graphics plugin initialization")
         pose = np.linalg.inv(np.diag([1.0, -1.0, -1.0, 1.0]) @ view)
         pose[:3, 3] -= origin
         return pose
@@ -645,6 +664,8 @@ class SimRobodojoBackend:
     def _rendered_intrinsics(params: Mapping[str, Any], resolution: tuple[int, int]) -> np.ndarray:
         w, h = resolution
         proj = np.asarray(params["cameraProjection"], dtype=np.float64).reshape(4, 4)
+        if not np.isfinite(proj).all() or proj[0, 0] <= 0 or proj[1, 1] <= 0:
+            raise ValueError("Invalid renderer camera focal length; check graphics initialization")
         return np.array([[proj[0, 0] * w / 2.0, 0.0, w / 2.0], [0.0, proj[1, 1] * h / 2.0, h / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
 
     def capture_rgbd(self, *, include_depth: bool = True) -> dict[str, Any]:
@@ -916,27 +937,18 @@ class RobodojoSimInspector:
         self._env, self._cfg, self._eval, self._backend = env, config, evaluator, backend
 
     def scene_read(self) -> dict[str, Any]:
-        lm = self._env.scene_manager.layout_manager
-        objs = {}
-        for lbl in lm.get_labels_by_prefix(0, ""):
-            try:
-                pos, quat = lm.get_instance_pose(0, label=lbl)
-                objs[lbl] = {"position_m": _to_np(pos).reshape(-1)[:3].tolist(), "orientation_wxyz": _to_np(quat).reshape(-1)[:4].tolist()}
-            except Exception:
-                continue
-        return {"task": self._cfg.task, "objects": objs}
+        from zoetic.scene_info import spatial_scene
+        if self._cfg.info_mode not in ("spatial_open", "full_feasibility"):
+            raise PermissionError("Spatial scene information is disabled")
+        return spatial_scene(self._env, getattr(self._backend, "_robots", {}))
 
     def scene_export_all(self, dest_dir: Path) -> dict[str, Any]:
-        dest = Path(dest_dir)
-        dest.mkdir(parents=True, exist_ok=True)
-        meshes = collect_scene_visible_meshes(self._env)
-        exported: dict[str, Any] = {}
-        for lbl, m in meshes.items():
-            npz = dest / f"{lbl}.npz"
-            np.savez_compressed(npz, vertices=m["vertices"], faces=m["faces"], position_m=m["position_m"], orientation_wxyz=m["orientation_wxyz"])
-            exported[lbl] = {"mesh_npz": str(npz), "vertices": int(len(m["vertices"])), "faces": int(len(m["faces"]))}
-        write_json_atomic(dest / "scene_index.json", {"task": self._cfg.task, "objects": exported})
-        return {"directory": str(dest), "objects": exported}
+        if self._cfg.info_mode != "full_feasibility":
+            raise PermissionError("Full feasibility information is disabled")
+        import omni.usd
+        from zoetic.scene_info import export_scene
+        return export_scene(self._env, self._cfg.task, Path(dest_dir), ROBO_ROOT / "task/RoboDojo",
+                            omni.usd.get_context().get_stage(), collect_scene_visible_meshes(self._env))
 
     def evaluate_four_way(self, *, model_declared_finished: bool, model_final_self_check: dict[str, Any] | None = None) -> EvalReadout:
         return self._eval.evaluate(model_declared_finished=model_declared_finished, model_final_self_check=model_final_self_check)
@@ -982,6 +994,8 @@ def create_sim_session(config: RunConfig, run_dir: Path, db: RunDB) -> tuple[Rob
     cfg = config.validated()
     run_dir = Path(run_dir).resolve()
     verify_test_storage()
+    from zoetic.native_runtime import check_libraries
+    check_libraries()
     rt_dir = run_dir / "runtime"
     env_vars = bind_shared_caches(rt_dir)
     ipc_dir = allocate_ipc_dir(run_dir.name)
@@ -1101,6 +1115,26 @@ def _init_live_session(
     env.seed_manager = SeedManager(composed.eval_cfg); env.seed_manager.init_eval()
     patch_summary = install_asset_patches(env, config=cfg, run_dir=run_dir, db=db)
 
+    # Contact reporting must be authored at spawn, before the rigid body is registered with PhysX.
+    targets = TASK_OBJECTS.get(cfg.task, ())
+    contact_roots = {}
+    if targets:
+        from pxr import PhysxSchema
+        import omni.usd
+        create_scene_object = env.scene_manager.create_scene_object
+
+        def create_with_task_contact_report(env_id, asset_to_spawn, prim_path, inst_cfg, default_pos, default_ori, scale):
+            obj = create_scene_object(env_id, asset_to_spawn, prim_path, inst_cfg, default_pos, default_ori, scale)
+            name = inst_cfg.get("label")
+            if name in targets and (inst_cfg.get("physics") or {}).get("type") == "rigid":
+                root = omni.usd.get_context().get_stage().GetPrimAtPath(str(prim_path))
+                api = PhysxSchema.PhysxContactReportAPI.Apply(root)
+                api.CreateThresholdAttr().Set(0.)
+                contact_roots[name] = str(prim_path)
+            return obj
+
+        env.scene_manager.create_scene_object = create_with_task_contact_report
+
     env.scene_manager.layout_manager.set_saved_layout(0, env.seed_manager.get_seed_scene_info(cfg.layout_id))
     env.reset(seed=[cfg.layout_id])
     env.scene_manager.apply_saved_poses(env_idx_list=[0])
@@ -1188,61 +1222,124 @@ def _init_live_session(
 
     _sync_wrists()
 
-    # Contact peak tracker restricted strictly to robot prims + 250 Hz ring buffer.
-    contact_peak = [0.0]
-    try:
-        from omni.physx import get_physx_simulation_interface
-
-        def _on_contacts(headers: Any, data: Any) -> None:
-            for h in headers:
-                a0 = str(PhysicsSchemaTools.intToSdfPath(h.actor0))
-                a1 = str(PhysicsSchemaTools.intToSdfPath(h.actor1))
-                if "robot" not in a0 and "robot" not in a1:
-                    continue
-                for idx in range(h.contact_data_offset, h.contact_data_offset + h.num_contact_data):
-                    imp = getattr(data[idx], "impulse", None)
-                    if imp is not None:
-                        f = math.sqrt(float(imp[0]) ** 2 + float(imp[1]) ** 2 + float(imp[2]) ** 2) / PHYSICS_STEP_S
-                        if f > contact_peak[0]:
-                            contact_peak[0] = f
-
-        get_physx_simulation_interface().subscribe_contact_report_events(_on_contacts)
-    except Exception:
-        pass
-
     lm = env.scene_manager.layout_manager
     obj_labels = [lbl for lbl in lm.get_labels_by_prefix(0, "") if not lbl.startswith("_")]
-    ring = PhysicsRingBuffer(db, obj_labels, chunk_rows=5000, tail_rows=500)
+    records = {r["label"]:r for group in lm.object_records_by_type.values()
+               for r in group.layout_records_by_env[0] if r.get("label")}
+    targets = TASK_OBJECTS.get(cfg.task, ())
+    paths = {n:str(records[n]["prim_path"]) for n in targets if n in records and records[n].get("prim_path")}
+    arm_paths = {arm: f"/World/envs/env_0/robot{env.robot_manager.robot_list.index(r)}" for arm,r in robots.items()}
+    tracker = TaskContacts(cfg.task, paths, arm_paths)
+    direct = TaskContacts(cfg.task, paths, arm_paths)
+    counts = {"callback_headers":0, "direct_headers":0, "direct_steps":0, "direct_missing_steps":0}
+    direct_error = None
+    contact_peak = [0.0]
+    interface = None
+    try:
+        from omni.physx import get_physx_simulation_interface
+        interface = get_physx_simulation_interface()
+
+        def _on_contacts(headers: Any, data: Any) -> None:
+            try:
+                counts["callback_headers"] += len(headers)
+                for h in headers:
+                    actors = tuple(str(PhysicsSchemaTools.intToSdfPath(a)) for a in (h.actor0,h.actor1))
+                    tracker.collect(h,data,actors,int(env.sim.sim.current_time_step_index))
+                    if any("/robot" in a for a in actors):
+                        for i in range(h.contact_data_offset, h.contact_data_offset+h.num_contact_data):
+                            contact_peak[0] = max(contact_peak[0], float(np.linalg.norm(data[i].impulse))/PHYSICS_STEP_S)
+            except Exception as exc:
+                tracker.error = repr(exc)
+        tracker.subscription = interface.subscribe_contact_report_events(_on_contacts)
+    except Exception as exc:
+        tracker.error = repr(exc)
+
+    orientation_keys = [f"{label}__q{k}" for label in targets for k in "wxyz"]
+    tcp_keys = [f"{arm}_tcp_{k}" for arm in ARMS for k in "xyz"]
+    callback_cols = ["callback_"+c for c in tracker.columns]
+    extra_columns = ["action_phase", *orientation_keys, *tcp_keys, *tracker.columns,
+                     "direct_buffer_available", *callback_cols]
+    ring = PhysicsRingBuffer(db, obj_labels, extra_columns=extra_columns)
     orig_sim_step = env.sim_step
+    action_phase = 0
 
     def _instrumented_sim_step(*, render: bool = True) -> Any:
-        contact_peak[0] = 0.0
+        nonlocal direct_error
+        contact_peak[0] = 0.
+        before_step = int(env.sim.sim.current_time_step_index)
+        tracker.reset()
+        direct.reset()
         res = orig_sim_step(render=render)
         step_idx = int(env.sim.sim.current_time_step_index)
-        lg = (_gripper_norm(robots["left"], float(_to_np(env.robot_manager.get_end_effector_real_val(robots["left"], env_idx_list=[0])[0])[0]))
-              if "left" in robots else 0.0)
-        rg = (_gripper_norm(robots["right"], float(_to_np(env.robot_manager.get_end_effector_real_val(robots["right"], env_idx_list=[0])[0])[0]))
-              if "right" in robots else 0.0)
-        row = [float(step_idx), step_idx * PHYSICS_STEP_S, lg, rg, float(contact_peak[0])]
+        direct_ok = False
+        try:
+            if interface is None or step_idx != before_step + 1:
+                raise ValueError("single-step contact buffer unavailable")
+            headers, data, *_ = interface.get_contact_report()
+            if int(env.sim.sim.current_time_step_index) != step_idx:
+                raise ValueError("clock changed during contact buffer read")
+            counts["direct_headers"] += len(headers)
+            for h in headers:
+                actors = tuple(str(PhysicsSchemaTools.intToSdfPath(a)) for a in (h.actor0,h.actor1))
+                direct.collect(h,data,actors,None,source_step=step_idx)
+            direct.subscription = True
+            direct_ok = True
+            counts["direct_steps"] += 1
+        except Exception as exc:
+            direct_error = repr(exc)
+            counts["direct_missing_steps"] += 1
+        opens, tcp = [], []
+        for arm in ARMS:
+            try:
+                robot = robots[arm]
+                fingers = _to_np(env.robot_manager.get_end_effector_real_val(robot, env_idx_list=[0])[0]).reshape(-1)
+                opens.append(min(_gripper_norm(robot,float(val)) for val in fingers[:2]))
+            except Exception:
+                opens.append(np.nan)
+            try:
+                # Both TCPs and object roots are measured relative to the environment origin.
+                pt = _to_np(env.robot_manager.get_real_endpose(robots[arm], env_idx_list=[0], is_relative=True)[0]).reshape(7)[:3]
+                tcp.extend(pt)
+            except Exception:
+                tcp.extend([np.nan]*3)
+        row = [float(step_idx), step_idx * PHYSICS_STEP_S, *opens, contact_peak[0] if tracker.subscription and not tracker.error else np.nan]
+        quaternions = {}
         for lbl in obj_labels:
             try:
-                pos, _ = lm.get_instance_pose(0, label=lbl)
-                p = _to_np(pos).reshape(-1)[:3]
-                row.extend((float(p[0]), float(p[1]), float(p[2])))
+                pos, quat = lm.get_instance_pose(0,label=lbl)
+                p = _to_np(pos).reshape(3)
+                quaternions[lbl] = _to_np(quat).reshape(4)
+                row.extend(p)
             except Exception:
-                row.extend((0.0, 0.0, 0.0))
-        ring.append(row)
+                row.extend([np.nan]*3)
+        row.append(action_phase)
+        for lbl in targets:
+            row.extend(quaternions.get(lbl,[np.nan]*4))
+        callback_values = tracker.values()
+        measured = direct.values() if direct_ok else callback_values
+        # Primary delivery clocks are actual callback stamps, independent of the direct read.
+        if direct_ok:
+            measured[:2] = callback_values[:2]
+        ring.append([*row,*tcp,*measured,float(direct_ok),*callback_values])
         return res
 
     env.sim_step = _instrumented_sim_step
 
     settle_diag = run_settle_precheck(env, steps=500, task=cfg.task, eval_seed=cfg.eval_seed, layout_id=cfg.layout_id, db=db)
-    if cfg.mode != "settle_check" and not settle_diag["passed"]:
-        raise RuntimeError(f"Settle precheck failed for {(cfg.task, cfg.eval_seed, cfg.layout_id)}: {settle_diag['unstable_labels']}")
+    action_phase = 1
+    if cfg.mode != "settle_check" and settle_diag["passed"] is not True:
+        raise RuntimeError(f"Settle precheck unverified for {(cfg.task, cfg.eval_seed, cfg.layout_id)}: unstable={settle_diag['unstable_labels']}, missing={settle_diag['missing_pose_samples']}")
 
     res_map = {cam: tuple(map(int, env.capture_manager.tiled_cameras[env.camera_manager.camera_names[0].index(src)].camera_resolution)) for cam, src in CAMERAS}
     video = VideoPipeManager(run_dir / "videos", res_map) if cfg.record_video else None
-    evaluator = FourWayEvaluator(env, original_tick_limit=env._original_step_lim, ring_tail_fn=ring.tail)
+    def offline_recording():
+        db.set_meta("task_contact_recording", {
+            "registered_at_spawn":contact_roots, "task_actor_paths":paths, "arm_actor_paths":arm_paths,
+            **counts, "callback_error":tracker.error, "direct_read_error":direct_error,
+            "sampling":"250 Hz; native post-single-step buffer and callback aggregates recorded separately",
+        })
+        return ring.recorded()
+    evaluator = FourWayEvaluator(env, original_tick_limit=env._original_step_lim, ring_tail_fn=offline_recording)
     backend = SimRobodojoBackend(
         config=cfg, env=env, app=app, run_dir=run_dir, db=db, robots=robots,
         ring=ring, video=video, sync_wrist_fn=_sync_wrists, sim_step_contact_peak=contact_peak, lock_handle=KIT_LOCK_PATH,

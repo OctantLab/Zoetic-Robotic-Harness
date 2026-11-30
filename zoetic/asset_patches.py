@@ -408,6 +408,8 @@ def run_settle_precheck(
     rolling_allowed = task_name == "fill_egg_holder"
     lm = env.scene_manager.layout_manager
     labels = [lbl for lbl in lm.get_labels_by_prefix(0, "") if not lbl.startswith("_")]
+    from .task_physics import TASK_OBJECTS
+    labels = list(dict.fromkeys([*labels, *TASK_OBJECTS.get(task_name, ())]))
     cats = {
         rec["label"]: rec.get("category")
         for grp in getattr(lm, "object_records_by_type", {}).values()
@@ -419,18 +421,25 @@ def run_settle_precheck(
             pos, quat = lm.get_instance_pose(env_idx=0, label=lbl)
             p = np.asarray(pos.detach().cpu().numpy() if hasattr(pos, "detach") else pos, dtype=np.float64).reshape(-1)[:3]
             q = np.asarray(quat.detach().cpu().numpy() if hasattr(quat, "detach") else quat, dtype=np.float64).reshape(-1)[:4]
-            return p, Rotation.from_quat([q[1], q[2], q[3], q[0]])
+            if p.shape != (3,) or not np.isfinite(p).all():
+                return None
+            return p.copy(), Rotation.from_quat([q[1], q[2], q[3], q[0]])
         except Exception:
             return None
 
     initial = {lbl: p for lbl in labels if (p := _pose(lbl)) is not None}
     peaks = {lbl: {"max_disp_m": 0.0, "max_rot_deg": 0.0, "category": cats.get(lbl)} for lbl in initial}
+    missing = {lbl: int(lbl not in initial) for lbl in labels}
     for _ in range(int(steps)):
         env.sim_step(render=False)
-        for lbl, (p0, r0) in initial.items():
+        for lbl in labels:
             cur = _pose(lbl)
             if cur is None:
+                missing[lbl] += 1
                 continue
+            if lbl not in initial:
+                continue
+            p0, r0 = initial[lbl]
             peaks[lbl]["max_disp_m"] = max(peaks[lbl]["max_disp_m"], float(np.linalg.norm(cur[0] - p0)))
             peaks[lbl]["max_rot_deg"] = max(peaks[lbl]["max_rot_deg"], float(np.rad2deg((r0.inv() * cur[1]).magnitude())))
     failures = [
@@ -441,9 +450,11 @@ def run_settle_precheck(
     diag = {
         "task": task_name, "eval_seed": eval_seed, "layout_id": layout_id, "steps": int(steps),
         "rolling_allowed": rolling_allowed, "max_disp_limit_m": float(max_disp_m), "max_rot_limit_deg": float(max_rot_deg),
-        "max_observed_disp_m": max((r["max_disp_m"] for r in peaks.values()), default=0.0),
-        "max_observed_rot_deg": max((r["max_rot_deg"] for r in peaks.values()), default=0.0),
-        "unstable_labels": failures, "per_object": peaks, "passed": len(failures) == 0,
+        "max_observed_disp_m": max((r["max_disp_m"] for r in peaks.values()), default=None),
+        "max_observed_rot_deg": max((r["max_rot_deg"] for r in peaks.values()), default=None),
+        "unstable_labels": failures, "per_object": peaks, "missing_pose_samples": missing,
+        "expected_labels": labels, "samples_expected_per_label": int(steps) + 1,
+        "passed": False if failures else (True if labels and steps > 0 and not any(missing.values()) else None),
     }
     if db is not None:
         db.set_meta("settle_diagnostic", diag)
