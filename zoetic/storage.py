@@ -71,11 +71,12 @@ def write_atomic(path: Path, content: bytes | str, *, mode: int = 0o644) -> Path
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = content.encode("utf-8") if isinstance(content, str) else content
     tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(raw)
             f.flush()
+        os.chmod(tmp, mode)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -109,32 +110,55 @@ def allocate_ipc_dir(run_id: str) -> Path:
     return d
 
 
+SHARED_CACHE_DIRS = (
+    "cache/ov",
+    "cache/cuda",
+    "cache/optix",
+    "cache/gl",
+    "cache/curobo",
+    "cache/xdg/warp",
+    "kit/cache",
+    "data/ov/exts",
+)
+
+
+def _shared_cache_key() -> str:
+    try:
+        q = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=driver_version,name", "--format=csv,noheader"],
+            text=True,
+            timeout=15,
+        )
+        driver, gpu = [x.strip() for x in q.splitlines()[0].split(",", 1)]
+    except Exception:
+        driver, gpu = "unknown", "unknown"
+    return "driver-" + driver + "-" + "".join(c if c.isalnum() else "-" for c in gpu).strip("-")
+
+
 def bind_shared_caches(runtime_dir: Path, *, shared_root: Path | None = None) -> dict[str, str]:
-    """Link reproducible Kit/RTX/CUDA/OptiX caches into shared-cache/ so runs do not re-compile shaders."""
+    """Symlink reproducible Kit/RTX/CUDA/OptiX/Warp/extension caches into shared-cache/ (zero 1.4GiB per-run duplication)."""
     runtime_dir = Path(runtime_dir)
     if shared_root is None:
-        try:
-            drv = subprocess.check_output(
-                ["nvidia-smi", "--query-gpu=driver_version,name", "--format=csv,noheader"],
-                text=True,
-                timeout=15,
-            ).strip().replace(" ", "_").replace(",", "-")
-        except Exception:
-            drv = "default-gpu"
-        shared_root = DATA_MOUNT / "shared-cache" / drv
+        shared_root = DATA_MOUNT / "shared-cache" / _shared_cache_key()
     shared_root.mkdir(parents=True, exist_ok=True)
 
-    env_map: dict[str, str] = {}
-    cache_bindings = {
-        "CUDA_CACHE_PATH": shared_root / "cuda",
-        "__GL_SHADER_DISK_CACHE_PATH": shared_root / "gl",
-        "OPTIX_CACHE_PATH": shared_root / "optix",
-        "TORCHINDUCTOR_CACHE_DIR": shared_root / "torchinductor",
-        "TRITON_CACHE_DIR": shared_root / "triton",
-    }
-    for key, target in cache_bindings.items():
+    for rel in SHARED_CACHE_DIRS:
+        target = shared_root / rel
         target.mkdir(parents=True, exist_ok=True)
-        env_map[key] = str(target)
+        link = runtime_dir / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to(target, target_is_directory=True)
+
+    env_map: dict[str, str] = {
+        "CUDA_CACHE_PATH": str(runtime_dir / "cache/cuda"),
+        "__GL_SHADER_DISK_CACHE_PATH": str(runtime_dir / "cache/gl"),
+        "OPTIX_CACHE_PATH": str(runtime_dir / "cache/optix"),
+        "TORCHINDUCTOR_CACHE_DIR": str(shared_root / "torchinductor"),
+        "TRITON_CACHE_DIR": str(shared_root / "triton"),
+    }
+    for key in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR"):
+        Path(env_map[key]).mkdir(parents=True, exist_ok=True)
 
     local_bindings = {
         "XDG_CACHE_HOME": runtime_dir / "cache/xdg",

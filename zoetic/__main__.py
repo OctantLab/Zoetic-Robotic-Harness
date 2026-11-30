@@ -159,4 +159,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    _code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if "omni.kit.app" in sys.modules:
+        os._exit(_code)
+    raise SystemExit(_code)

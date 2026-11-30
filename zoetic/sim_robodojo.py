@@ -902,19 +902,24 @@ class SimRobodojoBackend:
         if self._closed:
             return
         self._closed = True
-        try:
-            self.flush_recordings()
-        finally:
+        self.flush_recordings()
+        # Wrap both env.close() and app.close() in a 2.5s daemon watchdog so Kit C++ teardown never hangs.
+        def _teardown() -> None:
             try:
                 if self._env is not None:
                     self._env.close()
-            finally:
+            except Exception:
+                pass
+            try:
                 if self._app is not None:
-                    # 3s daemon watchdog protects against Kit shutdown deadlocks (never hang 45s).
-                    done = threading.Event()
-                    t = threading.Thread(target=lambda: (self._app.close(), done.set()), daemon=True)
-                    t.start()
-                    done.wait(timeout=3.0)
+                    self._app.close()
+            except Exception:
+                pass
+
+        done = threading.Event()
+        t = threading.Thread(target=lambda: (_teardown(), done.set()), daemon=True)
+        t.start()
+        done.wait(timeout=2.5)
 
 
 class RobodojoSimInspector:
