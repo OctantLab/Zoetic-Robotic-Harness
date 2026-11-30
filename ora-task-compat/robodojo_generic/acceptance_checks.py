@@ -44,7 +44,7 @@ def helpers(run, session, publisher, tools, channel, recorder):
         r = (out or {}).get('action_result') or {}; i = r.get('result') or {}
         return i.get('execution_status') or r.get('state'), i.get('failure_code')
     def ee(arm): return session._proprioception()['end_effectors'][arm]
-    return checks, dict(record=record, call=call, scene_read=_scene_read, truth=truth, block=block, bottom_top=bottom_top, quat_for=quat_for,
+    return checks, dict(record=record, call=call, calls=log, scene_read=_scene_read, truth=truth, block=block, bottom_top=bottom_top, quat_for=quat_for,
                         pose_target=pose_target, st=st, ee=ee, tip=tip)
 
 
@@ -109,7 +109,7 @@ def basic_checks(session, tools, h):
     return T
 
 
-def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name, *, socket_read=None, basket_clearance=None):
+def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name, *, socket_read=None, basket_clearance=None, choose_slot=None):
     """Scripted vertical pinch of `label` (centre, then 4 wall points for hollow parts), grasp_and_verify, place_and_release."""
     T = h['truth'](); o = T[label]; bot, top, w = h['bottom_top'](o); call = h['call']
     c = np.asarray(o['position_m']); arm = 'left' if c[0] < 0 else 'right'
@@ -162,12 +162,34 @@ def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name, *, 
     result['grasp_and_verify'] = {k: g.get(k) for k in ('grip_state', 'lift_achieved_m', 'finger_sum_m')}
     if basket_clearance is not None:
         clearance = basket_clearance()
+        result['basket_clearance_adjustments'] = []
+        for _ in range(3):
+            if clearance >= .01:
+                break
+            delta = min(.03, .022-clearance)
+            step = call('move_pose', {'targets': {arm: {'position_mode': 'delta', 'translation_m': [0,0,delta],
+                        'position_frame': 'world', 'orientation_mode': 'hold_current', 'interaction': 'precision'}}})
+            call('wait_ticks', {'ticks': 4})
+            measured = basket_clearance()
+            result['basket_clearance_adjustments'].append({'requested_rise_m': delta, 'action': h['st'](step),
+                                                            'before_m': clearance, 'after_m': measured})
+            progress = measured - clearance
+            clearance = measured
+            if progress <= .001:
+                break
         result['egg_bottom_above_basket_rim_m'] = clearance
         if clearance < .01:
             h['record'](name, {'passed': False, 'reason': 'insufficient_basket_clearance', **result})
             return result
     below = max(0., float(tipz - bot))
-    if socket_read is not None:
+    if choose_slot is not None:
+        selection = choose_slot(arm)
+        if selection.get('center') is None:
+            h['record'](name, {'passed': False, 'reason': selection['reason'], **result})
+            return result
+        dest_xy, support_z = selection['center'][:2], selection['center'][2]
+        offset = selection['egg_minus_tip_xy']
+        below = selection['held_below_fingertip_m']
         dest_xy = np.asarray(dest_xy) - offset
     p = call('place_and_release', {'arm': arm, 'target_xy': [float(x) for x in dest_xy], 'support_surface_z_m': float(support_z), 'clearance_m': .004,
                                    'held_below_fingertip_m': round(below, 4)})
@@ -180,9 +202,20 @@ def pick_place(session, tools, recorder, label, dest_xy, support_z, h, name, *, 
     passed = p.get('gripper_opened', p.get('released')) is True and result['object_xy_error_mm'] < 30 and abs(result['object_height_error_mm']) < 15
     if socket_read is not None:
         result['final_socket'] = socket_read()
+        final = result['final_socket']
         passed = (p.get('gripper_opened') is True and p.get('retreated') is True
-                  and result['final_socket'].get('inside') is True
-                  and result['final_socket'].get('socket_id') == result['final_socket'].get('expected'))
+                  and final.get('inside') is True and final.get('socket_id') == final.get('expected'))
+        if passed:
+            samples = [final]
+            for _ in range(5):
+                call('wait_ticks', {'ticks': 5})
+                samples.append(socket_read())
+            span = np.ptp(np.asarray([sample['egg_center_m'] for sample in samples]), axis=0)
+            result['post_retreat_observations'] = samples
+            result['post_retreat_drift_upper_m'] = float(np.linalg.norm(span))
+            passed = (samples[-1]['physics_step'] - samples[0]['physics_step'] >= 250
+                      and all(sample.get('inside') is True and sample.get('socket_id') == final['expected']
+                              for sample in samples) and result['post_retreat_drift_upper_m'] <= .002)
     h['record'](name, {'passed': bool(passed), **result})
     return result
 
@@ -205,6 +238,7 @@ def egg_pick_place(session, tools, recorder, h, objects):
     """Bench-only slot selection, basket clearance and post-release shell section."""
     from egg_pose_audit import _fixed_basket, array, seat_at_plane, socket_contours
     from tube_evaluation import visible_mesh
+    from shapely.geometry import MultiPoint
     from isaacsim.core.simulation_manager import SimulationManager
     import omni.usd
 
@@ -222,21 +256,113 @@ def egg_pick_place(session, tools, recorder, h, objects):
     if not np.isfinite([angle,lo,hi]).all() or hi <= lo or (angle-lo)/(hi-lo) > .1:
         h['record']('pick_place_object', {'passed': False, 'reason': 'tray_lid_not_confirmed_open'})
         return
-    pose = array(view.get_link_transforms())[0, base]
-    height, holes = socket_contours(omni.usd.get_context().get_stage(), str(view.link_paths[0][base]))
-    rotation = Rotation.from_quat(pose[3:])
-    centers = [pose[:3] + rotation.apply([hole.centroid.x, hole.centroid.y, height]) * .001
-               for hole in holes]
-    egg = h['block'](label)
-    other_eggs = [h['block'](key) for key in objects if key.startswith('target') and key != label]
-    free = [(idx, center) for idx, center in enumerate(centers)
-            if all(np.linalg.norm(pos[:2] - center[:2]) > .03 for pos in other_eggs)]
-    if not free:
-        h['record']('pick_place_object', {'passed': False, 'reason': 'no_empty_egg_socket'})
-        return
-    idx, center = min(free, key=lambda item: np.linalg.norm(item[1][:2] - egg[:2]))
-    h['record']('egg_destination', {'socket': idx, 'aperture_center_m': center.tolist(),
-                                     'source': 'visible tray apertures and live base link pose'})
+    stage = omni.usd.get_context().get_stage()
+    height, holes = socket_contours(stage, str(view.link_paths[0][base]))
+    lid = list(view.shared_metatype.link_names).index('E_lid_25')
+    lid_vertices = np.unique(visible_mesh(stage, str(view.link_paths[0][lid])).reshape(-1,3), axis=0)
+    idx = None
+    def choose_slot(arm):
+        from shapely.affinity import rotate, translate
+        nonlocal idx
+        robot = 'robot0' if arm == 'left' else 'robot1'
+        hand = SimulationManager.get_physics_sim_view().create_articulation_view(f'/World/envs/env_0/{robot}/Geometry')
+        fingers = []
+        for side in ('left','right'):
+            link = list(hand.shared_metatype.link_names).index('gripper_'+side)
+            joint = list(hand.shared_metatype.dof_names).index('joint_'+side)
+            mesh = np.unique(visible_mesh(stage, str(hand.link_paths[0][link])).reshape(-1,3), axis=0)
+            fingers.append((side,link,joint,mesh))
+        def measure():
+            links = array(view.get_link_transforms())[0]
+            angle = float(array(view.get_dof_positions())[0,0])
+            ratio = (angle-lo)/(hi-lo)
+            lid_pose, tray_pose = links[lid], links[base]
+            lid_world = Rotation.from_quat(lid_pose[3:]).apply(lid_vertices*.001)+lid_pose[:3]
+            lid_shape = MultiPoint(lid_world[:,:2]).convex_hull
+            tray_rot = Rotation.from_quat(tray_pose[3:])
+            centers = [tray_pose[:3]+tray_rot.apply([poly.centroid.x,poly.centroid.y,height])*.001 for poly in holes]
+            others = [h['block'](key) for key in objects if key.startswith('target') and key!=label]
+            free = {i:c for i,c in enumerate(centers) if all(np.linalg.norm(v[:2]-c[:2])>.03 for v in others)}
+            finger_poses = array(hand.get_link_transforms())[0]
+            positions = array(hand.get_dof_positions())[0]
+            limits = array(hand.get_dof_limits())[0]
+            e = array(egg_view.get_transforms())[0]
+            tip_pose = np.asarray(h['ee'](arm)['pose_xyz_xyzw'])
+            tip_rot = Rotation.from_quat(tip_pose[3:])
+            tip = tip_pose[:3]+tip_rot.apply([h['tip'],0.,0.])
+            swept,travel = [],{}
+            for side,link,joint,mesh in fingers:
+                rot = Rotation.from_quat(finger_poses[link,3:])
+                xyz = rot.apply(mesh*.001)+finger_poses[link,:3]
+                travel[side] = float(limits[joint,1]-positions[joint])
+                # Both B601 finger joints translate along their own local +Z (manufacturer URDF).
+                opened = xyz+rot.apply([0.,0.,travel[side]])
+                swept.append(MultiPoint(np.vstack([xyz,opened])[:,:2]-e[:2]).convex_hull)
+            lowest = e[2] + np.min(vertices@Rotation.from_quat(e[3:]).as_matrix()[2])*.001
+            return tip_pose,tip_rot,tip,e,lowest,lid_shape,swept,free,travel,ratio
+        history = []
+        def finish(reason,center=None):
+            h['record']('egg_destination', {'socket':idx,'aperture_center_m':center.tolist() if center is not None else None,
+                       'reason':reason,'observations':history,'source':'swept full-open finger meshes, live lid, tray and eggs'})
+            return {'reason':reason,'center':center}
+        for attempt in range(2):
+            pose,rot,tip,e,lowest,lid_shape,swept,free,travel,ratio = measure()
+            row = {'physics_step':int(session.backend.physics_step()),'lid_closed_ratio':ratio,
+                   'remaining_finger_travel_m':travel,'clearance_m_by_yaw_deg_and_empty_slot':{}}
+            history.append(row)
+            if not np.isfinite(ratio) or ratio>.1:
+                return finish('lid_not_confirmed_open_at_placement')
+            if not free:
+                return finish('no_empty_egg_socket')
+            if attempt:
+                relative = rot.inv().apply(e[:3]-tip)
+                row['held_egg_relative_position_change_m'] = float(np.linalg.norm(relative-prior_relative))
+                if row['held_egg_relative_position_change_m']>.008 or basket_clearance()<.01:
+                    return finish('carry_not_verified_after_wrist_rotation')
+            measured = []
+            for event in h['calls']:
+                if event['tool']!='move_pose' or h['st'](event['result'])[0] not in ('reached','completed'):
+                    continue
+                command = event['args'].get('targets',{}).get(arm,{})
+                action = event['result']['action_result']['result']
+                actual = action.get('after',{}).get(arm,{}).get('pose_xyz_xyzw')
+                desired_xy = command.get('position_m')
+                if command.get('position_mode')=='delta' and command.get('position_frame')=='world':
+                    prior = action.get('before',{}).get(arm,{}).get('pose_xyz_xyzw')
+                    if prior:
+                        desired_xy = np.asarray(prior[:2])+command['translation_m'][:2]
+                if actual is not None and desired_xy is not None:
+                    measured.append({'action_id':action['action_id'],'xy_error_m':float(np.linalg.norm(np.asarray(desired_xy)[:2]-actual[:2]))})
+            if not measured:
+                return finish('same_arm_tracking_error_unavailable')
+            margin = max(.004,max(v['xy_error_m'] for v in measured))
+            row.update(measured_xy_errors=measured, screening_margin_m=margin,
+                       screening_margin_source='max of this run reached arm XY errors and the 4 mm placement clearance')
+            candidates = []
+            for yaw in ((0,45,-45,90,-90) if not attempt else (0,)):
+                rotated = [rotate(pad,yaw,origin=(0.,0.)) for pad in swept]
+                gaps = {i:min(translate(pad,xoff=c[0],yoff=c[1]).distance(lid_shape) for pad in rotated) for i,c in free.items()}
+                row['clearance_m_by_yaw_deg_and_empty_slot'][yaw] = gaps
+                candidates.extend((gap,yaw,i) for i,gap in gaps.items() if gap>margin)
+            if not candidates:
+                return finish('no_socket_with_measured_wrist_clearance')
+            best = max(v[0] for v in candidates)
+            equivalent = [v for v in candidates if best-v[0]<=margin]
+            _,yaw,slot = min(equivalent,key=lambda v:(abs(v[1]),np.linalg.norm(free[v[2]][:2]-e[:2])))
+            if yaw==0:
+                idx = slot
+                answer = finish('admitted',free[idx])
+                answer.update(egg_minus_tip_xy=e[:2]-tip[:2],held_below_fingertip_m=max(0.,tip[2]-lowest))
+                return answer
+            prior_relative = rot.inv().apply(e[:3]-tip)
+            desired = (Rotation.from_euler('z',yaw,degrees=True)*rot).as_quat().tolist()
+            movement = h['call']('move_pose', h['pose_target'](arm,pose[:3],desired,'precision'))
+            row['wrist_rotation_deg'] = yaw
+            row['wrist_rotation_status'] = h['st'](movement)
+            if row['wrist_rotation_status'][0] not in ('reached','completed'):
+                return finish('wrist_rotation_not_reached')
+            h['call']('wait_ticks',{'ticks':4})
+        raise RuntimeError('slot selection exhausted without a measured result')
     egg_record = next(row for group in records.values() for row in group.layout_records_by_env[0]
                       if row.get('label') == label)
     egg_path = str(egg_record['prim_path'])
@@ -248,7 +374,6 @@ def egg_pick_place(session, tools, recorder, h, objects):
     if len(basket_paths) != 1:
         raise ValueError('expected one calibrated egg basket')
     basket_path = basket_paths.pop()
-    stage = omni.usd.get_context().get_stage()
     basket = _fixed_basket(stage,basket_path)
     basket_vertices = visible_mesh(stage,basket_path).reshape(-1,3)
     rim = basket[2]+np.max(basket_vertices @ Rotation.from_quat(basket[3:]).as_matrix()[2])*.001
@@ -262,10 +387,11 @@ def egg_pick_place(session, tools, recorder, h, objects):
         inv = Rotation.from_quat(tray[3:]).inv()
         local = (inv * Rotation.from_quat(e[3:])).apply(vertices) + inv.apply(e[:3]-tray[:3])*1000
         result = seat_at_plane(local,faces.reshape(-1,3),height,holes)
-        result['expected'] = f'socket_{idx}'
+        result.update(expected=f'socket_{idx}', egg_center_m=e[:3].tolist(),
+                      physics_step=int(session.backend.physics_step()))
         return result
-    pick_place(session, tools, recorder, label, center[:2], center[2], h, 'pick_place_object',
-               socket_read=read_socket, basket_clearance=basket_clearance)
+    pick_place(session, tools, recorder, label, None, None, h, 'pick_place_object',
+               socket_read=read_socket, basket_clearance=basket_clearance, choose_slot=choose_slot)
 
 
 def scenario(run, session, publisher, tools, channel, recorder):

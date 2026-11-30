@@ -205,7 +205,9 @@ class Record:
         self.images = defaultdict(list)
         self.observations = {}
         self.usage = []
-        self.stats = {}
+        self.stats = {
+            "self_assessment_scope": {"smoke": "interface_check", "formal": "task_goal"}.get(self.ticket["mode"])
+        }
         self.config = config
         self.result = dict(
             termination="runtime_error",
@@ -565,6 +567,9 @@ def render(record, stats):
         return "、".join(e["evidence_ids"]) or "无"
 
     counts = Counter(e["kind"] for e in record["events"])
+    interface_check = stats.get("self_assessment_scope") == "interface_check"
+    assessment = "模型自评接口检查通过" if interface_check else "模型自评达成"
+    physical = "宿主核实的完整任务物理结果" if interface_check else "宿主核实的物理完成情况"
     lines = [
         "# 任务运行报告",
         "",
@@ -572,7 +577,7 @@ def render(record, stats):
         "",
         "M11 宿主私有评估与诊断、M14 回放与报告。",
         "",
-        f"结束方式 {terms[r['termination']]}。模型自评达成 {show(r['self_report_met'])}。宿主核实的物理完成情况 {show(r['physical_goal_met'])}。",
+        f"结束方式 {terms[r['termination']]}。{assessment} {show(r['self_report_met'])}。{physical} {show(r['physical_goal_met'])}。",
         f"原版奖励 {show(r['original_reward'])}。去掉手臂回原位条件 {show(r['without_arms_home_met'])}。在原版时限内达成 {show(r['within_original_limit'])}。",
         "",
         "## 二、任务配置",
@@ -616,7 +621,8 @@ def render(record, stats):
     ]
     lines.extend(stats.get("findings", []))
     if (
-        r["physical_goal_met"] is not None
+        not interface_check
+        and r["physical_goal_met"] is not None
         and r["self_report_met"] is not None
         and r["self_report_met"] != r["physical_goal_met"]
     ):
@@ -652,6 +658,39 @@ def render_from_evidence(run, record):
     return render(record, stats)
 
 
+def smoke_action_chain(record):
+    """Trace one received three-camera observation through a request, action and fresh observation."""
+    observation_images = defaultdict(dict)
+    for ref in record["evidence"]:
+        path = Path(ref["path"])
+        if path.name == "rgb.jpg" and path.parent.name in CAMERAS and path.parts[:2] == ("public", "observations"):
+            observation_images[path.parent.parent][path.parent.name] = ref["id"]
+    triplets = [set(refs.values()) for refs in observation_images.values() if set(refs) == set(CAMERAS)]
+    inputs, commands = {}, {}
+    after_response, after_feedback = set(), set()
+    for event in record["events"]:  # validated parent-before-child order
+        eid, kind = event["id"], event["kind"]
+        parents = set(event["parent_ids"])
+        if kind == "request_input" and event["visibility"] == "sent_to_model":
+            if any(rgb.issubset(event["evidence_ids"]) for rgb in triplets):
+                inputs[eid] = event["request_id"]
+        if kind == "request_output" and event["visibility"] == "host_only":
+            if any(parent in inputs and inputs[parent] == event["request_id"] for parent in parents):
+                after_response.add(eid)
+        if parents & after_response:
+            after_response.add(eid)
+        if kind == "action_command" and event["action_id"] and eid in after_response:
+            commands[eid] = event["action_id"]
+        if kind == "action_feedback" and event["action_id"]:
+            if any(commands.get(parent) == event["action_id"] for parent in parents):
+                after_feedback.add(eid)
+        if parents & after_feedback:
+            after_feedback.add(eid)
+            if kind == "observation":
+                return True
+    return False
+
+
 def accept_format(run, mount):
     """Verify a newly ticketed, qualified, unmixed real smoke before opening either route."""
     run = Path(run).resolve(strict=True)
@@ -676,24 +715,14 @@ def accept_format(run, mount):
     if (run / REPORT).read_text() != render_from_evidence(run, record) + "\n":
         raise ValueError("report differs from the common renderer and signed record")
     events = record["events"]
-    shaids = {r["id"] for r in record["evidence"] if r["path"].endswith("/rgb.jpg")}
-    images = max(
-        (
-            len(shaids.intersection(e["evidence_ids"]))
-            for e in events
-            if e["kind"] == "request_input" and e["visibility"] == "sent_to_model"
-        ),
-        default=0,
-    )
     kinds = {e["kind"] for e in events}
     if (
-        images < 3
+        not smoke_action_chain(record)
         or len({e["id"] for e in events if e["kind"] == "observation"}) < 2
-        or not {"action_feedback", "action_command", "request_output", "file_read", "offline_evaluation"}
-        <= kinds
+        or not {"file_read", "offline_evaluation"} <= kinds
     ):
         raise ValueError(
-            "smoke lacks verified sent RGBs, fresh observation, verified file read, action closure or evaluation"
+            "smoke lacks a three-camera request to action to observation chain, verified file read or evaluation"
         )
     paths = {item["path"] for item in record["evidence"]}
     video_dir = "review-video" if ticket["version"] == VERSIONS[0] else "videos"

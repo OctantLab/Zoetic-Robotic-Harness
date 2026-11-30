@@ -78,6 +78,23 @@ def test_closed_registry_and_old_run_cannot_be_registered(tmp_path):
         c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True)
 
 
+def test_interface_success_and_physical_task_failure_have_different_goals(tmp_path):
+    run, cfg = fixture(tmp_path, c.VERSIONS[0], "smoke")
+    c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True)
+    r = c.Record(run, cfg)
+    cfg["launch_config_ref"] = r.ref("config.json")
+    c.publish(run / "physical-observation.json", {"stack_complete": False})
+    physical_observation = r.ref("physical-observation.json")
+    r.result.update(self_report_met=True, physical_goal_met=False, physical_evidence_ids=[physical_observation])
+    r.write(tmp_path)
+    report = (run / c.REPORT).read_text()
+    assert "模型自评接口检查通过 是。宿主核实的完整任务物理结果 否。" in report
+    assert "模型自评与宿主物理核验不一致" not in report
+    assert c.read(run / "collection-summary.json")["self_assessment_scope"] == "interface_check"
+    formal_report = c.render(c.read(run / "record.json"), {"self_assessment_scope": "task_goal"})
+    assert "模型自评与宿主物理核验不一致" in formal_report
+
+
 def test_failed_task_admitted_only_if_input_is_verifiable(tmp_path):
     run, cfg = fixture(tmp_path, c.VERSIONS[1], "formal")
     with c.locked_registry(tmp_path) as registry:
@@ -93,3 +110,25 @@ def test_failed_task_admitted_only_if_input_is_verifiable(tmp_path):
     r.write(tmp_path)
     state = c.read(c.registry_path(tmp_path))
     assert state["registered_run_ids"] == [run.name] and state["eligible_run_ids"] == []
+
+
+def test_smoke_requires_one_camera_set_and_a_connected_action(tmp_path):
+    run, cfg = fixture(tmp_path, c.VERSIONS[0], "smoke")
+    c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True)
+    r = c.Record(run, cfg)
+    imgs = [{"id": camera, "path": f"public/observations/obs-0/{camera}/rgb.jpg"} for camera in c.CAMERAS]
+    req = r.event("request_input", "sent_to_model", refs=c.CAMERAS, req="request-1")
+    resp = r.event("request_output", "host_only", req="request-1", parents=[req])
+    cmd = r.event("action_command", "host_only", action="a1", parents=[resp])
+    feedback = r.event("action_feedback", "host_only", action="a1", parents=[cmd])
+    obs = r.event("observation", "published", parents=[feedback])
+    record = {"evidence": imgs, "events": r.ordered()}
+    assert c.smoke_action_chain(record)
+    imgs[-1]["path"] = imgs[-1]["path"].replace("obs-0", "obs-1")
+    assert not c.smoke_action_chain(record)
+    imgs[-1]["path"] = imgs[-1]["path"].replace("obs-1", "obs-0")
+    r.events[feedback]["action_id"] = "a2"
+    assert not c.smoke_action_chain(record)
+    r.events[feedback]["action_id"] = "a1"
+    r.events[obs]["parent_ids"] = [r.start_event]
+    assert not c.smoke_action_chain(record)
