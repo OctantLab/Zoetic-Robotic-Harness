@@ -193,13 +193,14 @@ def test_worker_attaches_the_backend_right_after_session_start():
     start = next(i for i, line in enumerate(lines) if 'session.start()' in line)
     attach = next(i for i, line in enumerate(lines) if 'backend_isaac.attach(session,run,args.mode)' in line)
     assert 0 < attach - start <= 2
-    # Approved backend readers include the host egg audit, which uses its public physics clock.
+    # The host transfer fixture timestamps its live geometry using the same public step clock as the egg audit.
     # test_backend_step2.py independently prohibits direct simulator clock reads.
     import re
     readers = sorted(p.name for p in HERE.glob('*.py') if not p.name.startswith('test_') and not p.name.startswith('backend_isaac')
                      and re.search(r'\.backend\.(%s)\b' % '|'.join(P.POLICY_METHODS), p.read_text()))
-    assert readers == ['calibration_bench.py', 'composite_tools.py', 'egg_pose_audit.py', 'formal_execution.py', 'formal_io.py', 'formal_tools.py', 'formal_worker.py',
+    assert readers == ['acceptance_checks.py', 'calibration_bench.py', 'composite_tools.py', 'egg_pose_audit.py', 'formal_execution.py', 'formal_io.py', 'formal_tools.py', 'formal_worker.py',
                        'line_motion.py', 'pinch_tools.py', 'program_tools.py', 'truth_tools.py']   # steps 10 and 12 added the last-but-one and last
+    assert set(re.findall(r'\.backend\.(\w+)', (HERE / 'acceptance_checks.py').read_text())) == {'physics_step'}
 
 
 def test_retain_arm_target_is_the_write_line_motion_made():
