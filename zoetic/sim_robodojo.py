@@ -902,24 +902,11 @@ class SimRobodojoBackend:
         if self._closed:
             return
         self._closed = True
+        # Flush ring buffer and close FFmpeg pipes cleanly.
+        # Do NOT call self._app.close(): omni.syntheticdata.plugin deadlocks in C++ while holding
+        # the GIL during plugin unload; __main__.py calls os._exit(code) after DB & stdout flush,
+        # allowing the Linux kernel to reclaim CUDA/Vulkan contexts in <5ms with zero hang.
         self.flush_recordings()
-        # Wrap both env.close() and app.close() in a 2.5s daemon watchdog so Kit C++ teardown never hangs.
-        def _teardown() -> None:
-            try:
-                if self._env is not None:
-                    self._env.close()
-            except Exception:
-                pass
-            try:
-                if self._app is not None:
-                    self._app.close()
-            except Exception:
-                pass
-
-        done = threading.Event()
-        t = threading.Thread(target=lambda: (_teardown(), done.set()), daemon=True)
-        t.start()
-        done.wait(timeout=2.5)
 
 
 class RobodojoSimInspector:
