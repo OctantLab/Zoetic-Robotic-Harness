@@ -165,7 +165,7 @@ def _build_report_markdown(run_dir: Path, snap: dict[str, Any]) -> str:
     clean_label = "开启 (无操作建议模式)" if cfg.get("clean_mode") else "关闭"
 
     lines = [
-        f"# Zoetic v2 一次任务运行报告 — {meta.get('run_id', run_dir.name)}",
+        f"# ZRH v2.0.0 一次任务运行报告 — {meta.get('run_id', run_dir.name)}",
         "",
     ]
     lines.extend(_render_four_way_markdown(ev))
@@ -336,7 +336,7 @@ def _build_replay_html(run_dir: Path, snap: dict[str, Any]) -> str:
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>Zoetic v2 回放 — {_esc(meta.get('run_id', run_dir.name))}</title>
+<title>ZRH v2.0.0 回放 — {_esc(meta.get('run_id', run_dir.name))}</title>
 <style>
   body {{ font-family: system-ui, -apple-system, sans-serif; margin: 24px; background: #0f172a; color: #e2e8f0; line-height: 1.5; }}
   h1, h2, h3, h4 {{ color: #f8fafc; margin-top: 1.1em; }}
@@ -358,7 +358,7 @@ def _build_replay_html(run_dir: Path, snap: dict[str, Any]) -> str:
 </style>
 </head>
 <body>
-  <h1>Zoetic v2 回放 — {_esc(meta.get('run_id', run_dir.name))}</h1>
+  <h1>ZRH v2.0.0 回放 — {_esc(meta.get('run_id', run_dir.name))}</h1>
   <div class="card">
     <strong>任务</strong>: <code>{_esc(cfg.get('task'))}</code> |
     <strong>模式</strong>: <code>{_esc(cfg.get('mode'))}</code> |

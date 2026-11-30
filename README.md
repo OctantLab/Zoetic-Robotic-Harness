@@ -1,6 +1,6 @@
-# Zoetic v2
+# ZRH v2.0.0
 
-Zoetic v2 是独立的双臂机器人预演、策略评测与操作经验数据构建 Harness，位于 `work/zoetic-v2/`，与早期兼容版实现（`work/ora-task-compat/`）完全独立并存，互不修改、不做运行期猴子补丁（zero monkey-patch）。
+ZRH v2.0.0（Zoetic Robotic Harness）用于双臂机器人预演、策略评测与操作经验数据构建，位于 `work/zoetic-v2/`。ZRH v0.6.1 位于 `work/`。两个版本独立维护。运行报告另列源码提交，供复验具体实现。
 
 ## 许可与来源说明
 
