@@ -60,7 +60,7 @@ def test_motion_triplet_uses_native_frame_synchronization(monkeypatch):
         for _ in range(3):
             session.environment.render()
         return {'render_calls': 3, 'matched': True}
-    monkeypatch.setattr('rgb_history.synchronize_motion', synchronize)
+    monkeypatch.setattr('backend_isaac.synchronize_motion', synchronize)
     vision = IsaacHostPrivate(session).camera_frames()['vision']
     assert calls == ['motion_rgb'] and evidence['render_calls'] == 3 and evidence['matched']
     assert all(np.all(vision[cam]['color'] == 3) for cam in names)
