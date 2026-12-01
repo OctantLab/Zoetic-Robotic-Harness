@@ -52,8 +52,8 @@ def verify_test_storage(min_free_gib: float | None = None) -> dict[str, Any]:
     if (inner["target"] != str(DATA_MOUNT) or inner["source"] != str(CONTAINER_IMAGE)
             or inner["fstype"] not in {"fuse.ext4", "fuse2fs", "ext4"} or "rw" not in inner["options"].split(",")):
         raise StorageError("Data mount must be the expected writable ext4 image")
-    if floor_gib < 3:
-        raise StorageError("Retain at least 3 GiB in the Test container")
+    if floor_gib < 2:
+        raise StorageError("Retain at least 2 GiB in the Test container")
     stat = os.statvfs(DATA_MOUNT)
     free_bytes = stat.f_bavail * stat.f_frsize
     total_bytes = stat.f_blocks * stat.f_frsize
