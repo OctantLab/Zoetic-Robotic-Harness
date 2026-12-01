@@ -99,6 +99,20 @@ def main():
         formal_io.ROBOT=session.config.get('robot') or 'b601'
         record_task_instruction(run,session,formal_io.MISSION,report)
         publisher=Publisher(run,session);publisher.publish()
+        from task_instruments import TASKS, ButtonTravel, bind_observation, capture_scene as capture_task_scene
+        if session.config.get("task") in TASKS:
+            import omni.usd
+            from egg_pose_audit import _fixed_basket
+            from tube_evaluation import visible_mesh
+            task = session.config["task"]
+            if task == "press_by_number":
+                recorder.button_travel = ButtonTravel(session.environment.scene_manager.layout_manager)
+            capture_task_scene(run, session.environment, task, session.backend.physics_step,
+                               omni.usd.get_context().get_stage(), visible_mesh, _fixed_basket,
+                               session.robots, buttons=getattr(recorder, "button_travel", None),
+                               marker=private_marker.tag)
+            packet = publisher.current
+            bind_observation(run, round(packet["simulation_seconds"] / .004), packet["observation_id"], packet)
         # v0.4.9 (E1): table plane estimated from the first published head depth image; host record, used for the dip
         # rule only when the run asked for it (--table-plane depth_estimate) and is not a truth run.
         import workstation as _ws

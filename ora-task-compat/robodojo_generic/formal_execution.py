@@ -213,6 +213,9 @@ class Recorder:
         if self.active:
             row={'step':self.session.backend.physics_step(),'action_id':self.active,'blocks':self.blocks(),
                  'robot':self.session.backend.proprioception(),'previous_sha256':self.chain}
+            buttons = getattr(self, "button_travel", None)
+            if buttons is not None:
+                row["button_travel"] = buttons.sample()
             private_marker.tag(row,'private_physics')
             data=json.dumps(row,sort_keys=True,separators=(',',':'),default=lambda o:o.item() if hasattr(o,'item') else str(o))
             self.chain=hashlib.sha256(data.encode()).hexdigest();self.private.write(data+'\n');self.steps+=1
