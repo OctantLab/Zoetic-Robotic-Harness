@@ -370,9 +370,12 @@ def finish(run, mount):
         if not task_common:
             rec.gap("common_physics", "本场缺少跨版本共同物理核验读数")
     egg_audit_path = run / "private-egg-audit/audit.json"
-    if egg_audit_path.is_file():
+    if not cfg.get("egg_events_only") and egg_audit_path.is_file():
         egg_audit = read(safe_file(run, egg_audit_path.relative_to(run)))
         rec.stats["findings"].extend(
             egg_finding(name, item) for name, item in egg_audit.get("eggs", {}).items()
         )
+    if cfg.get("egg_events_only"):
+        from .egg_events_only import summarize
+        summarize(rec, run)
     return rec.write(mount, stop_unix=time.time())

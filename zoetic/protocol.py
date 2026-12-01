@@ -47,6 +47,7 @@ class RunConfig:
     clean_mode: bool = True
     single_run_memory: bool = True
     experience_cards_dir: str | None = None
+    egg_events_only: bool = False
     egg_noise_calibration: str | None = None
     spatial_guidance: SpatialGuidance = "off"
     depth_enabled: bool = True
@@ -68,6 +69,8 @@ class RunConfig:
         """Validate invariants and apply explicit user-mandated rules."""
         if self.mode not in ("formal", "smoke", "qualification", "acceptance", "settle_check"):
             raise ValueError(f"Unsupported run mode {self.mode!r}")
+        if self.egg_events_only and (self.task != 'fill_egg_holder' or self.mode not in ('formal', 'smoke') or self.egg_noise_calibration):
+            raise ValueError('--egg-events-only requires formal/smoke fill_egg_holder without calibration')
         if not self.task.isidentifier():
             raise ValueError("task must be a RoboDojo task identifier")
         if self.info_mode not in ("sensor_only", "spatial_open", "full_feasibility"):
@@ -174,7 +177,7 @@ class EvalReadout:
     original_ticks_limit: int | None
     unmet_original_conditions: list[str]
     without_arms_home_passed: bool | None
-    arms_home_was_only_blocker: bool
+    arms_home_was_only_blocker: bool | None
     without_arms_home_unmet: list[str]
     physical_verification_passed: bool | None
     max_mesh_penetration_mm: float | None
