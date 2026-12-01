@@ -421,14 +421,15 @@ class IsaacHostPrivate:
         capture = getattr(self._session, "rgb_capture", None)
         with capture("motion_rgb") if capture else nullcontext({}) as audit:
             before = int(self._session._clock())
-            # A single render can carry the previous decoded RGB even with the
-            # DLSS history reset. Drain that first frame before reading the triplet.
-            audit["render_calls"] = 0
-            for _ in range(2):
+            if capture:
+                from rgb_history import synchronize_motion
+                audit.update(synchronize_motion(self._session))
+            else:
+                # Alternate host fixtures without native frame clocks.
                 env.render()
-                audit["render_calls"] += 1
-                if int(self._session._clock()) != before:
-                    raise RuntimeError('motion camera render advanced physics')
+                audit["render_calls"] = 1
+            if int(self._session._clock()) != before:
+                raise RuntimeError('motion camera render advanced physics')
             buffers = getattr(cm, '_output_buffers', {})
             vision = {}
             for cam_id, camera_name in enumerate(cam_mgr.camera_names[0]):
