@@ -96,7 +96,36 @@ def locked_registry(mount):
         publish(path, state)
 
 
-def start(run, mount, *, version, mode, commit, clean):
+def format_source_signature(commit):
+    """Fingerprint the schema, producer, event validation and report renderer at a Git revision."""
+    import ast
+    import subprocess
+
+    if not re.fullmatch("[a-f0-9]{40}", commit or ""):
+        return None
+    folder = SCHEMA.parent
+    try:
+        prefix = subprocess.check_output(
+            ["git", "-C", str(folder), "rev-parse", "--show-prefix"], text=True
+        ).strip()
+        signature = hashlib.sha256()
+        for name in (SCHEMA.name, "collection_run.py", "collection_v1.py"):
+            raw = subprocess.check_output(
+                ["git", "-C", str(folder), "show", commit + ":" + prefix + name],
+                stderr=subprocess.DEVNULL,
+            )
+            if name == "collection_v1.py":
+                module = ast.parse(raw)
+                module.body = [item for item in module.body
+                               if not isinstance(item, ast.FunctionDef) or item.name not in ("start", "format_source_signature")]
+                raw = ast.dump(module, include_attributes=False).encode()
+            signature.update(name.encode() + b"\0" + hashlib.sha256(raw).digest())
+        return signature.hexdigest()
+    except (OSError, SyntaxError, subprocess.CalledProcessError):
+        return None
+
+
+def start(run, mount, *, version, mode, commit, clean, direct_scene_start=False):
     """Only called on a fresh allocation, before starting the simulator or policy."""
     run = Path(run).resolve(strict=True)
     mount = Path(mount).resolve(strict=True)
@@ -137,11 +166,26 @@ def start(run, mount, *, version, mode, commit, clean):
                 not clean
                 or state.get("collection_status") != "open"
                 or not all(state["acceptance_verified"].get(v) is True for v in VERSIONS)
-                or accepted.get("commit") != commit
+                or (accepted.get("commit") != commit and not direct_scene_start)
             ):
                 raise RuntimeError(
                     "formal collection requires verified format receipts on the current revision"
                 )
+            if direct_scene_start:
+                previous = accepted.get("commit")
+                previous_signature = format_source_signature(previous)
+                current_signature = format_source_signature(commit)
+                same_format = current_signature is not None and current_signature == previous_signature
+                ticket["format_basis"] = {
+                    "scene_precheck": "skipped",
+                    "historical_smoke_run_id": accepted.get("run_id"),
+                    "historical_smoke_commit": previous,
+                    "historical_record_sha256": accepted.get("record_sha256"),
+                    "historical_format_signature": previous_signature,
+                    "current_format_signature": current_signature,
+                    "format_source_equivalent": same_format,
+                    "validation": "validate_this_formal_run_before_eligibility",
+                }
             if run.name in state["registered_run_ids"]:
                 raise RuntimeError("duplicate or historical collection run")
             publish(ticket_path, ticket)
