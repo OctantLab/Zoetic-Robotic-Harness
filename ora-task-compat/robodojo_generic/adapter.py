@@ -284,7 +284,11 @@ def make_session(config,output_root):
     class GenericTaskSession(Base):
         def rgb_capture(self, channel):
             from rgb_history import capture
-            return capture(self, channel)
+            # Native startup/standalone optical benches can publish before attach().
+            # During a task run both RGB channels use the attached backend clock.
+            backend = getattr(self, "backend", None)
+            clock = backend.physics_step if backend is not None else self._clock
+            return capture(self, channel, clock)
 
         def observe(self, destination):
             with self.rgb_capture("policy_observation") as audit:
