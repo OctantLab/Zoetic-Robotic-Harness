@@ -1,6 +1,7 @@
 """M11 bounded native-report capture. Each indexed byte range is an independent gzip member."""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 from functools import wraps
 import gzip
 import json
@@ -235,9 +236,13 @@ class RawContacts:
                 status = self.worker.wait(timeout=self.writer_timeout)
             except subprocess.TimeoutExpired as exc:
                 self.worker.kill()
+                with contextlib.suppress(Exception):
+                    self.worker.wait(timeout=5)
                 raise OSError('native-contact writer exit timed out') from exc
-            self.worker.stdout.close()
-            self.worker.stdin.close()
+            with contextlib.suppress(BrokenPipeError, OSError):
+                self.worker.stdout.close()
+            with contextlib.suppress(BrokenPipeError, OSError):
+                self.worker.stdin.close()
             if status and failure is None:
                 raise OSError(f'native-contact writer exit status {status}')
 

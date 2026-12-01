@@ -88,7 +88,8 @@ def test_interface_success_and_physical_task_failure_have_different_goals(tmp_pa
     r.result.update(self_report_met=True, physical_goal_met=False, physical_evidence_ids=[physical_observation])
     r.write(tmp_path)
     report = (run / c.REPORT).read_text()
-    assert "模型自评接口检查通过 是。宿主核实的完整任务物理结果 否。" in report
+    assert "模型自评接口检查通过（AI 自评参考，非人类评分） 是。宿主程序核实的完整任务物理结果（AI／程序参考判定，非人类评分） 否。" in report
+    assert "非真实人类根据录像判定的分数" in report
     assert "模型自评与宿主物理核验不一致" not in report
     assert c.read(run / "collection-summary.json")["self_assessment_scope"] == "interface_check"
     formal_report = c.render(c.read(run / "record.json"), {"self_assessment_scope": "task_goal"})

@@ -111,12 +111,14 @@ def _render_four_way_markdown(ev: dict[str, Any]) -> list[str]:
     ticks_limit = ev.get("original_ticks_limit")
     ticks_str = f"{ev.get('original_ticks_used', '未知')} / {ticks_limit if ticks_limit is not None else '无限制'}"
     lines = [
-        "## 四维离线评估总表",
+        "## 四维离线评估总表（AI／自动程序参考判定，非真实人类评分）",
         "",
-        "| 评估维度 | 关键判定 | 数值指标 | 未满足项 / 物理发现明细 |",
+        "> 说明：下表各项分数与判定均为 AI／自动程序参考判定（非真实人类根据录像判定的分数），最终评估以人类审看录像为准。",
+        "",
+        "| 评估维度 | 关键判定（程序／AI 参考） | 数值指标 | 未满足项 / 物理发现明细 |",
         "|---|---|---|---|",
         (
-            f"| ① 原版评分与时限 | score={_fmt_num(ev.get('original_score'))}, "
+            f"| ① 原版评分与时限（程序参考分数） | score={_fmt_num(ev.get('original_score'))}, "
             f"reward={_fmt_num(ev.get('original_reward'))}, "
             f"原版时限内完成={_fmt_bool(ev.get('met_within_original_tick_limit'))} "
             f"| 步数 {ticks_str} | {_fmt_list(ev.get('unmet_original_conditions'))} |"
@@ -371,7 +373,8 @@ def _build_replay_html(run_dir: Path, snap: dict[str, Any]) -> str:
   </div>
 
   <div class="card">
-    <h2>四维离线评估总表</h2>
+    <h2>四维离线评估总表（AI／自动程序参考判定，非真实人类评分）</h2>
+    <p class="muted">说明：下表各项分数与判定均为 AI／自动程序参考判定（非真实人类根据录像判定的分数），最终评估以人类审看录像为准。</p>
     <table>
       <thead><tr><th>评估维度</th><th>关键判定</th><th>数值指标</th><th>未满足项 / 物理发现明细</th></tr></thead>
       <tbody>
