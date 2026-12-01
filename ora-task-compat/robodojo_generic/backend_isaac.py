@@ -351,6 +351,26 @@ def synchronize_motion(session):
             "simulation_time_s": receipt["simulation_time_s"],
             "camera_times_s": [item["simulation_time_s"] for item in receipt["samples"][-1]["cameras"]]}
 
+def initialization_steps(env, render=False):
+    """Preserve native reset elapsed physics without sampling placement conditions."""
+    for _ in range(300):
+        env.sim_step(render=render)
+    return True, []
+
+
+def configure_egg_event_reset(session):
+    """Install the event-only reset before normal session backend attachment."""
+    env = session.environment
+    env.scene_manager.layout_manager.check_layout_stability = initialization_steps
+    env.reward_manager.step = lambda *args, **kwargs: None
+    reader = IsaacRobodojoBackend(session)
+
+    def budget_only():
+        budget = reader.budget()
+        if budget.ticks_used >= budget.ticks_allowed:
+            session._fault('native_action_budget_exhausted')
+    env.advance_official_terminal = budget_only
+
 
 class IsaacHostPrivate:
     """Coordinator-only face: what only the host may use (per-step physics callbacks, simulator object poses, raw camera

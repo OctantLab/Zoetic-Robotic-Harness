@@ -304,13 +304,8 @@ def make_session(config,output_root):
         def _reset_environment(self,*args,**kwargs):
             global ACCEPT_UNSETTLED_LAYOUT;ACCEPT_UNSETTLED_LAYOUT=bool(self.config.get('accept_unsettled_layout'))
             if self.config.get('egg_events_only'):
-                from egg_events_only import initialization_steps
-                self.environment.scene_manager.layout_manager.check_layout_stability = initialization_steps
-                self.environment.reward_manager.step = lambda *args, **kwargs: None
-                def budget_only():
-                    if int(self.environment.take_action_cnt[0]) >= int(self.environment.step_lim):
-                        self._fault('native_action_budget_exhausted')
-                self.environment.advance_official_terminal = budget_only
+                from backend_isaac import configure_egg_event_reset
+                configure_egg_event_reset(self)
             else:
                 install_stability_diagnostic(self.output_root)
             count=getattr(self,'_compat_reset_count',0)

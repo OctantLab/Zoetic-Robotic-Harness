@@ -170,10 +170,3 @@ def summarize(rec, run):
     for kind, title in (("grasp", "抓取"), ("release", "释放")):
         count = sum(item[kind]["verified"] is True for item in events.values())
         findings.append(f"{title}有实证 {count}/4 颗，未知 {4-count}/4 颗。")
-
-
-def initialization_steps(env, render=False):
-    """Preserve native reset elapsed physics without sampling placement conditions."""
-    for _ in range(300):
-        env.sim_step(render=render)
-    return True, []
