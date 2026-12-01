@@ -91,7 +91,7 @@ def ipc_directory(run_id):
 # Kit/RTX/CUDA caches are host-side, reproducible and never mounted into a model CLI. One copy per
 # (driver, GPU) replaces the ~1.4 GiB per-run copy. Set ISAAC_SHARED_CACHE=0 to keep per-run caches.
 SHARED_CACHE_DIRS=('cache/ov','cache/cuda','cache/optix','cache/gl','cache/curobo','cache/xdg/warp',
-                   'kit/cache','data/ov/exts')
+                   'kit/cache','data/ov/exts','kit/data/Kit/Isaac-Sim/5.1/exts/3')
 
 def shared_cache_key():
     try:
