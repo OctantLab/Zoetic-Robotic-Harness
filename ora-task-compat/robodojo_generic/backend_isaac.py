@@ -333,6 +333,25 @@ def prepare_process(run):
     return lock_dir
 
 
+def synchronize_motion(session):
+    """Synchronize RGB-only reads on the three native clocks, poses and robot geometry."""
+    from ora.environment.backends.robodojo.camera_capture import physical_camera_pose, synchronize_render_products
+    env = session.environment
+    timeline = env.sim.sim
+    receipt = synchronize_render_products(
+        manager=env.capture_manager, render=env.render,
+        physics_clock=lambda: int(timeline.current_time_step_index),
+        simulation_time=lambda: float(timeline.current_time),
+        physical_poses=lambda: [physical_camera_pose(camera, use_fabric=env.use_fabric)
+                                for camera in env.camera_manager.cameras[0]],
+        output_root=env.harness_output_root,
+        simulation_time_offset_s=getattr(env, "harness_simulation_time_offset_s", None),
+    )
+    return {"render_calls": len(receipt["samples"]), "matched": receipt["matched"],
+            "simulation_time_s": receipt["simulation_time_s"],
+            "camera_times_s": [item["simulation_time_s"] for item in receipt["samples"][-1]["cameras"]]}
+
+
 class IsaacHostPrivate:
     """Coordinator-only face: what only the host may use (per-step physics callbacks, simulator object poses, raw camera
     frames for the motion record). Never passed to TaskTools. Scoring (step 7), scene direct read (step 12) and task
@@ -422,7 +441,6 @@ class IsaacHostPrivate:
         with capture("motion_rgb") if capture else nullcontext({}) as audit:
             before = int(self._session._clock())
             if capture:
-                from rgb_history import synchronize_motion
                 audit.update(synchronize_motion(self._session))
             else:
                 # Alternate host fixtures without native frame clocks.
