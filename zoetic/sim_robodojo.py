@@ -1012,6 +1012,9 @@ class SimRobodojoBackend:
         )
 
     def flush_recordings(self) -> dict[str, Any]:
+        if self._cfg.task == "pour_liquid_into_cup":
+            from .fluid_readback import capture
+            capture(self._env, self._run_dir, "final")
         raw_failure = None
         if getattr(self, "_raw_contacts", None) is not None:
             try:
@@ -1298,6 +1301,9 @@ def _init_live_session(
     if cfg.egg_events_only:
         from .egg_events_only import initialization_steps
         env.scene_manager.layout_manager.check_layout_stability = initialization_steps
+    if cfg.task == "pour_liquid_into_cup":
+        from .fluid_readback import instrument_native_settle
+        instrument_native_settle(env, run_dir)
     env.reset(seed=[cfg.layout_id])
     env.scene_manager.apply_saved_poses(env_idx_list=[0])
     env.robot_manager.set_origin_endpose()
@@ -1614,6 +1620,9 @@ def _init_live_session(
     if cfg.mode == "acceptance" and startup_contact_fixture(cfg.task, cfg.eval_seed, cfg.layout_id, cfg.robot, cfg.physics_device):
         db.set_meta("task_contact_precheck", check_startup_contacts(*ring.tail()))
     action_phase = 1
+    if cfg.task == "pour_liquid_into_cup":
+        from .fluid_readback import capture
+        capture(env, run_dir, "initial")
     if not cfg.egg_events_only and cfg.mode != "settle_check" and settle_diag["passed"] is not True:
         raise RuntimeError(f"Settle precheck unverified for {(cfg.task, cfg.eval_seed, cfg.layout_id)}: unstable={settle_diag['unstable_labels']}, missing={settle_diag['missing_pose_samples']}")
 

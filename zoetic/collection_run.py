@@ -328,6 +328,8 @@ def finish(run, mount):
     for pattern in (
         "private-task-instruments/*.json",
         "private-task-instruments/*.npz",
+        "private-fluid-readback/*.json",
+        "private-fluid-readback/*.npz",
         "private-native-contacts/*.json",
         "private-native-contacts/*.gz",
         "private-native-contacts/*.jsonl",
