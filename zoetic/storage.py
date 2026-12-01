@@ -132,6 +132,7 @@ SHARED_CACHE_DIRS = (
     "cache/xdg/warp",
     "kit/cache",
     "data/ov/exts",
+    "kit/data/Kit/Isaac-Sim/5.1/exts/3",
 )
 
 
