@@ -1013,8 +1013,8 @@ class SimRobodojoBackend:
 
     def flush_recordings(self) -> dict[str, Any]:
         if self._cfg.task == "pour_liquid_into_cup":
-            from .fluid_readback import capture
-            capture(self._env, self._run_dir, "final")
+            from .fluid_readback import capture as capture_fluid
+            capture_fluid(self._env, self._run_dir, "final")
         raw_failure = None
         if getattr(self, "_raw_contacts", None) is not None:
             try:
@@ -1628,8 +1628,8 @@ def _init_live_session(
         db.set_meta("task_contact_precheck", check_startup_contacts(*ring.tail()))
     action_phase = 1
     if cfg.task == "pour_liquid_into_cup":
-        from .fluid_readback import capture
-        capture(env, run_dir, "initial")
+        from .fluid_readback import capture as capture_fluid
+        capture_fluid(env, run_dir, "initial")
     if cfg.mode == "acceptance" and settle_diag["passed"] is not True:
         raise RuntimeError(f"Settle precheck unverified for {(cfg.task, cfg.eval_seed, cfg.layout_id)}: "
                            f"unstable={settle_diag['unstable_labels']}, missing={settle_diag['missing_pose_samples']}")
