@@ -32,6 +32,8 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--mode',choices=('qualification','models','mechanism','smoke','formal','cloth_bench','v2check','acceptance','calibration'),required=True)
     p.add_argument('--task',required=True)
+    p.add_argument('--direct-scene-start',action=argparse.BooleanOptionalAction,default=None,
+                   help='formal runs start in the loaded scene by default; --no-direct-scene-start requests the original mechanism admission and scene reset check')
     p.add_argument('--parallel',action='store_true',help='own per-run GPU lease; model loads still serialized across runs')
     p.add_argument('--waive-admission',action='store_true',help='user-authorized start without current proofs; recorded in the run')
     p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-astra','deepseek-flash','deepseek-v4-pro'),default='gpt-6.2-astra',help='policy CLI model (effort stays high). Default gpt-6.2-astra from v0.4.50 (user 2026-11-17: "好的"); it was gpt-6-astra until v0.4.49, name it to pair with older runs. deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
@@ -88,6 +90,11 @@ def main():
     p.add_argument('--mechanism',type=Path)
     p.add_argument('--models-proof',type=Path)
     args=p.parse_args()
+    direct = args.mode == 'formal' if args.direct_scene_start is None else args.direct_scene_start
+    if direct and args.mode != 'formal':
+        p.error('--direct-scene-start is a formal run option')
+    if direct and args.waive_admission:
+        p.error('direct scene start requires the native CLI qualification')
     if args.egg_events_only and (args.task != 'fill_egg_holder' or args.mode not in ('formal', 'smoke') or args.egg_anomaly_review or args.egg_noise_calibration):
         p.error('--egg-events-only requires formal/smoke fill_egg_holder without anomaly review or calibration')
     if args.mode=='calibration':
@@ -118,7 +125,7 @@ def main():
         if proof.get('model')!=args.model:raise ValueError('qualification was made with model %s; this run uses %s'%(proof.get('model'),args.model))
         # v0.4.50 / v0.6.0: fail-closed when robot_design is absent or mismatches the requested robot.
         if not proof.get('robot_design') or proof.get('robot_design')!=args.robot:raise ValueError('qualification missing robot_design or read the public design of robot %s; this run uses %s (make the proof with --robot %s)'%(proof.get('robot_design','missing'),args.robot,args.robot))
-    if args.mode=='formal' and not waived:
+    if args.mode=='formal' and not direct and not waived:
         if not args.mechanism:raise ValueError('current mechanism acceptance required')
         admitted(json.loads(args.mechanism.read_text()),'mechanism acceptance missing/stale')
     if args.model_backends=='isolated' and args.mode in ('smoke','formal') and not waived:
@@ -153,6 +160,10 @@ def main():
     config['harness_release']=HARNESS_RELEASE
     config['policy_model']=args.model;config['policy_model_provider']='deepseek' if args.model.startswith('deepseek') else 'codex'
     config['harness_commit']=harness_commit()
+    config['direct_scene_start']=bool(direct)
+    if direct:
+        config['scene_precheck']={'status':'skipped_by_user','measured':False,'passed':None}
+        config['mechanism_admission']={'status':'skipped_by_user','measured':False,'passed':None}
     if profile['session']!='b601_swap':config.pop('b601_motion_profile')
     config['thin_object_tools']=bool(args.thin_object_tools)
     config['reach_map_tool']=bool(args.reach_map) or args.mode in ('acceptance','v2check','calibration')
@@ -278,6 +289,8 @@ def main():
         'model':args.model,'effort':'high','speed':args.speed,'robot':args.robot,'toolset':toolset,'skill_mode':config['skill_mode'],'protocol_notes':bool(args.protocol_notes),'clean_prompts':bool(args.clean),'tell_policy_time':bool(args.tell_policy_time),'task_time_limit':config['task_time_limit'],'harness_release':HARNESS_RELEASE,'max_model_calls':40,'max_new_call_wall_seconds':config['policy_time_limit_s'],'policy_time_counts':config['policy_time_counts'],
         'model_call_timeout':None,'fresh_run':True,'formal_benchmark':False})
     save(run/'storage-binding.json',{'mount':mount_info(run),'storage_uuid':STORAGE_UUID,'fallback':False})
+    if direct:
+        save(run/'mechanism-admission.json',config['mechanism_admission'])
     if args.qualification:save(run/'qualification-binding.json',json.loads(args.qualification.read_text()))
     if args.models_proof:save(run/'models-binding.json',json.loads(args.models_proof.read_text()))
     if selection:save(run/'seed-selection.json',selection)
@@ -287,7 +300,8 @@ def main():
         from collection_v1 import start, VERSIONS
         revision = config['harness_commit']
         ticket = start(run, mount, version=VERSIONS[0], mode=args.mode,
-                       commit=revision['commit'], clean=revision.get('dirty') is False)
+                       commit=revision['commit'], clean=revision.get('dirty') is False,
+                       direct_scene_start=config.get('direct_scene_start',False))
     code = None
     try:
         code = _run_worker(args, run, runtime, profile, waived)

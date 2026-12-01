@@ -306,7 +306,11 @@ def make_session(config,output_root):
             if self.config.get('egg_events_only'):
                 from backend_isaac import configure_egg_event_reset
                 configure_egg_event_reset(self)
-            else:
+            if self.config.get('direct_scene_start'):
+                from types import MethodType
+                from direct_scene import setup_scene
+                self.environment.setup_scene=MethodType(setup_scene,self.environment)
+            elif not self.config.get('egg_events_only'):
                 install_stability_diagnostic(self.output_root)
             count=getattr(self,'_compat_reset_count',0)
             if count:
@@ -346,7 +350,7 @@ def make_session(config,output_root):
                             retries.append({'attempt':attempt+1,'physics_step':before,'error':str(exc)})
                     raise RuntimeError('Reset RGB-D buffers remained empty after 12 read-only attempts')
                 manager.get_obs=ready_observe
-            if task == 'pour_liquid_into_cup':
+            if task == 'pour_liquid_into_cup' and not self.config.get('direct_scene_start'):
                 from fluid_readback import instrument_native_settle
                 instrument_native_settle(self.environment, self.output_root)
             try:result=super()._reset_environment(*args,**kwargs)
