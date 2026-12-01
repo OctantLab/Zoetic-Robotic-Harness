@@ -275,7 +275,7 @@ def finish(run, mount, code=None):
                     obs_id = value.get("observation_id") or obs_id
                 observed = rec.observations.get(obs_id)
                 if observed and observed != obs:
-                    rec.events[observed]["parent_ids"].append(command)
+                    rec.events[observed]["parent_ids"].extend(feedback or [command])
                 parent = rec.event(
                     "tool_result", "host_only", refs=[href], parents=[command, *feedback, observed], rnd=rnd
                 )

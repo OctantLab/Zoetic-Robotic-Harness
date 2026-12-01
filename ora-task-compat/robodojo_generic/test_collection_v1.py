@@ -1,6 +1,7 @@
 """Registration, evidence hashes and honest missing data across normal/failed task endings."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -177,3 +178,35 @@ def test_action_origins_match_exact_program_children_and_keep_ambiguity(tmp_path
     assert origins["alpha"] == [(1, 0, 0, "program-runs/ab1234567890/record.json")]
     assert {row[:3] for row in origins["beta"]} == {(1, 0, 1), (2, 0, None)}
     assert "missing" not in origins and "caller-supplied" not in origins
+
+
+def test_exported_motion_observation_follows_all_issued_feedback(tmp_path, monkeypatch):
+    import collection_run as exporter
+
+    run, cfg = fixture(tmp_path, c.VERSIONS[0], "smoke")
+    c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True)
+    c.publish(run / "config.json", dict(task="push_T", layout_id=36, eval_seed=0, robot="b601",
+              physics_device="cpu", depth_camera=True, policy_model="test"))
+    history = run / "public/history/round-0001.json"
+    history.parent.mkdir(parents=True)
+    c.publish(history, {"tool_results": [{"name": "grasp_and_verify", "result": {
+        "stages": [{"action_id": "first"}, {"action_id": "second"}], "observation_id": "post"}}]})
+    (run / "receipts").mkdir()
+    for n, aid in enumerate(("first", "second")):
+        c.publish(run / "receipts" / f"action-{n}.json", {"action_id": aid, "round_index": 0})
+    audit = run / "fake-audit"; audit.mkdir(); (audit / "events.jsonl").write_text("")
+    monkeypatch.setattr(exporter, "_sessions", lambda rec: {1: [(Path("fake-audit"), "pre", {1: []})]})
+    def packets(rec):
+        for name in ("pre", "post"):
+            rec.observations[name] = rec.event("observation", "published", parents=[rec.start_event])
+    monkeypatch.setattr(c.Record, "observations_from_packets", packets)
+    def request(rec, rnd, st, number, events, parent):
+        inp=rec.event("request_input","sent_to_model",parents=[parent],req="request",refs=c.CAMERAS)
+        return rec.event("request_output","host_only",parents=[inp],req="request")
+    monkeypatch.setattr(exporter, "_request", request)
+    monkeypatch.setattr(c.Record, "write", lambda rec, *args, **kwargs: rec)
+    rec=exporter.finish(run,tmp_path)
+    parents=rec.events[rec.observations["post"]]["parent_ids"]
+    assert {rec.events[p]["action_id"] for p in parents if rec.events[p]["kind"]=="action_feedback"}=={"first","second"}
+    imgs=[{"id":camera,"path":f"public/observations/pre/{camera}/rgb.jpg"} for camera in c.CAMERAS]
+    assert c.smoke_action_chain({"events":rec.ordered(),"evidence":imgs})
