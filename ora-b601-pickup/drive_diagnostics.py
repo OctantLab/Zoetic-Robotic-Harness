@@ -167,7 +167,7 @@ SUBJECT_PATHS = {
     'deposit_coin': ('/rigid/coin/', '/geometry/piggy_bank/'),
     'play_Xylophone': ('/rigid/mallet/', '/geometry/xylophone/'),
     'classify_objects': ('/rigid/', '/geometry/basket'),
-    'insert_tubes': ('/rigid/tube/',),
+    'insert_tubes': ('/rigid/test_tube/', '/rigid/tube/'),
     'hang_mugs': ('/rigid/mug/',),
     'hang_mugs_random': ('/rigid/mug/',),
     'push_T': ('/rigid/',),

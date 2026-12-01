@@ -90,6 +90,11 @@ def test_contact_pairs_and_missing_source_step(tmp_path):
     assert retain_pair('stack_bowls_random', ('/env/rigid/bowl/a', '/env/Table/top'))
     assert retain_pair('classify_objects', ('/env/rigid/item_0', '/env/geometry/basket/b0'))
     assert retain_pair('insert_tubes', ('/env/rigid/tube/t0', '/env/Table/top'))
+    tube = '/World/envs/env_0/rigid/test_tube/test_tube_2_1'
+    slot = '/World/envs/env_0/geometry/test_tube_slot/test_tube_slot_0_4'
+    for support in (slot, '/World/envs/env_0/Table/Table_0'):
+        assert retain_pair('insert_tubes', (tube, support))
+        assert retain_pair('insert_tubes', (support, tube))
     assert retain_pair('hang_mugs', ('/env/rigid/mug/m0', '/env/Table/top'))
     assert retain_pair('hang_mugs_random', ('/env/rigid/mug/m0', '/env/Table/top'))
     assert retain_pair('push_T', ('/env/rigid/tee/t0', '/env/Table/top'))
