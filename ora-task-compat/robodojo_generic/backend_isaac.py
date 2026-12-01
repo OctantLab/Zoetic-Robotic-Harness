@@ -411,6 +411,24 @@ class IsaacHostPrivate:
         diagnostics = getattr(self._session, 'drive_diagnostics', None)
         if diagnostics: diagnostics.close()
 
+    def capture_initial_task_instruments(self, run, packet):
+        """Bind host-only initial geometry to the first observation; return the native button sampler."""
+        from task_instruments import TASKS, ButtonTravel, bind_observation, capture_scene
+        session = self._session
+        task = session.config.get("task")
+        if task not in TASKS:
+            return None
+        import omni.usd
+        import private_marker
+        from egg_pose_audit import _fixed_basket
+        from tube_evaluation import visible_mesh
+        env = session.environment
+        buttons = ButtonTravel(env.scene_manager.layout_manager) if task == "press_by_number" else None
+        capture_scene(run, env, task, session.backend.physics_step, omni.usd.get_context().get_stage(),
+                      visible_mesh, _fixed_basket, session.robots, buttons=buttons, marker=private_marker.tag)
+        bind_observation(run, round(packet["simulation_seconds"] / P.PHYSICS_STEP_S), packet["observation_id"], packet)
+        return buttons
+
     def subscribe_physics(self, callback, priority=0):
         """Call ``callback()`` after every physics step (250 Hz), in priority order, then in subscription order (T2 step 6).
         The first subscription wraps the simulator's step function at that moment, which is where the Recorder wrapped it
