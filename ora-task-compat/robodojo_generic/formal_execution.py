@@ -1,5 +1,6 @@
 """Online execution without private scoring; persistent queryable terminal states."""
 import private_marker
+from contextlib import contextmanager
 from copy import deepcopy
 import gzip
 import hashlib
@@ -17,6 +18,7 @@ class ActionChannel:
     def __init__(self,run,session):
         from backend_protocol import StopCondition
         self.run,self.session=run,session;self.states={}
+        self._invocation_scopes=[]
         self.capture=None
         from composite_tools import is_composite
         self.tick_deadline=is_composite(session.config)
@@ -57,6 +59,15 @@ class ActionChannel:
         # T2 step 4: the drive writes live in the backend (same reads and writes in the same order as the body that was here).
         return self.session.backend.hold(arms,'gripper' if gripper else 'arm')
 
+    @contextmanager
+    def track_invocation(self):
+        scope=[]
+        self._invocation_scopes.append(scope)
+        try:
+            yield scope
+        finally:
+            self._invocation_scopes.pop()
+
     def execute(self,action):
         from ora.orchestrator.action_executor import execute_runtime_action,execute_skill_sequence
         from ora.contracts import SKILL_SEQUENCE_ACTION_SCHEMA
@@ -67,6 +78,8 @@ class ActionChannel:
         if self.active is not None:raise ValueError('another command is active')
         state={'action_id':identifier,'state':'queued','terminal':False}
         self.states[identifier]={'signature':signature,'public':state}
+        if self._invocation_scopes:
+            self._invocation_scopes[-1].append(identifier)
         # v0.4.46 (Codex review 2026-11-17, item 06): the first read of the physics clock and the schema lookup used to sit
         # between stop.begin() and the try. When that first read raised, the action stayed "queued" with no terminal state,
         # stop.end() was never reached, and every later action and every cancel was refused. Both now run inside the try;

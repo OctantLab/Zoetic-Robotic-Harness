@@ -149,22 +149,47 @@ def _issued_action_ids(entry):
 def action_origins(run, history):
     """Index exact IDs across rounds. Preserve distinct callers and nested call positions."""
     origins = defaultdict(list)
+    lineage = _json(run, "private-tool-lineage.json")
+    has_lineage = (run / "private-tool-lineage.json").is_file()
     for rnd, path in sorted(history.items()):
         hp = path.relative_to(run)
         frame = read(safe_file(run, hp))
+        round_rows = {
+            row["index"]: row
+            for row in (lineage.get(str(rnd)) or [])
+            if isinstance(row, dict) and type(row.get("index")) is int
+        }
         for index, entry in enumerate(frame.get("tool_results", [])):
             result = entry.get("result") or {}
             direct = dict.fromkeys(_issued_action_ids(entry))
+            host_row = round_rows.get(index) or {}
+            host_direct = [
+                aid
+                for aid in (host_row.get("issued_action_ids") or [])
+                if isinstance(aid, str)
+            ]
             pid = result.get("program_id") if isinstance(result, dict) else None
+            if not pid and isinstance(host_row.get("program_id"), str):
+                pid = host_row["program_id"]
             if entry.get("name") == "run_program" and isinstance(pid, str) and re.fullmatch(r"[0-9a-f]{12}", pid):
                 program = Path("program-runs") / pid / "record.json"
                 if (run / program).is_file():
                     record = read(safe_file(run, program))
                     for sub, call in enumerate(record.get("calls", [])):
-                        for aid in dict.fromkeys(_issued_action_ids(call)):
+                        sub_host = [
+                            aid
+                            for aid in (call.get("issued_action_ids") or [])
+                            if isinstance(aid, str)
+                        ]
+                        for aid in dict.fromkeys([*sub_host, *_issued_action_ids(call)]):
                             origins[aid].append((rnd, index, sub, str(program)))
+            merged_direct = {}
+            for aid in host_direct:
+                merged_direct[aid] = str(hp) if aid in direct or not has_lineage else "private-tool-lineage.json"
             for aid in direct:
-                origins[aid].append((rnd, index, None, str(hp)))
+                merged_direct.setdefault(aid, str(hp))
+            for aid, src in merged_direct.items():
+                origins[aid].append((rnd, index, None, src))
     return origins
 
 

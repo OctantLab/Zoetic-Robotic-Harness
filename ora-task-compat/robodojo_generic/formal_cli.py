@@ -332,7 +332,10 @@ def policy_input(run,publisher,tools,round_index,feedback,smoke=False,context=No
         if is_atomic:
             system+='\nRead-only Python helper functions for closed-loop atomic motions are mounted at /lib/skills.py (inspectable in the sandbox and importable inside run_program).'
         # Measured characteristics of this robot (sensor statistics and their validity range only; v0.3.1).
-        if tools.profile.get('calibration_notes'):system+='\n'+' '.join(tools.profile['calibration_notes'])
+        # User decision 2026-12-01: kept by default, switched off under --clean (无操作建议模式).
+        import prompt_mode as _pm
+        if tools.profile.get('calibration_notes') and not _pm.CLEAN and not tools.session.config.get('clean_prompts'):
+            system+='\n'+' '.join(tools.profile['calibration_notes'])
     import limits;system+='\n'+limits.sentence(tools.session)
     if tools.session.config.get('protocol_notes'):
         import protocol_notes;note=protocol_notes.text(tools.session.config['task'])

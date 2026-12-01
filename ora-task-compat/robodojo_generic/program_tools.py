@@ -370,9 +370,11 @@ def run_program(tools, arguments, pump=None):
                     else: stop_ignored = True
                     termination = 'stopped'; break
                 t0 = time.monotonic(); tick0 = tools.session.backend.physics_step()
+                tools.last_issued_action_ids = []
                 if name not in allowed or not isinstance(args, dict):
                     value = {'success': False, 'error': 'tool_refused', 'code': 'tool_not_available_in_program' if name not in allowed else 'arguments_not_object',
                              'physics_advanced': False}
+                    issued_ids = []
                 else:
                     if composite is not None: composite.interrupt_round = None  # the program decides what to do after a failed step
                     try: value = tools.invoke(name, args)
@@ -380,7 +382,9 @@ def run_program(tools, arguments, pump=None):
                         value = {'success': False, 'error': 'tool_refused; check schema, approved paths and current observation',
                                  'code': str(getattr(exc, 'code', type(exc).__name__)), 'field': str(getattr(exc, 'field', '')),
                                  'physics_advanced': bool(tools.session.backend.physics_step() - tick0)}
-                calls.append({'name': name, 'arguments': args, 'result': value, 'wall_s': round(time.monotonic() - t0, 3),
+                    issued_ids = list(getattr(tools, 'last_issued_action_ids', ()))
+                calls.append({'name': name, 'arguments': args, 'result': value, 'issued_action_ids': issued_ids,
+                              'wall_s': round(time.monotonic() - t0, 3),
                               'physics_steps': tools.session.backend.physics_step() - tick0})
                 if pump: pump()
                 try: payload = json.dumps({'result': value}, allow_nan=False, default=str)

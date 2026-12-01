@@ -89,7 +89,8 @@ def test_interface_success_and_physical_task_failure_have_different_goals(tmp_pa
     r.result.update(self_report_met=True, physical_goal_met=False, physical_evidence_ids=[physical_observation])
     r.write(tmp_path)
     report = (run / c.REPORT).read_text()
-    assert "模型自评接口检查通过 是。宿主核实的完整任务物理结果 否。" in report
+    assert "模型自评接口检查通过（AI 自评参考，非人类评分） 是。宿主程序核实的完整任务物理结果（AI／程序参考判定，非人类评分） 否。" in report
+    assert "非真实人类根据录像判定的分数" in report
     assert "模型自评与宿主物理核验不一致" not in report
     assert c.read(run / "collection-summary.json")["self_assessment_scope"] == "interface_check"
     formal_report = c.render(c.read(run / "record.json"), {"self_assessment_scope": "task_goal"})
@@ -210,3 +211,98 @@ def test_exported_motion_observation_follows_all_issued_feedback(tmp_path, monke
     assert {rec.events[p]["action_id"] for p in parents if rec.events[p]["kind"]=="action_feedback"}=={"first","second"}
     imgs=[{"id":camera,"path":f"public/observations/pre/{camera}/rgb.jpg"} for camera in c.CAMERAS]
     assert c.smoke_action_chain({"events":rec.ordered(),"evidence":imgs})
+
+
+def test_channel_lineage_covers_multistage_and_recover_without_drops(tmp_path):
+    from collection_run import action_origins
+
+    program = tmp_path / "program-runs/cd1234567890/record.json"
+    program.parent.mkdir(parents=True)
+    c.publish(program, {"calls": [
+        {"name": "carry_to", "issued_action_ids": ["carry-move", "carry-wait"],
+         "result": {"stages": [{"action_id": "carry-move"}, {"action_id": "carry-wait"}]}},
+        {"name": "recover_pose", "issued_action_ids": ["detour-1", "rec-win-1", "rec-win-2"],
+         "result": {"action_result": {"action_id": "rec-win-2"}}},
+    ]})
+    c.publish(tmp_path / "private-tool-lineage.json", {
+        "1": [{"index": 0, "name": "run_program", "issued_action_ids": [], "program_id": "cd1234567890"},
+              {"index": 1, "name": "recover_pose", "issued_action_ids": ["top-detour", "top-win-1", "top-win-2"],
+               "program_id": None}]
+    })
+    round_path = tmp_path / "round-1.json"
+    c.publish(round_path, {"tool_results": [
+        {"name": "run_program", "result": {"program_id": "cd1234567890"}},
+        {"name": "recover_pose", "result": {"action_result": {"action_id": "top-win-2"}}},
+    ]})
+    origins = action_origins(tmp_path, {1: round_path})
+    for aid in ("carry-move", "carry-wait", "detour-1", "rec-win-1", "rec-win-2", "top-detour", "top-win-1", "top-win-2"):
+        assert len(origins[aid]) == 1, (aid, origins[aid])
+    assert origins["top-detour"][0][3] == "private-tool-lineage.json"
+    assert origins["top-win-2"][0][3] == "round-1.json"
+
+
+def test_clean_mode_gates_profile_calibration_notes(tmp_path):
+    import types
+    import formal_cli
+    import prompt_mode
+
+    pub = tmp_path / "public"
+    (pub / "task").mkdir(parents=True)
+    (pub / "observations/obs-0/head").mkdir(parents=True)
+    c.publish(pub / "task/mission.json", {"task": "Place the block."})
+    (pub / "observations/obs-0/head/rgb.jpg").write_bytes(b"jpg")
+    publisher = types.SimpleNamespace(
+        public=pub,
+        current={"observation_id": "obs-0", "cameras": {"head": {"files": {"rgb": {"path": "/observations/obs-0/head/rgb.jpg"}}}}},
+    )
+    note_text = "Measured characteristics of this simulated B601: test calibration note."
+
+    class DummyProfile(dict):
+        def manual(self, name, toolset):
+            return prompt_mode.render("Manual header.[[guide]] Plan carefully.[[/guide]]")
+
+    def make_tools(clean):
+        cfg = {"clean_prompts": clean, "depth_camera": True, "task": "stack_blocks"}
+        session = types.SimpleNamespace(config=cfg, backend=types.SimpleNamespace(budget=lambda: types.SimpleNamespace(ticks_used=0, ticks_allowed=100, ticks_left=100)))
+        return types.SimpleNamespace(
+            profile=DummyProfile(calibration_notes=[note_text]),
+            toolset="composite",
+            skill_mode="atomic",
+            models_enabled=False,
+            session=session,
+            definitions=lambda: [],
+        )
+
+    old_clean = prompt_mode.CLEAN
+    try:
+        prompt_mode.configure({"clean_prompts": False})
+        sys_default, _, _ = formal_cli.policy_input(tmp_path, publisher, make_tools(False), 0, [], False)
+        assert note_text in sys_default
+
+        prompt_mode.configure({"clean_prompts": True})
+        sys_clean, _, _ = formal_cli.policy_input(tmp_path, publisher, make_tools(True), 0, [], False)
+        assert note_text not in sys_clean
+    finally:
+        prompt_mode.CLEAN = old_clean
+
+
+def test_action_channel_track_invocation_isolates_nested_scopes():
+    import types
+    from formal_execution import ActionChannel
+
+    guarded = []
+    backend = types.SimpleNamespace(guard_control=lambda stop: guarded.append(stop))
+    session = types.SimpleNamespace(config={"toolset": "composite"}, backend=backend)
+    ch = object.__new__(ActionChannel)
+    ch._invocation_scopes = []
+    with ch.track_invocation() as outer:
+        ch._invocation_scopes[-1].append("outer-1")
+        with ch.track_invocation() as inner1:
+            ch._invocation_scopes[-1].append("sub1-a")
+            ch._invocation_scopes[-1].append("sub1-b")
+        with ch.track_invocation() as inner2:
+            ch._invocation_scopes[-1].append("sub2-a")
+        ch._invocation_scopes[-1].append("outer-2")
+    assert outer == ["outer-1", "outer-2"]
+    assert inner1 == ["sub1-a", "sub1-b"]
+    assert inner2 == ["sub2-a"]

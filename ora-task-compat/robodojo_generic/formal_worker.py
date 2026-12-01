@@ -148,6 +148,7 @@ def main():
                     'model_calls':len(calls),'tools_executed':len(executed)})
             import memory_modes
             conversation=memory_modes.Conversation(run) if memory_modes.switches(session.config)[memory_modes.SINGLE] else None
+            tool_lineage={}
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 for turn in range(40):
                     tools.collection_round = turn
@@ -195,7 +196,9 @@ def main():
                     # v0.4.29: no further round can start after this one (time limit reached during the reply, or the last round).
                     last_round=late or turn==39
                     if composite is not None:composite.interrupt_round=None
+                    round_lineage=[]
                     for tool_call in output['tool_calls']:
+                        call_index=len(feedback)
                         name,arguments,problem=tool_entry(tool_call)
                         if problem:
                             value={'success':False,'error':'tool_call_malformed','code':'tool_call_malformed','detail':problem,'physics_advanced':False,
@@ -211,6 +214,7 @@ def main():
                             value={'skipped':True,'reason':why,'physics_advanced':False}
                             feedback.append({'name':name,'arguments':arguments,'result':value});tool_checks.append({'name':name,'returned':False,'skipped':True})
                             continue
+                        tools.last_issued_action_ids=[]
                         try:
                             # Malformed model JSON is a refused call, not a run fault.
                             arguments=json.loads(arguments)
@@ -226,7 +230,12 @@ def main():
                                    'code':str(getattr(exc,'code','tool_refused')),'field':str(getattr(exc,'field','')),
                                    'physics_advanced':bool(delta),
                                    **({'note':'the tool failed after physics advanced'+prompt_mode.guide('; observe before continuing')} if delta else {})}
+                        round_lineage.append({'index':call_index,'name':name,
+                            'issued_action_ids':list(getattr(tools,'last_issued_action_ids',())),
+                            'program_id':value.get('program_id') if isinstance(value,dict) else None})
                         feedback.append({'name':name,'arguments':arguments,'result':value});executed.append(name)
+                    tool_lineage[str(turn)]=round_lineage
+                    save(run/'private-tool-lineage.json',tool_lineage)
                     publisher.history({'round':turn,'report':output['report'],'tool_results':feedback})
                     # v0.4.3: a short digest of every finished round goes into the next prompts (models that never opened /history
                     # repeated the same queries for 26-39 rounds in the v0.4.1 batch).

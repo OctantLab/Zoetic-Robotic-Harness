@@ -137,6 +137,7 @@ class TaskTools:
             if session.config.get('scene_truth_todos'):registry.add(truth_tools.todos_definitions(definition),'harness',self._scene_truth_todos)
         self.composite=None
         self.primitives=None
+        self.last_issued_action_ids=[]
         if self.skill_mode=='atomic':
             import skills_lib
             from composite_tools import PrimitiveDispatch
@@ -196,6 +197,7 @@ class TaskTools:
         """Policy-facing entry, with host-only timing (private-tool-timing.jsonl; never shown to the policy).
         Every call, including the ones a submitted program makes, is also written with its arguments and its result (or
         the exception) to private-tool-calls.jsonl: the complete tool record the run ledger reads (host only)."""
+        from contextlib import nullcontext
         import time
         t0=time.monotonic();status='ok';began=time.time();outcome=None
         # v0.4.50 (Codex review of v0.4.49, item 06): a physics clock that cannot be read here or below must not stop the tool
@@ -207,22 +209,28 @@ class TaskTools:
         def sim_s():
             try:return 'unknown' if c0 is None else round((backend.physics_step()-c0)*.004,3)
             except Exception:return 'unknown'
-        try:
-            outcome=self._invoke_policy(name,arguments)
-            return outcome
-        except BaseException as exc:
-            status=type(exc).__name__;outcome={'raised':status,'code':str(getattr(exc,'code','')),'message':str(exc)[:500]};raise
-        finally:
+        track=getattr(getattr(self,'channel',None),'track_invocation',None)
+        self.last_issued_action_ids=[]
+        with (track() if callable(track) else nullcontext()) as issued_ids:
             try:
-                with (self.run/'private-tool-timing.jsonl').open('a') as f:
-                    f.write(json.dumps({'tool':name,'status':status,'wall_s':round(time.monotonic()-t0,3),'sim_s':sim_s(),
-                                        'project_s':round(time.monotonic()-self.publisher.started,3)})+'\n')
-            except Exception:pass
-            try:
-                with (self.run/'private-tool-calls.jsonl').open('a') as f:
-                    f.write(json.dumps({'tool':name,'status':status,'arguments':arguments,'result':outcome,'started_unix_s':began,'finished_unix_s':time.time(),
-                        'wall_s':round(time.monotonic()-t0,3),'sim_s':sim_s()},default=str,ensure_ascii=False)+'\n')
-            except Exception:pass
+                outcome=self._invoke_policy(name,arguments)
+                return outcome
+            except BaseException as exc:
+                status=type(exc).__name__;outcome={'raised':status,'code':str(getattr(exc,'code','')),'message':str(exc)[:500]};raise
+            finally:
+                if issued_ids is not None:
+                    self.last_issued_action_ids=list(dict.fromkeys(issued_ids))
+                try:
+                    with (self.run/'private-tool-timing.jsonl').open('a') as f:
+                        f.write(json.dumps({'tool':name,'status':status,'wall_s':round(time.monotonic()-t0,3),'sim_s':sim_s(),
+                                            'project_s':round(time.monotonic()-self.publisher.started,3)})+'\n')
+                except Exception:pass
+                try:
+                    with (self.run/'private-tool-calls.jsonl').open('a') as f:
+                        f.write(json.dumps({'tool':name,'status':status,'arguments':arguments,'result':outcome,
+                            'issued_action_ids':self.last_issued_action_ids,'started_unix_s':began,'finished_unix_s':time.time(),
+                            'wall_s':round(time.monotonic()-t0,3),'sim_s':sim_s()},default=str,ensure_ascii=False)+'\n')
+                except Exception:pass
 
     @contextmanager
     def lazy_publish(self):

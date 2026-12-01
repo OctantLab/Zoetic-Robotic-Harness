@@ -570,8 +570,8 @@ def render(record, stats):
 
     counts = Counter(e["kind"] for e in record["events"])
     interface_check = stats.get("self_assessment_scope") == "interface_check"
-    assessment = "模型自评接口检查通过" if interface_check else "模型自评达成"
-    physical = "宿主核实的完整任务物理结果" if interface_check else "宿主核实的物理完成情况"
+    assessment = "模型自评接口检查通过（AI 自评参考，非人类评分）" if interface_check else "模型自评达成（AI 自评参考，非人类评分）"
+    physical = "宿主程序核实的完整任务物理结果（AI／程序参考判定，非人类评分）" if interface_check else "宿主程序核实的物理完成情况（AI／程序参考判定，非人类评分）"
     lines = [
         "# 任务运行报告",
         "",
@@ -579,10 +579,12 @@ def render(record, stats):
         "",
         "M11 宿主私有评估与诊断、M14 回放与报告。",
         "",
+        "说明：本报告中的自评、奖励与核验结果均为 AI／自动程序参考判定（非真实人类根据录像判定的分数），最终评估以人类审看录像为准。",
+        "",
         *([f"结束方式 {terms[r['termination']]}。本场宿主逐颗记录抓取与释放，见第五节。"]
           if stats.get("egg_events_only") else [
         f"结束方式 {terms[r['termination']]}。{assessment} {show(r['self_report_met'])}。{physical} {show(r['physical_goal_met'])}。",
-        f"原版奖励 {show(r['original_reward'])}。去掉手臂回原位条件 {show(r['without_arms_home_met'])}。在原版时限内达成 {show(r['within_original_limit'])}。",]),
+        f"原版奖励（AI／程序参考分数，非人类评分） {show(r['original_reward'])}。去掉手臂回原位条件（程序参考判定） {show(r['without_arms_home_met'])}。在原版时限内达成（程序参考判定） {show(r['within_original_limit'])}。",]),
         "",
         "## 二、任务配置",
         "",
@@ -630,7 +632,7 @@ def render(record, stats):
         and r["self_report_met"] is not None
         and r["self_report_met"] != r["physical_goal_met"]
     ):
-        lines.append("模型自评与宿主物理核验不一致，分别使用第一节的两项读数。")
+        lines.append("模型自评与宿主物理核验不一致，以上均为 AI／自动程序参考判定（非人类评分），分别使用第一节的两项读数并结合录像人工复核。")
     lines += [
         "",
         "## 六、媒体与数据完整性",

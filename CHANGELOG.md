@@ -1,5 +1,13 @@
 # 排演场 (Rehearsal Stage / Zoetic) harness — changelog
 
+## ZRH v0.6.1 工作区修订 · 2026-12-01 动作回执 100% 归属兜底、`--clean` 标定开关与参考评分标注
+
+- **M05 工具层、M06 执行通道、M13 审计与存储**（`robodojo_generic/formal_execution.py`、`formal_tools.py`、`program_tools.py`、`formal_worker.py`、`composite_tools.py`、`collection_run.py`）：
+  - 在 `ActionChannel` 增加嵌套调用作用域跟踪（`track_invocation`），在宿主侧自动将每次顶层工具调用及 `run_program` 子调用期间通道实际签发的全部 `action_id` 写入 `private-tool-lineage.json` 与 `program-runs/<pid>/record.json`；`collection_run.action_origins()` 合并读取宿主归属账本与公开回执，从通道根源消除多窗口 `recover_pose`、`clear_way_home` 绕障与降级重试丢弃中间 `action_id` 的问题（不改动 **ZRH v0.6.1** 原子模式的任何动作与对模返回内容）。
+  - 在仅旧组合模式使用的 `Composite.carry_to`、`Composite.place_and_release` 与 `run_end_turn` 补齐缺失的 `stages` 记录。
+- **M02 模型接入**（`robodojo_generic/formal_cli.py`）：默认模式保持 `robots/b601.json` 的 `calibration_notes` 不变；开启 `--clean`（无操作建议模式）时将其关闭。
+- **M11 宿主私有评估与诊断、M14 回放与报告**（`robodojo_generic/collection_v1.py`，与 **ZRH v2.0.0** `zoetic/collection_v1.py` 逐字节同步）：保留全部实测数值与参考判定，并在中文《任务运行报告》中显式标明评分与核验结论均为“AI／自动程序参考判定（非真实人类根据录像判定的分数）”。
+
 ## ZRH v0.6.1 工作区修订 · 2026-11-30 装蛋托接触采集与复核
 
 - M10 仿真后端修复 B601 装蛋托的 CUDA 关节限位与坐标读回，CPU 与 CUDA 使用相同的蛋壳、托体、指片修正配置。

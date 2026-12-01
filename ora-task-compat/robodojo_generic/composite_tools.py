@@ -593,7 +593,7 @@ class Composite(PrimitiveDispatch):
                   'orientation_change_deg': quat_angle_deg(pose_start[3:], pose_end[3:]),
                   'orientation_change_deg_source': EE_READING + ', orientation at the start against orientation at the end'}
         if failed is not None: merged['stop_reason'] = str(failed.get('failure_code') or failed.get('execution_status'))
-        return {'arm': arm, 'reached': ok, 'remaining_m': m(left), 'remaining_m_source': EE_READING + ' at the end, distance to position_m',
+        return {'arm': arm, 'stages': stages, 'reached': ok, 'remaining_m': m(left), 'remaining_m_source': EE_READING + ' at the end, distance to position_m',
                 'start_m': [m(x) for x in start], 'end_m': [m(x) for x in end], **merged,
                 'finger_qpos_m': [float(x) for x in self.ee(arm).get('gripper_finger_qpos', [])],
                 'finger_sum_m': self.finger_sum(arm), 'finger_sum_m_source': FINGER_READING,
@@ -741,16 +741,17 @@ class Composite(PrimitiveDispatch):
                 st = self.stage(stages, 'descend', 'move_pose', {'targets': {arm: {'position_mode': 'absolute',
                                 'position_m': [float(ctrl[0]), float(ctrl[1]), round(float(nz), 5)], 'orientation_mode': 'hold_current',
                                 'interaction': 'contact_approach' if fine else 'precision'}}})
+                descend_stage = stages[-1]
                 drop = lost()
                 if drop: return lost_abort('descent', drop)
                 if st['execution_status'] in OK:
                     if not fine: continue
-                    self.raw('wait_ticks', {'ticks': settle})
+                    self.stage(stages, 'settle', 'wait_ticks', {'ticks': settle})
                     lag = self.ee(arm)['pose_xyz_xyzw'][2] - nz
                     if lag > lag_limit:
-                        self.raw('wait_ticks', {'ticks': settle})
+                        self.stage(stages, 'settle', 'wait_ticks', {'ticks': settle})
                         lag = self.ee(arm)['pose_xyz_xyzw'][2] - nz
-                    stages[-1]['settled_lag_m'] = m(lag)
+                    descend_stage['settled_lag_m'] = m(lag)
                     if lag > lag_limit: stop = 'contact_measured_lag'; break
                 elif 'stall' in str(st['failure_code']) or 'contact' in str(st['failure_code']):
                     if 'stall' in str(st['failure_code']):
@@ -861,7 +862,7 @@ def run_end_turn(tools, a, *, raw_fn=None, stage_fn=None):
         while used < max_ticks:
             if not queue() and (started or used >= 60): break
             n = min(20, max_ticks - used)
-            raw_call('wait_ticks', {'ticks': n}); used += n
+            _stage('wait', 'wait_ticks', {'ticks': n}); used += n
             started = started or turns() > t0
     if getattr(tools, '_lazy_publish_depth', 0) == 1 and getattr(tools, '_lazy_dirty', False) and hasattr(tools, '_flush_lazy_publish'):
         tools._flush_lazy_publish()
