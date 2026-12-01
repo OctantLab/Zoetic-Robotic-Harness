@@ -132,3 +132,24 @@ def test_smoke_requires_one_camera_set_and_a_connected_action(tmp_path):
     r.events[feedback]["action_id"] = "a1"
     r.events[obs]["parent_ids"] = [r.start_event]
     assert not c.smoke_action_chain(record)
+
+
+def test_egg_event_scope_seals_only_grasp_and_release(tmp_path):
+    from egg_events_only import empty_events, summarize, write_audit
+    version = c.VERSIONS[0]
+    run, config = fixture(tmp_path, version, "smoke")
+    c.start(run, tmp_path, version=version, mode="smoke", commit="b"*40, clean=True)
+    rec = c.Record(run, config)
+    config["launch_config_ref"] = rec.ref("config.json")
+    rec.result["termination"] = "model_finished"
+    events = empty_events()
+    events["target0"]["grasp"].update(verified=True, source_steps=[22])
+    write_audit(run, events)
+    summarize(rec, run)
+    rec.write(tmp_path)
+    stats = c.read(run / "collection-summary.json")
+    assert stats["egg_events_only"] and stats["egg_events"] == events
+    text = (run / c.REPORT).read_text()
+    assert "抓取有实证 1/4 颗" in text and "释放有实证 0/4 颗" in text
+    assert "target0 抓取源步 22，释放未知" in text
+    assert "原版奖励" not in text and "物理完成情况" not in text

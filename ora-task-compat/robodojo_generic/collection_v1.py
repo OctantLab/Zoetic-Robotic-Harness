@@ -411,6 +411,8 @@ class Record:
             "within_original_limit",
             "without_arms_home_met",
         ):
+            if self.stats.get("egg_events_only") and k != "self_report_met":
+                continue
             if self.result[k] is None:
                 self.gap(k, "本次运行没有形成可独立核验的对应读数")
         if any(e["wall_s"] is None or e["sim_s"] is None for e in self.events.values()):
@@ -577,8 +579,10 @@ def render(record, stats):
         "",
         "M11 宿主私有评估与诊断、M14 回放与报告。",
         "",
+        *([f"结束方式 {terms[r['termination']]}。本场宿主逐颗记录抓取与释放，见第五节。"]
+          if stats.get("egg_events_only") else [
         f"结束方式 {terms[r['termination']]}。{assessment} {show(r['self_report_met'])}。{physical} {show(r['physical_goal_met'])}。",
-        f"原版奖励 {show(r['original_reward'])}。去掉手臂回原位条件 {show(r['without_arms_home_met'])}。在原版时限内达成 {show(r['within_original_limit'])}。",
+        f"原版奖励 {show(r['original_reward'])}。去掉手臂回原位条件 {show(r['without_arms_home_met'])}。在原版时限内达成 {show(r['within_original_limit'])}。",]),
         "",
         "## 二、任务配置",
         "",

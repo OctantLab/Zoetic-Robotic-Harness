@@ -58,10 +58,16 @@ def main():
         session=make_session(json.loads((run/'config.json').read_text()),run);session.start()
         # T2 backend, forwarding only; attached before any harness object exists (steps 2-3 read time/budget/robot state through it). Host face stays here.
         import backend_isaac;_policy_backend,_host_backend=backend_isaac.attach(session,run,args.mode)
-        guard=_host_backend.start_scoring();recorder=Recorder(run,session,_host_backend)
+        guard=None if session.config.get("egg_events_only") else _host_backend.start_scoring();recorder=Recorder(run,session,_host_backend)
         from common_task_archive import capture_scene
         capture_scene(run,session)
-        if session.config.get('task') == 'fill_egg_holder' and robot_id == 'b601' and session.config.get('contact_diagnostics', True):
+        if session.config.get('egg_events_only'):
+            from egg_event_archive import prepare
+            try:
+                prepare(run, session)
+            except Exception:
+                save(run/'private-egg-events/setup-error.json', {'error': traceback.format_exc()})
+        elif session.config.get('task') == 'fill_egg_holder' and robot_id == 'b601' and session.config.get('contact_diagnostics', True):
             try:
                 from egg_audit import LiveEggAudit
                 egg_audit = LiveEggAudit(run, session, _host_backend, lambda: recorder.active)
@@ -251,7 +257,7 @@ def main():
                 report['skill_execution_validated']=any(s.get('dispatched_stage_actions',0)>0 and s.get('status') in ('completed','aborted','stopped') for s in skill_receipts)
                 report['passed']=report['passed'] and report['model_tools_passed'] and report['stale_grasp_refused'] and report['skill_execution_validated']
         recorder.flush()  # the scorer reads the final object/hand samples from the active gzip writer
-        report['offline_evaluation']=guard.finish()
+        report['offline_evaluation']=guard.finish() if guard is not None else {}
         report['source_unchanged']=fingerprint(robot_id)==initial_fingerprint
         report['passed']=report['passed'] and report['source_unchanged'] and not denied
         # v0.4.20: "passed" is about this harness run (it started, the model was called, the stop reason is an expected one,
@@ -303,6 +309,9 @@ def main():
                 report['passed'] = False
                 report['diagnostics_close_error'] = traceback.format_exc()[-1500:]
                 traceback.print_exc()
+            if session.config.get('egg_events_only'):
+                from egg_event_archive import finish
+                finish(run, session.config)
             if egg_audit:
                 try:
                     egg_audit.publish(final=True)

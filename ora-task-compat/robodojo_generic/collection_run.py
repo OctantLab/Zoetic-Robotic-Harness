@@ -293,7 +293,7 @@ def finish(run, mount, code=None):
     evaluation_refs = []
     if offline:
         evaluation_refs.append(rec.ref("private-offline-evaluation.json"))
-    egg = _json(run, "private-egg-audit/audit.json")
+    egg = {} if cfg.get("egg_events_only") else _json(run, "private-egg-audit/audit.json")
     if egg:
         if not egg.get("final"):
             rec.gap("egg_audit_final", "检测器尚未签发最终逐蛋核验", hold=True)
@@ -411,4 +411,7 @@ def finish(run, mount, code=None):
         sim_s=(trial.get("final_source_clock") or {}).get("simulation_seconds"),
         wall_s=time.time() - ticket["started_unix_s"],
     )
+    if cfg.get("egg_events_only"):
+        from egg_events_only import summarize
+        summarize(rec, run)
     return rec.write(mount, stop_unix=time.time())

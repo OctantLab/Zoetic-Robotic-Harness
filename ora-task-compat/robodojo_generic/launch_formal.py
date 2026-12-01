@@ -57,6 +57,7 @@ def main():
     p.add_argument('--table-plane',choices=('declared','depth_estimate'),default='declared',help='v0.4.9, runs without scene truth: table top for the line executor\'s dip rule. declared = cell constant in workstation.py; depth_estimate = largest horizontal plane in the first head depth image (falls back to declared when the estimate is refused). The planner table slab always uses the declared constant')
     p.add_argument('--egg-anomaly-review', action=argparse.BooleanOptionalAction, default=None,
                    help='host-only independent CLI review of egg anomalies (default on for formal egg runs)')
+    p.add_argument('--egg-events-only', action='store_true', help='host-only per-egg grasp and release events')
     p.add_argument('--egg-noise-calibration', type=Path, help='host-only unloaded/loaded bench receipt for the egg contact audit')
     p.add_argument('--no-contact-diagnostics', action='store_true', help='host only: disable contact reports and contact-force views; the private record marks this missing')
     p.add_argument('--private-marker-test',action='store_true',help='v0.4.9 host check (modes without a policy model): tag every row of the private contact, drive, layout, physics and scoring channels with a unique marker and fail the run if it shows up in any tool result or under public/, action-results/, receipts/')
@@ -87,6 +88,8 @@ def main():
     p.add_argument('--mechanism',type=Path)
     p.add_argument('--models-proof',type=Path)
     args=p.parse_args()
+    if args.egg_events_only and (args.task != 'fill_egg_holder' or args.mode not in ('formal', 'smoke') or args.egg_anomaly_review or args.egg_noise_calibration):
+        p.error('--egg-events-only requires formal/smoke fill_egg_holder without anomaly review or calibration')
     if args.mode=='calibration':
         # v0.4.32 (Codex review F07): a plan name that does not exist is refused before storage is touched or a run folder is
         # made (names read from the source text, so the launcher does not import the bench).
@@ -166,6 +169,9 @@ def main():
     if args.private_marker_test and args.mode not in ('acceptance','v2check','calibration','mechanism'):raise ValueError('--private-marker-test is for host modes without a policy model')
     config['private_marker_test']=bool(args.private_marker_test)
     config['egg_anomaly_review'] = args.egg_anomaly_review if args.egg_anomaly_review is not None else args.mode == 'formal' and args.task == 'fill_egg_holder'
+    if args.egg_events_only:
+        config['egg_events_only'] = True
+        config['egg_anomaly_review'] = False
     if args.egg_noise_calibration:
         from isaac_storage import atomic_write_bytes
         from egg_audit import calibration_path
