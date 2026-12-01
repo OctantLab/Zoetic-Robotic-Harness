@@ -346,6 +346,9 @@ def make_session(config,output_root):
                             retries.append({'attempt':attempt+1,'physics_step':before,'error':str(exc)})
                     raise RuntimeError('Reset RGB-D buffers remained empty after 12 read-only attempts')
                 manager.get_obs=ready_observe
+            if task == 'pour_liquid_into_cup':
+                from fluid_readback import instrument_native_settle
+                instrument_native_settle(self.environment, self.output_root)
             try:result=super()._reset_environment(*args,**kwargs)
             finally:
                 if count:manager.get_obs=original_observe

@@ -78,6 +78,9 @@ def _local_particles(session):
 
 def remember_particle_start(session):
     """Host private. Capture actual local positions after the original stability gate."""
+    from fluid_readback import capture
+    capture(session.environment, session.output_root, "initial")
+    session._liquid_start_step = int(session.environment.sim.sim.current_time_step_index)
     try:
         session._liquid_start_points = _local_particles(session).copy()
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -88,6 +91,13 @@ def particle_input_status(session):
     import carb
     import numpy as np
     direct = bool(carb.settings.get_settings().get('/physics/suppressReadback'))
+    from fluid_readback import capture
+    capture(session.environment, session.output_root, "final")
+    initial_step = getattr(session, '_liquid_start_step', None)
+    final_step = int(session.environment.sim.sim.current_time_step_index)
+    if initial_step is None or final_step <= initial_step:
+        return dict(available=False, code='distinct_source_steps_unavailable',
+                    initial_step=initial_step, final_step=final_step)
     initial = getattr(session, '_liquid_start_points', None)
     try:
         final = _local_particles(session)

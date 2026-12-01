@@ -9,7 +9,10 @@ import numpy as np
 TASKS = {
     "press_by_number", "classify_objects", "insert_tubes", "hang_mugs",
     "sweep_blocks", "match_and_pick_from_conveyor",
+    "play_stacking_toy", "stack_bowls", "plug_in_charger", "fill_pen_holder",
+    "arrange_largest_number", "organize_table", "play_Xylophone", "pour_liquid_into_cup",
 }
+MESH_TASKS = TASKS - {"press_by_number", "match_and_pick_from_conveyor"}
 BUTTONS = ("button0", "button1", "button2")
 TRAVEL_FIELDS = ("position_m", "lower_m", "upper_m")
 TRAVEL_COLUMNS = [f"{label}:press:{key}" for label in BUTTONS for key in TRAVEL_FIELDS]
@@ -223,7 +226,7 @@ def capture_scene(run, env, task, clock, stage, mesh_fn, fixed_fn, robots, *, bu
                     row["fixed_world_pose"] = {"position_m": p[:3], "orientation_wxyz": [p[6], *p[3:6]]}
                 except READ_ERRORS as exc:
                     row["missing"]["fixed_world_pose"] = str(exc)
-            if task in {"classify_objects", "insert_tubes", "hang_mugs", "sweep_blocks"}:
+            if task in MESH_TASKS and str(kind).lower() != "fluid":
                 try:
                     tris = np.asarray(mesh_fn(stage, path), dtype=float)
                     if tris.ndim != 3 or tris.shape[1:] != (3, 3) or not len(tris) or not np.isfinite(tris).all():
