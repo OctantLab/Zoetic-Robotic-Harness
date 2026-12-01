@@ -609,6 +609,7 @@ def execute_run(
         if backend_factory is None and driver_factory is None:
             from zoetic.collection_v1 import start, VERSIONS
             collection_ticket = start(run_dir, DATA_MOUNT, version=VERSIONS[1], mode=cfg.mode,
+                                      direct_scene_start=(cfg.mode == "formal"),
                                       commit=db.get_meta("git_commit"), clean=db.get_meta("source_clean"))
         if backend_factory is None:
             db.set_meta("robot_public_design", stage_robot(cfg.robot, run_dir / "public/robot"))

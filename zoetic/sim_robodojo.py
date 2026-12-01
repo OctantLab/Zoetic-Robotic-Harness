@@ -1190,6 +1190,21 @@ def create_sim_session(config: RunConfig, run_dir: Path, db: RunDB) -> tuple[Rob
         raise
 
 
+def _startup_settle(cfg: RunConfig, env: Any, db: RunDB) -> dict[str, Any]:
+    if cfg.direct_start:
+        # TaskEnv.reset and apply_saved_poses already loaded the scene and sensors.
+        # The optional stability loop belongs to upstream EvalEnv, which we do not use.
+        diag = {
+            "status": "skipped", "policy": "direct", "passed": None, "steps": 0,
+            "native_layout_stability": "skipped",
+            "source_physics_step": int(env.sim.sim.current_time_step_index),
+        }
+        db.set_meta("settle_diagnostic", diag)
+        return diag
+    return run_settle_precheck(env, steps=500, task=cfg.task, eval_seed=cfg.eval_seed,
+                               layout_id=cfg.layout_id, db=db)
+
+
 def _init_live_session(
     *, cfg: RunConfig, run_dir: Path, db: RunDB, app: Any, rt_dir: Path, raw: RawContacts,
     privacy_file: Path, vk_binding: dict[str, Any], vk_paths: Mapping[str, Path],
@@ -1298,10 +1313,7 @@ def _init_live_session(
     env.scene_manager.create_scene_object = create_with_task_contact_report
 
     env.scene_manager.layout_manager.set_saved_layout(0, env.seed_manager.get_seed_scene_info(cfg.layout_id))
-    if cfg.egg_events_only:
-        from .egg_events_only import initialization_steps
-        env.scene_manager.layout_manager.check_layout_stability = initialization_steps
-    if cfg.task == "pour_liquid_into_cup":
+    if not cfg.direct_start and cfg.task == "pour_liquid_into_cup":
         from .fluid_readback import instrument_native_settle
         instrument_native_settle(env, run_dir)
     env.reset(seed=[cfg.layout_id])
@@ -1320,7 +1332,7 @@ def _init_live_session(
     env._original_step_lim = int(env.step_lim)
     if cfg.task_time_limit_ticks is not None:
         env.step_lim = int(cfg.task_time_limit_ticks)
-    if cfg.task == "play_tic_tac_toe":
+    if not cfg.direct_start and cfg.task == "play_tic_tac_toe":
         _check_tic_tac_toe_opponent(env)
 
     # Set up camera clock annotators, single-env readback, texture wait, and in-memory wrist mount sync.
@@ -1611,20 +1623,16 @@ def _init_live_session(
 
     env.sim_step = _instrumented_sim_step
 
-    if cfg.egg_events_only:
-        for _ in range(500):
-            env.sim_step(render=False)
-        settle_diag = {"scope": "initial physics advance only", "steps": 500, "passed": None}
-    else:
-        settle_diag = run_settle_precheck(env, steps=500, task=cfg.task, eval_seed=cfg.eval_seed, layout_id=cfg.layout_id, db=db)
+    settle_diag = _startup_settle(cfg, env, db)
     if cfg.mode == "acceptance" and startup_contact_fixture(cfg.task, cfg.eval_seed, cfg.layout_id, cfg.robot, cfg.physics_device):
         db.set_meta("task_contact_precheck", check_startup_contacts(*ring.tail()))
     action_phase = 1
     if cfg.task == "pour_liquid_into_cup":
         from .fluid_readback import capture
         capture(env, run_dir, "initial")
-    if not cfg.egg_events_only and cfg.mode != "settle_check" and settle_diag["passed"] is not True:
-        raise RuntimeError(f"Settle precheck unverified for {(cfg.task, cfg.eval_seed, cfg.layout_id)}: unstable={settle_diag['unstable_labels']}, missing={settle_diag['missing_pose_samples']}")
+    if cfg.mode == "acceptance" and settle_diag["passed"] is not True:
+        raise RuntimeError(f"Settle precheck unverified for {(cfg.task, cfg.eval_seed, cfg.layout_id)}: "
+                           f"unstable={settle_diag['unstable_labels']}, missing={settle_diag['missing_pose_samples']}")
 
     if cfg.task in TASKS:
         from .egg_geometry import _fixed_basket, visible_mesh

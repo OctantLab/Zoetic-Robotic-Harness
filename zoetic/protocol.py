@@ -65,6 +65,10 @@ class RunConfig:
 
     qualification_proof: str | None = None
 
+    @property
+    def direct_start(self) -> bool:
+        return self.mode in ("formal", "smoke")
+
     def validated(self) -> "RunConfig":
         """Validate invariants and apply explicit user-mandated rules."""
         if self.mode not in ("formal", "smoke", "qualification", "acceptance", "settle_check"):

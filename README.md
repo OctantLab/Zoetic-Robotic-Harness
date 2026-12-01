@@ -19,6 +19,7 @@ Zoetic 在设计理念上源自 ORA（`hao-ai-lab/ORA`，UCSD Hao AI Lab，Apach
 4. **策略驱动与提示构建 (`zoetic/agent_host.py`, `zoetic/prompts.py`)**
    - `codex_cli` 与 `local_http` 策略驱动封装，统计模型思考耗时 `model_own_s`、记录 `一次单一请求` Token，且绝不向模型泄露宿主思考计时。
 5. **运行管理与队列调度 (`zoetic/runner.py`)**
+   - M10 仿真后端在 `formal` 和 `smoke` 模式直接启动。原生场景、机器人、相机初始化完成后进入模型任务，额外稳定检查记为 `skipped`（0 步）。只有显式选择 `settle_check` 或 `acceptance` 才执行 500 步稳定性诊断。
    - `execute_run` 支持 `settle_check`、`acceptance`（无模型自动验收）、`smoke`、`formal` 四种模式，按序执行每条工具调用（不设隐含 `interrupt_round` 阈值强砍调用），每轮自动写入八项去坐标经验记录。
    - `run_pairwise_queue` 先过 `verify_pairwise_suite` 强锁校验，并在子进程进入 `running` 状态后立即放行下一路（零硬编码 `sleep(90)`）。
 6. **四维报告、回放与 CLI (`zoetic/viewer.py`, `zoetic/__main__.py`)**
