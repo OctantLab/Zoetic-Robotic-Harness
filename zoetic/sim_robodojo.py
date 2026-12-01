@@ -807,7 +807,8 @@ class SimRobodojoBackend:
             cm.prev_control[0] = resolved
             self._env.step(meta_control_list=cmds)
             self._env.sim_step(render=False)
-        self._env.reward_manager.step(env_idx_list=[0])
+        if not self._cfg.egg_events_only:
+            self._env.reward_manager.step(env_idx_list=[0])
         if getattr(self._env, "interact", False) and hasattr(self._env, "query_support_arm_traj"):
             self._env.query_support_arm_traj(env_idx=0)
             if hasattr(self._env, "check_support_arm_stable"):
@@ -1078,6 +1079,16 @@ class RobodojoSimInspector:
                             omni.usd.get_context().get_stage(), collect_scene_visible_meshes(self._env))
 
     def evaluate_four_way(self, *, model_declared_finished: bool, model_final_self_check: dict[str, Any] | None = None) -> EvalReadout:
+        if self._cfg.egg_events_only:
+            from .egg_event_archive import finish
+            finish(self._backend._run_dir, self._backend._ring, self._backend._raw_contacts)
+            return EvalReadout(
+                original_reward=None, original_score=None, met_within_original_tick_limit=None,
+                original_ticks_used=int(self._env.take_action_cnt[0]), original_ticks_limit=self._env._original_step_lim,
+                unmet_original_conditions=[], without_arms_home_passed=None, arms_home_was_only_blocker=None,
+                without_arms_home_unmet=[], physical_verification_passed=None, max_mesh_penetration_mm=None,
+                open_gripper_support_ratio=None, physical_findings=[], model_declared_finished=model_declared_finished,
+                model_final_self_check=model_final_self_check, self_check_matches_physical=None)
         return self._eval.evaluate(model_declared_finished=model_declared_finished, model_final_self_check=model_final_self_check, run_mode=self._cfg.mode)
 
     def flush_recordings(self) -> dict[str, Any]:
@@ -1284,6 +1295,9 @@ def _init_live_session(
     env.scene_manager.create_scene_object = create_with_task_contact_report
 
     env.scene_manager.layout_manager.set_saved_layout(0, env.seed_manager.get_seed_scene_info(cfg.layout_id))
+    if cfg.egg_events_only:
+        from .egg_events_only import initialization_steps
+        env.scene_manager.layout_manager.check_layout_stability = initialization_steps
     env.reset(seed=[cfg.layout_id])
     env.scene_manager.apply_saved_poses(env_idx_list=[0])
     env.robot_manager.set_origin_endpose()
@@ -1293,9 +1307,10 @@ def _init_live_session(
         parser = env.reward_manager.func_parser
         parser.layout_manager = HostLayoutPoses(parser.layout_manager)
     env.reward_manager.init_state()
-    env.run_reward()
-    if hasattr(env, "get_score"):
-        env.get_score()
+    if not cfg.egg_events_only:
+        env.run_reward()
+        if hasattr(env, "get_score"):
+            env.get_score()
     env._original_step_lim = int(env.step_lim)
     if cfg.task_time_limit_ticks is not None:
         env.step_lim = int(cfg.task_time_limit_ticks)
@@ -1482,9 +1497,15 @@ def _init_live_session(
     callback_cols = ["callback_"+c for c in tracker.columns]
     extra_columns = ["action_phase", *orientation_keys, *tcp_keys, *tracker.columns,
                      "direct_buffer_available", *callback_cols]
+    if cfg.egg_events_only:
+        extra_columns.extend(arm + "_mean_opening" for arm in ARMS)
     ring = PhysicsRingBuffer(db, obj_labels, extra_columns=extra_columns)
     egg_recorder = None
-    if cfg.task == 'fill_egg_holder':
+    if cfg.egg_events_only:
+        from .egg_event_archive import prepare
+        records = [r for g in lm.object_records_by_type.values() for r in g.layout_records_by_env[0]]
+        prepare(run_dir, stage, records)
+    elif cfg.task == 'fill_egg_holder':
         from .egg_physics import EggRecorder
         egg_recorder = EggRecorder(run_dir, stage, SimulationManager.get_physics_sim_view(),
                                    [r for g in lm.object_records_by_type.values() for r in g.layout_records_by_env[0]],
@@ -1530,14 +1551,18 @@ def _init_live_session(
                 raw.append({"channel":"direct", "source_step":None, "delivery_step":None,
                             "read_step":step_idx, "previous_step":before_step, "action_phase":action_phase,
                             "available":False, "missing_reason":direct_error, "headers":[]})
-        opens, tcp = [], []
+        opens, tcp, mean_openings = [], [], []
         for arm in ARMS:
             try:
                 robot = robots[arm]
                 fingers = _to_np(env.robot_manager.get_end_effector_real_val(robot, env_idx_list=[0])[0]).reshape(-1)
-                opens.append(min(_gripper_norm(robot,float(val)) for val in fingers[:2]))
+                finger_openings = [_gripper_norm(robot, float(val)) for val in fingers[:2]]
+                opens.append(min(finger_openings))
+                if cfg.egg_events_only:
+                    mean_openings.append(float(np.mean(finger_openings)) if len(finger_openings) == 2 else np.nan)
             except Exception:
                 opens.append(np.nan)
+                mean_openings.append(np.nan)
             try:
                 # Both TCPs and object roots are measured relative to the environment origin.
                 pt = _to_np(env.robot_manager.get_real_endpose(robots[arm], env_idx_list=[0], is_relative=True)[0]).reshape(7)[:3]
@@ -1568,18 +1593,23 @@ def _init_live_session(
         # Primary delivery clocks are actual callback stamps, independent of the direct read.
         if direct_ok:
             measured[:2] = callback_values[:2]
-        ring.append([*row,*tcp,*measured,float(direct_ok),*callback_values])
+        ring.append([*row,*tcp,*measured,float(direct_ok),*callback_values, *(mean_openings if cfg.egg_events_only else [])])
         if egg_recorder is not None:
             egg_recorder.sample(step_idx, action_phase, lambda: int(env.sim.sim.current_time_step_index))
         return res
 
     env.sim_step = _instrumented_sim_step
 
-    settle_diag = run_settle_precheck(env, steps=500, task=cfg.task, eval_seed=cfg.eval_seed, layout_id=cfg.layout_id, db=db)
+    if cfg.egg_events_only:
+        for _ in range(500):
+            env.sim_step(render=False)
+        settle_diag = {"scope": "initial physics advance only", "steps": 500, "passed": None}
+    else:
+        settle_diag = run_settle_precheck(env, steps=500, task=cfg.task, eval_seed=cfg.eval_seed, layout_id=cfg.layout_id, db=db)
     if cfg.mode == "acceptance" and startup_contact_fixture(cfg.task, cfg.eval_seed, cfg.layout_id, cfg.robot, cfg.physics_device):
         db.set_meta("task_contact_precheck", check_startup_contacts(*ring.tail()))
     action_phase = 1
-    if cfg.mode != "settle_check" and settle_diag["passed"] is not True:
+    if not cfg.egg_events_only and cfg.mode != "settle_check" and settle_diag["passed"] is not True:
         raise RuntimeError(f"Settle precheck unverified for {(cfg.task, cfg.eval_seed, cfg.layout_id)}: unstable={settle_diag['unstable_labels']}, missing={settle_diag['missing_pose_samples']}")
 
     res_map = {cam: tuple(map(int, env.capture_manager.tiled_cameras[env.camera_manager.camera_names[0].index(src)].camera_resolution)) for cam, src in CAMERAS}
@@ -1593,7 +1623,7 @@ def _init_live_session(
             "sampling":"250 Hz; native post-single-step buffer and callback aggregates recorded separately",
         })
         return ring.recorded()
-    evaluator = FourWayEvaluator(env, original_tick_limit=env._original_step_lim, ring_tail_fn=offline_recording)
+    evaluator = None if cfg.egg_events_only else FourWayEvaluator(env, original_tick_limit=env._original_step_lim, ring_tail_fn=offline_recording)
     from . import common_adapter
     if cfg.task in common_adapter.policy.TASKS:
         def common_evidence(rows, columns, meshes):
