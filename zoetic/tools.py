@@ -228,6 +228,9 @@ class ToolBox:
             "cameras": cam_records, "image_paths": image_paths, "proprioception": proprio,
         }
         write_json_atomic(obs_root / "packet.json", packet)
+        if self._obs_seq == 1 and (self.run_dir / "private-task-instruments/scene.json").is_file():
+            from .task_instruments import bind_observation
+            bind_observation(self.run_dir, clock.get("physics_step"), obs_id, packet)
         write_json_atomic(
             self.run_dir / "public/observations/latest.json",
             {

@@ -326,6 +326,8 @@ def finish(run, mount):
         rec.result["self_report_met"] = None
     physical = [source, common] if evaluation else []
     for pattern in (
+        "private-task-instruments/*.json",
+        "private-task-instruments/*.npz",
         "private-native-contacts/*.json",
         "private-native-contacts/*.gz",
         "private-native-contacts/*.jsonl",

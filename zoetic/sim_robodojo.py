@@ -1499,6 +1499,10 @@ def _init_live_session(
                      "direct_buffer_available", *callback_cols]
     if cfg.egg_events_only:
         extra_columns.extend(arm + "_mean_opening" for arm in ARMS)
+    from .task_instruments import TASKS, TRAVEL_COLUMNS, ButtonTravel, capture_scene as capture_task_scene
+    buttons = ButtonTravel(lm) if cfg.task == "press_by_number" else None
+    if buttons is not None:
+        extra_columns.extend(TRAVEL_COLUMNS)
     ring = PhysicsRingBuffer(db, obj_labels, extra_columns=extra_columns)
     egg_recorder = None
     if cfg.egg_events_only:
@@ -1593,7 +1597,8 @@ def _init_live_session(
         # Primary delivery clocks are actual callback stamps, independent of the direct read.
         if direct_ok:
             measured[:2] = callback_values[:2]
-        ring.append([*row,*tcp,*measured,float(direct_ok),*callback_values, *(mean_openings if cfg.egg_events_only else [])])
+        ring.append([*row,*tcp,*measured,float(direct_ok),*callback_values, *(mean_openings if cfg.egg_events_only else []),
+                     *(buttons.columns() if buttons is not None else [])])
         if egg_recorder is not None:
             egg_recorder.sample(step_idx, action_phase, lambda: int(env.sim.sim.current_time_step_index))
         return res
@@ -1612,6 +1617,10 @@ def _init_live_session(
     if not cfg.egg_events_only and cfg.mode != "settle_check" and settle_diag["passed"] is not True:
         raise RuntimeError(f"Settle precheck unverified for {(cfg.task, cfg.eval_seed, cfg.layout_id)}: unstable={settle_diag['unstable_labels']}, missing={settle_diag['missing_pose_samples']}")
 
+    if cfg.task in TASKS:
+        from .egg_geometry import _fixed_basket, visible_mesh
+        capture_task_scene(run_dir, env, cfg.task, lambda: int(env.sim.sim.current_time_step_index),
+                           stage, visible_mesh, _fixed_basket, robots, buttons=buttons)
     res_map = {cam: tuple(map(int, env.capture_manager.tiled_cameras[env.camera_manager.camera_names[0].index(src)].camera_resolution)) for cam, src in CAMERAS}
     video = VideoPipeManager(run_dir / "videos", res_map) if cfg.record_video else None
     def offline_recording():
