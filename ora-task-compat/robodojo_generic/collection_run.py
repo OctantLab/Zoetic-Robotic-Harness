@@ -163,7 +163,6 @@ def action_origins(run, history):
                     for sub, call in enumerate(record.get("calls", [])):
                         for aid in dict.fromkeys(_issued_action_ids(call)):
                             origins[aid].append((rnd, index, sub, str(program)))
-                            direct.pop(aid, None)
             for aid in direct:
                 origins[aid].append((rnd, index, None, str(hp)))
     return origins
@@ -284,7 +283,7 @@ def finish(run, mount, code=None):
     for aid, extras in actions.items():
         ambiguous = len(origins.get(aid, ())) > 1 or len(extras) > 1
         for item, path in extras:
-            _record_action(rec, item, path, item.get("round_index"), rec.start_event)
+            _record_action(rec, item, path, None, rec.start_event)
         rec.gap(aid, "动作编号对应多个调用或回执，归属未知" if ambiguous else "回执可核验，但没有同一工具调用的动作编号")
     trial = _json(run, "trial-report.json") or _json(run, "acceptance-report.json")
     offline = _json(run, "private-offline-evaluation.json")
