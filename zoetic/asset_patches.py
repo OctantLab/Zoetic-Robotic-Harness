@@ -420,6 +420,9 @@ def run_settle_precheck(
         for rec in getattr(grp, "layout_records_by_env", [[]])[0] if rec.get("label")
     }
 
+    if task_name == "match_and_pick_from_conveyor":
+        labels = list(dict.fromkeys([*labels, "target0", "target1", "other0", "other1", "other2"]))
+
     def _pose(lbl: str) -> tuple[np.ndarray, Rotation] | None:
         try:
             pos, quat = lm.get_instance_pose(env_idx=0, label=lbl)
@@ -433,8 +436,13 @@ def run_settle_precheck(
 
     initial = {lbl: p for lbl in labels if (p := _pose(lbl)) is not None}
     peaks = {lbl: {"max_disp_m": 0.0, "max_rot_deg": 0.0, "category": cats.get(lbl)} for lbl in initial}
+    # This task declares these five rigid payloads on the conveyor surface.
+    # The stock belt carries them along world +X at 0.1 m/s (250 physics Hz).
+    belt = {"target0", "target1", "other0", "other1", "other2"} if task_name == "match_and_pick_from_conveyor" else set()
+    for lbl in belt.intersection(peaks):
+        peaks[lbl].update(max_transport_error_m=0.0, max_cross_track_m=0.0, final_along_m=0.0)
     missing = {lbl: int(lbl not in initial) for lbl in labels}
-    for _ in range(int(steps)):
+    for tick in range(1, int(steps) + 1):
         env.sim_step(render=False)
         for lbl in labels:
             cur = _pose(lbl)
@@ -444,19 +452,26 @@ def run_settle_precheck(
             if lbl not in initial:
                 continue
             p0, r0 = initial[lbl]
+            if lbl in belt:
+                delta = cur[0] - p0
+                row = peaks[lbl]
+                row["max_transport_error_m"] = max(row["max_transport_error_m"], abs(float(delta[0]) - tick * 0.0004))
+                row["max_cross_track_m"] = max(row["max_cross_track_m"], float(np.linalg.norm(delta[1:])))
+                row["final_along_m"] = float(delta[0])
             peaks[lbl]["max_disp_m"] = max(peaks[lbl]["max_disp_m"], float(np.linalg.norm(cur[0] - p0)))
             peaks[lbl]["max_rot_deg"] = max(peaks[lbl]["max_rot_deg"], float(np.rad2deg((r0.inv() * cur[1]).magnitude())))
     failures = [
         lbl for lbl, row in peaks.items()
         if not (rolling_allowed and (cats.get(lbl) == "egg" or ("egg" in lbl.lower() and "holder" not in lbl.lower())))
-        and (row["max_disp_m"] > max_disp_m or row["max_rot_deg"] > max_rot_deg)
+        and ((max(row["max_transport_error_m"], row["max_cross_track_m"]) if lbl in belt else row["max_disp_m"]) > max_disp_m
+             or row["max_rot_deg"] > max_rot_deg)
     ]
     diag = {
         "task": task_name, "eval_seed": eval_seed, "layout_id": layout_id, "steps": int(steps),
         "rolling_allowed": rolling_allowed, "max_disp_limit_m": float(max_disp_m), "max_rot_limit_deg": float(max_rot_deg),
         "max_observed_disp_m": max((r["max_disp_m"] for r in peaks.values()), default=None),
         "max_observed_rot_deg": max((r["max_rot_deg"] for r in peaks.values()), default=None),
-        "unstable_labels": failures, "per_object": peaks, "missing_pose_samples": missing,
+        "expected_transport_labels": sorted(belt), "unstable_labels": failures, "per_object": peaks, "missing_pose_samples": missing,
         "expected_labels": labels, "samples_expected_per_label": int(steps) + 1,
         "passed": False if failures else (True if labels and steps > 0 and not any(missing.values()) else None),
     }
