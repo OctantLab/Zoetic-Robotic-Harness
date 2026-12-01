@@ -129,15 +129,21 @@ def _request(rec, rnd, st, num, items, parent):
     )
 
 
-def _action_ids(value):
-    if isinstance(value, dict):
-        if isinstance(value.get("action_id"), str):
-            yield value["action_id"]
-        for item in value.values():
-            yield from _action_ids(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _action_ids(item)
+def _issued_action_ids(entry):
+    """Only execution feedback and host-produced composite stages identify the issuing call."""
+    from tool_registry import GROUPS
+    name = entry.get("name")
+    result = entry.get("result")
+    if not isinstance(result, dict):
+        return
+    if GROUPS.get(name) == "motion" or name == "grasp_execute":
+        receipt = result.get("action_result")
+        if isinstance(receipt, dict) and isinstance(receipt.get("action_id"), str):
+            yield receipt["action_id"]
+    elif GROUPS.get(name) == "composite":
+        for stage in result.get("stages") or []:
+            if isinstance(stage, dict) and isinstance(stage.get("action_id"), str):
+                yield stage["action_id"]
 
 
 def action_origins(run, history):
@@ -148,14 +154,14 @@ def action_origins(run, history):
         frame = read(safe_file(run, hp))
         for index, entry in enumerate(frame.get("tool_results", [])):
             result = entry.get("result") or {}
-            direct = dict.fromkeys(_action_ids(result))
+            direct = dict.fromkeys(_issued_action_ids(entry))
             pid = result.get("program_id") if isinstance(result, dict) else None
             if entry.get("name") == "run_program" and isinstance(pid, str) and re.fullmatch(r"[0-9a-f]{12}", pid):
                 program = Path("program-runs") / pid / "record.json"
                 if (run / program).is_file():
                     record = read(safe_file(run, program))
                     for sub, call in enumerate(record.get("calls", [])):
-                        for aid in dict.fromkeys(_action_ids(call.get("result"))):
+                        for aid in dict.fromkeys(_issued_action_ids(call)):
                             origins[aid].append((rnd, index, sub, str(program)))
                             direct.pop(aid, None)
             for aid in direct:

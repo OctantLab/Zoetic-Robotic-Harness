@@ -161,17 +161,19 @@ def test_action_origins_match_exact_program_children_and_keep_ambiguity(tmp_path
     program = tmp_path / "program-runs/ab1234567890/record.json"
     program.parent.mkdir(parents=True)
     c.publish(program, {"calls": [
-        {"result": {"action_id": "alpha", "secondary": {"action_id": "alpha"}}},
-        {"result": {"action_id": "beta"}},
+        {"name": "move_pose", "result": {"action_result": {"action_id": "alpha"}}},
+        {"name": "grasp_and_verify", "result": {"stages": [{"action_id": "beta"}]}},
     ]})
     history = {}
     for rnd, entries in [(1, [{"name": "run_program", "result": {
-        "program_id": "ab1234567890", "action_id": "alpha"}}]),
-        (2, [{"name": "move_pose", "result": {"action_id": "beta"}}])]:
+        "program_id": "ab1234567890", "result": {"action_id": "caller-supplied"}}}]),
+        (2, [{"name": "move_pose", "result": {"action_result": {"action_id": "beta"}}},
+             {"name": "action_query", "result": {"action_result": {"action_id": "alpha"}}},
+             {"name": "observe", "result": {"packet": {"action_result": {"action_id": "alpha"}}}}])]:
         p = tmp_path / f"round-{rnd}.json"
         c.publish(p, {"tool_results": entries})
         history[rnd] = p
     origins = action_origins(tmp_path, history)
     assert origins["alpha"] == [(1, 0, 0, "program-runs/ab1234567890/record.json")]
     assert {row[:3] for row in origins["beta"]} == {(1, 0, 1), (2, 0, None)}
-    assert "missing" not in origins
+    assert "missing" not in origins and "caller-supplied" not in origins
