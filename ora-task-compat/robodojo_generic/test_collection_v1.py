@@ -153,3 +153,25 @@ def test_egg_event_scope_seals_only_grasp_and_release(tmp_path):
     assert "抓取有实证 1/4 颗" in text and "释放有实证 0/4 颗" in text
     assert "target0 抓取源步 22，释放未知" in text
     assert "原版奖励" not in text and "物理完成情况" not in text
+
+
+def test_action_origins_match_exact_program_children_and_keep_ambiguity(tmp_path):
+    from collection_run import action_origins
+
+    program = tmp_path / "program-runs/ab1234567890/record.json"
+    program.parent.mkdir(parents=True)
+    c.publish(program, {"calls": [
+        {"result": {"action_id": "alpha", "secondary": {"action_id": "alpha"}}},
+        {"result": {"action_id": "beta"}},
+    ]})
+    history = {}
+    for rnd, entries in [(1, [{"name": "run_program", "result": {
+        "program_id": "ab1234567890", "action_id": "alpha"}}]),
+        (2, [{"name": "move_pose", "result": {"action_id": "beta"}}])]:
+        p = tmp_path / f"round-{rnd}.json"
+        c.publish(p, {"tool_results": entries})
+        history[rnd] = p
+    origins = action_origins(tmp_path, history)
+    assert origins["alpha"] == [(1, 0, 0, "program-runs/ab1234567890/record.json")]
+    assert {row[:3] for row in origins["beta"]} == {(1, 0, 1), (2, 0, None)}
+    assert "missing" not in origins

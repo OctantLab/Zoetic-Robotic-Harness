@@ -140,6 +140,29 @@ def _action_ids(value):
             yield from _action_ids(item)
 
 
+def action_origins(run, history):
+    """Index exact IDs across rounds. Preserve distinct callers and nested call positions."""
+    origins = defaultdict(list)
+    for rnd, path in sorted(history.items()):
+        hp = path.relative_to(run)
+        frame = read(safe_file(run, hp))
+        for index, entry in enumerate(frame.get("tool_results", [])):
+            result = entry.get("result") or {}
+            direct = dict.fromkeys(_action_ids(result))
+            pid = result.get("program_id") if isinstance(result, dict) else None
+            if entry.get("name") == "run_program" and isinstance(pid, str) and re.fullmatch(r"[0-9a-f]{12}", pid):
+                program = Path("program-runs") / pid / "record.json"
+                if (run / program).is_file():
+                    record = read(safe_file(run, program))
+                    for sub, call in enumerate(record.get("calls", [])):
+                        for aid in dict.fromkeys(_action_ids(call.get("result"))):
+                            origins[aid].append((rnd, index, sub, str(program)))
+                            direct.pop(aid, None)
+            for aid in direct:
+                origins[aid].append((rnd, index, None, str(hp)))
+    return origins
+
+
 def _record_action(rec, item, path, rnd, parent, command_ref=None):
     aid = item["action_id"]
     refs = [rec.ref(path)]
@@ -197,9 +220,15 @@ def finish(run, mount, code=None):
     actions = defaultdict(list)
     for path in sorted((run / "receipts").glob("action-*.json")):
         item = read(safe_file(run, path.relative_to(run)))
-        actions[item.get("round_index")].append((item, path.relative_to(run)))
+        actions[item["action_id"]].append((item, path.relative_to(run)))
     attempts = _json(run, "model-attempts.json")
     history = {int(p.stem.split("-")[-1]): p for p in (run / "public/history").glob("round-[0-9]*.json")}
+    origins = action_origins(run, history)
+    links = defaultdict(list)
+    for aid, candidates in origins.items():
+        if len(candidates) == 1 and len(actions.get(aid, ())) == 1:
+            rnd, index, sub, source = candidates[0]
+            links[rnd, index].append((aid, source))
     expected = set(attempts.get("rounds_started", [])) | set(grouped) | set(history)
     previous = rec.start_event
     for rnd in sorted(expected):
@@ -219,20 +248,19 @@ def finish(run, mount, code=None):
         if call.is_file():
             ref = rec.ref(call.relative_to(run))
             parent = rec.event("self_assessment", "host_only", refs=[ref], parents=[parent], rnd=rnd)
-        remaining = {item["action_id"]: (item, path) for item, path in actions.pop(rnd, [])}
         if rnd in history:
             hp = history[rnd].relative_to(run)
             frame = read(safe_file(run, hp))
             href = rec.ref(hp)
-            for entry in frame.get("tool_results", []):
+            for index, entry in enumerate(frame.get("tool_results", [])):
                 command = rec.event("tool_call", "host_only", refs=[href], parents=[parent], rnd=rnd)
                 value = entry.get("result") or {}
                 action_linked = False
-                for aid in dict.fromkeys(_action_ids(value)):
-                    if aid in remaining:
-                        item, path = remaining.pop(aid)
-                        command = _record_action(rec, item, path, rnd, command, href)
-                        action_linked = True
+                feedback = []
+                for aid, source in links[rnd, index]:
+                    item, path = actions.pop(aid)[0]
+                    feedback.append(_record_action(rec, item, path, rnd, command, rec.ref(source)))
+                    action_linked = True
                 obs_id = (
                     (value.get("packet") or {}).get("observation_id")
                     if entry.get("name") == "observe" and isinstance(value, dict)
@@ -244,15 +272,14 @@ def finish(run, mount, code=None):
                 if observed and observed != obs:
                     rec.events[observed]["parent_ids"].append(command)
                 parent = rec.event(
-                    "tool_result", "host_only", refs=[href], parents=[command, observed], rnd=rnd
+                    "tool_result", "host_only", refs=[href], parents=[command, *feedback, observed], rnd=rnd
                 )
-        for item, path in remaining.values():
-            _record_action(rec, item, path, rnd, rec.start_event)
-            rec.gap(item["action_id"], "回执可核验，但没有同一工具调用的动作编号")
         previous = parent
-    for rnd, extras in actions.items():
+    for aid, extras in actions.items():
+        ambiguous = len(origins.get(aid, ())) > 1 or len(extras) > 1
         for item, path in extras:
-            _record_action(rec, item, path, rnd, rec.start_event)
+            _record_action(rec, item, path, item.get("round_index"), rec.start_event)
+        rec.gap(aid, "动作编号对应多个调用或回执，归属未知" if ambiguous else "回执可核验，但没有同一工具调用的动作编号")
     trial = _json(run, "trial-report.json") or _json(run, "acceptance-report.json")
     offline = _json(run, "private-offline-evaluation.json")
     reason = trial.get("termination")
