@@ -349,11 +349,19 @@ def test_launch_formal_defaults_reach_map_and_fail_closed_robot_design(tmp_path,
         code = launch_formal.main()
         return code, captured
 
-    # 1) Default formal -> skill_mode == 'atomic' (waive admission to isolate config check)
+    # The production parser checks a model and robot credential even for a direct start.
+    # This parser fixture supplies a test-only fingerprint in its own temporary directory.
+    monkeypatch.setattr(formal_cli, 'fingerprint', lambda robot: {'fixture-robot-design': 'fixture-digest'})
+    credential = tmp_path / 'parser-qualification.json'
+    credential.write_text(json.dumps({'passed': True, 'model': 'gpt-6.2-astra', 'robot_design': 'b601',
+                                      'fingerprint': formal_cli.fingerprint('b601')}))
+    # 1) Default formal -> skill_mode == 'atomic' and no standalone scene trial.
     r1 = tmp_path / 'r1'; r1.mkdir(parents=True)
-    code, cap = run_parse(['--mode', 'formal', '--task', 'stack_blocks', '--layout-id', '0', '--waive-admission', '--model-backends', 'disabled'], r1)
+    code, cap = run_parse(['--mode', 'formal', '--task', 'stack_blocks', '--layout-id', '0',
+                           '--qualification', str(credential), '--model-backends', 'disabled'], r1)
     assert code == 0
     assert cap['config.json']['skill_mode'] == 'atomic'
+    assert cap['config.json']['direct_scene_start'] is True
     assert cap['request.json']['skill_mode'] == 'atomic'
 
     # 2) Default acceptance -> skill_mode == 'legacy_composite' and reach_map_tool == True

@@ -31,7 +31,7 @@ def _acceptance_run(tmp_path, monkeypatch, finish):
         return finish(guard)
     guard.finish = guard_finish
     host = NS(start_scoring=lambda: guard, episode_limits=lambda: {'ticks_allowed': 40}, close_diagnostics=lambda: None,
-              flush_diagnostics=lambda: None)
+              flush_diagnostics=lambda: None, capture_initial_task_instruments=lambda run, observation: None)
     publisher = NS(public=run/'public', current={'observation_id': 'control'}, publish=lambda: None)
     monkeypatch.chdir(tmp_path); (tmp_path/'ORA').mkdir()
     monkeypatch.setattr(formal_worker, 'ROOT', tmp_path)       # main() changes into ROOT/'ORA'

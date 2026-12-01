@@ -70,7 +70,7 @@ def test_simulator_modules_are_imported_only_on_the_backend_side():
     hits = sorted(p.name for p in HERE.glob('*.py') if not p.name.startswith('test_')
                   and 'ora.environment.backends.robodojo' in p.read_text() and p.name not in CHECKED)
     assert set(hits) <= {'backend_isaac.py', 'backend_isaac_kinematics.py', 'backend_isaac_scoring.py', 'adapter.py', 'calibration_bench.py',
-                         'cloth_bench.py', 'mechanism_checks.py', 'acceptance_checks.py', 'launch.py', 'model_backends.py'}, hits
+                         'direct_scene.py', 'cloth_bench.py', 'mechanism_checks.py', 'acceptance_checks.py', 'launch.py', 'model_backends.py'}, hits
 
 
 # --- step 9: motion options --------------------------------------------------------------------------------------------
