@@ -151,6 +151,7 @@ class TaskContacts:
             self.columns.extend((f"{a}:{b}:impulse_x_Ns", f"{a}:{b}:impulse_y_Ns"))
         self.subscription = None
         self.error = None
+        self._classify_cache: dict[str, tuple[str, str | None]] = {}
         self.reset()
 
     def reset(self):
@@ -166,6 +167,15 @@ class TaskContacts:
         self.source = []
 
     def _classify(self, path: str) -> tuple[str, str | None]:
+        cached = self._classify_cache.get(path)
+        if cached is not None:
+            return cached
+        res = self._classify_uncached(path)
+        if len(self._classify_cache) < 8192:
+            self._classify_cache[path] = res
+        return res
+
+    def _classify_uncached(self, path: str) -> tuple[str, str | None]:
         for name, root in self.paths.items():
             if path == root or path.startswith(root + "/"):
                 return "target", name

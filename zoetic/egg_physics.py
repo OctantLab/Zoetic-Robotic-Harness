@@ -352,6 +352,17 @@ def evaluate_archive(root):
         local += inv.apply(np.subtract(egg_pose[:3], base_pose[:3])) * 1000
         return seat_at_plane(local, faces, meta["aperture_z_mm"], holes)
 
+    @lru_cache(maxsize=64)
+    def basket_rim_at(basket_pose):
+        return (
+            basket_pose[2]
+            + np.max(surfaces["basket"][0] @ Rotation.from_quat(basket_pose[3:]).as_matrix()[2]) * 0.001
+        )
+
+    @lru_cache(maxsize=1024)
+    def egg_low_at(egg_name, egg_quat):
+        return np.min(surfaces[egg_name][0] @ Rotation.from_quat(egg_quat).as_matrix()[2])
+
     states = {egg: _new_egg() for egg in EGGS}
     starts = {egg: {} for egg in EGGS}
     names = {p: k for k, p in meta["actors"].items()}
@@ -407,18 +418,14 @@ def evaluate_archive(root):
                 continue
             rim = None
             if "basket" in pos and "basket" in surfaces:
-                basket = pos["basket"]
-                rim = (
-                    basket[2]
-                    + np.max(surfaces["basket"][0] @ Rotation.from_quat(basket[3:]).as_matrix()[2]) * 0.001
-                )
+                rim = basket_rim_at(tuple(pos["basket"]))
             for egg, state in states.items():
                 if egg not in pos:
                     starts[egg].clear()
                     continue
                 clearance = None
                 if rim is not None and egg in surfaces:
-                    low = np.min(surfaces[egg][0] @ Rotation.from_quat(pos[egg][3:]).as_matrix()[2])
+                    low = egg_low_at(egg, tuple(pos[egg][3:]))
                     clearance = float(pos[egg][2] + low * 0.001 - rim)
                 _observed_carry(
                     state, starts[egg], step, dict(pos, egg=pos[egg]), loads[egg], clearance, thresholds

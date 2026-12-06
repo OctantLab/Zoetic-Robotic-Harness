@@ -775,6 +775,20 @@ class SimRobodojoBackend:
                                           source_sim_s=self.clock()["sim_seconds"])
         return {"cameras": cameras, "proprio": self.read_proprio(), "clock": self.clock()}
 
+    @staticmethod
+    def _clone_ctrl_val(val: Any) -> Any:
+        if isinstance(val, list):
+            return list(val)
+        if isinstance(val, dict):
+            return {k: SimRobodojoBackend._clone_ctrl_val(v) for k, v in val.items()}
+        if isinstance(val, (int, float, str, bool, type(None), tuple)):
+            return val
+        if hasattr(val, "clone"):
+            return val.clone()
+        if hasattr(val, "copy"):
+            return val.copy()
+        return deepcopy(val)
+
     def _step_control_tick(self, control_cmd: Mapping[str, Any]) -> None:
         rm = self._env.robot_manager
         cm = rm.control_manager
@@ -788,7 +802,9 @@ class SimRobodojoBackend:
                     joints = robot.arm_joint_indices
                     gravity_efforts = art.root_physx_view.get_gravity_compensation_forces()[:, joints]
                     art.set_joint_effort_target(gravity_efforts, joint_ids=joints)
-        seq = [deepcopy(dict(control_cmd)) for _ in range(PHYSICS_STEPS_PER_TICK)]
+        clone = self._clone_ctrl_val
+        base_cmd = dict(control_cmd)
+        seq = [clone(base_cmd) for _ in range(PHYSICS_STEPS_PER_TICK)]
         for robot in rm.robot_list:
             if robot.type != "target" and hasattr(self._env, "support_arm_action"):
                 for step in seq:
@@ -797,13 +813,13 @@ class SimRobodojoBackend:
         cm.push([0], [seq])
         self._env.take_action_cnt[0] += 1
         for requested in seq:
-            prev = deepcopy(cm.prev_control[0])
+            prev = cm.prev_control[0]
             cmds = cm.pop([0])
-            resolved = deepcopy(cmds[0].get_action(rm, env_idx=0))
+            resolved = clone(cmds[0].get_action(rm, env_idx=0))
             for k, val in prev.items():
                 if k not in requested:
-                    resolved[k] = deepcopy(val)
-            cmds[0].get_action = (lambda r, env_idx=0, _res=deepcopy(resolved): deepcopy(_res))
+                    resolved[k] = clone(val)
+            cmds[0].get_action = (lambda r, env_idx=0, _res=resolved, _c=clone: _c(_res))
             cm.prev_control[0] = resolved
             self._env.step(meta_control_list=cmds)
             self._env.sim_step(render=False)
@@ -1137,6 +1153,9 @@ def create_sim_session(config: RunConfig, run_dir: Path, db: RunDB) -> tuple[Rob
     verify_test_storage()
     from zoetic.native_runtime import check_libraries
     check_libraries()
+    from zoetic.cpu_affinity import apply_from_env
+    affinity_info = apply_from_env()
+    db.set_meta("cpu_affinity", affinity_info)
     rt_dir = run_dir / "runtime"
     env_vars = bind_shared_caches(rt_dir)
     ipc_dir = allocate_ipc_dir(run_dir.name)
@@ -1432,57 +1451,114 @@ def _init_live_session(
     interface = None
     action_phase = 0
 
-    @lru_cache(maxsize=4096)
+    path_cache: dict[int, str] = {}
+    actor_cache: dict[int, tuple[str, bool, bool]] = {}
+    tracked_roots = (*paths.values(), *arm_paths.values())
+
     def native_path(identifier):
-        return str(PhysicsSchemaTools.intToSdfPath(identifier))
+        key = int(identifier)
+        found = path_cache.get(key)
+        if found is None:
+            found = str(PhysicsSchemaTools.intToSdfPath(key))
+            if len(path_cache) < 8192:
+                path_cache[key] = found
+        return found
+
+    def actor_meta(identifier):
+        key = int(identifier)
+        found = actor_cache.get(key)
+        if found is None:
+            p = native_path(key)
+            rel = any(p == root or p.startswith(root + "/") for root in tracked_roots)
+            rob = "/robot" in p
+            found = (p, rel, rob)
+            if len(actor_cache) < 8192:
+                actor_cache[key] = found
+        return found
 
     # Carb's documented pickle state is a detached (x, y, z) float tuple.
     # Sequence iteration otherwise crosses the native boundary for each component.
     native_type = carb.Float3
+    vec_state = native_type.__getstate__
+
     def copy_vector(value):
-        return copy_native_vector(value, native_type)
-
-    tracked_roots = (*paths.values(), *arm_paths.values())
-
-    @lru_cache(maxsize=4096)
-    def relevant_actor(actor):
-        return any(actor == root or actor.startswith(root + "/") for root in tracked_roots)
+        return vec_state(value) if type(value) is native_type else tuple(value)
 
     def capture(headers, data, *, source_step=None, delivery_step=None, friction=None):
         channel = "direct" if source_step is not None else "callback"
+        omit_cb_headers = channel == "callback" and interface is not None
         record = {"channel": channel, "source_step": source_step, "delivery_step": delivery_step,
                   "read_step": int(env.sim.sim.current_time_step_index), "action_phase": action_phase,
                   "native_header_count": len(headers), "headers": [], "available": True, "missing_reason": None}
+        if omit_cb_headers:
+            record["headers_omitted_for_direct"] = True
         try:
             started = time.perf_counter()
-            record["native_point_count"] = len(data)
-            record["filtered_header_count"] = record["filtered_point_count"] = 0
-            for h in headers:
-                if not (relevant_actor(native_path(h.actor0)) or relevant_actor(native_path(h.actor1))):
-                    record["filtered_header_count"] += 1
-                    record["filtered_point_count"] += int(h.num_contact_data)
-                    continue
-                record["headers"].append(native_header(h, data, native_path, friction, copy_vector=copy_vector))
-            detached = time.perf_counter()
-            raw.timings["detach_native_s"] += detached - started
+            data_len = len(data)
+            record["native_point_count"] = data_len
+            filtered_headers = filtered_points = spec_headers = spec_points = retained_count = 0
             retained = []
-            record["speculative_header_count"] = record["speculative_point_count"] = 0
-            for copied in record["headers"]:
-                actors = (copied["paths"]["actor0"], copied["paths"]["actor1"])
-                points = ((p["impulse"], p["separation"]) for p in copied["contacts"])
+            detach_elapsed = 0.0
+            agg_elapsed = 0.0
+            for h in headers:
+                p0, rel0, rob0 = actor_meta(h.actor0)
+                p1, rel1, rob1 = actor_meta(h.actor1)
+                count = int(h.num_contact_data)
+                if not (rel0 or rel1):
+                    filtered_headers += 1
+                    filtered_points += count
+                    continue
+                t0 = time.perf_counter()
+                start = int(h.contact_data_offset)
+                if start < 0 or count < 0 or start + count > data_len:
+                    raise ValueError("invalid contact-data interval")
+                has_robot = rob0 or rob1
+                h_type = str(getattr(h, "type", "unknown"))
+                anchor_cnt = getattr(h, "num_friction_anchors_data", None)
+                spec_ok = (not has_robot) and ("PERSIST" in h_type.upper()) and not anchor_cnt and count > 0
+                pre_points = []
+                for i in range(start, start + count):
+                    pt = data[i]
+                    imp_raw = pt.impulse
+                    imp = vec_state(imp_raw) if type(imp_raw) is native_type else tuple(imp_raw)
+                    raw_sep = getattr(pt, "separation", None)
+                    sep = float(raw_sep) if raw_sep is not None else None
+                    pre_points.append((imp, sep))
+                    if spec_ok and not (
+                        sep is not None and math.isfinite(sep) and sep > 0.0015
+                        and imp[0] == 0.0 and imp[1] == 0.0 and imp[2] == 0.0
+                    ):
+                        spec_ok = False
+                t1 = time.perf_counter()
+                detach_elapsed += t1 - t0
+                actors = (p0, p1)
                 if channel == "direct":
-                    direct.collect_points(points, actors, None, source_step)
+                    direct.collect_points(pre_points, actors, None, source_step)
                 else:
-                    peak = tracker.collect_points(points, actors, delivery_step,
-                                                  robot_peak=any("/robot" in a for a in actors))
+                    peak = tracker.collect_points(pre_points, actors, delivery_step, robot_peak=has_robot)
                     contact_peak[0] = max(contact_peak[0], peak / PHYSICS_STEP_S)
-                if not any("/robot" in a for a in actors) and speculative_only(copied):
-                    record["speculative_header_count"] += 1
-                    record["speculative_point_count"] += len(copied["contacts"])
+                t2 = time.perf_counter()
+                agg_elapsed += t2 - t1
+                if spec_ok:
+                    spec_headers += 1
+                    spec_points += count
                 else:
-                    retained.append(copied)
+                    retained_count += 1
+                    if not omit_cb_headers:
+                        copied = native_header(
+                            h, data, native_path, friction,
+                            copy_vector=copy_vector, compact_zero_impulse=True, pre_points=pre_points,
+                        )
+                        detach_elapsed += time.perf_counter() - t2
+                        retained.append(copied)
+            record["filtered_header_count"] = filtered_headers
+            record["filtered_point_count"] = filtered_points
+            record["speculative_header_count"] = spec_headers
+            record["speculative_point_count"] = spec_points
+            record["retained_header_count"] = retained_count
             record["headers"] = retained
-            raw.timings["aggregate_s"] += time.perf_counter() - detached
+            raw.timings["detach_native_s"] += detach_elapsed
+            raw.timings["aggregate_s"] += agg_elapsed
             if channel == "direct" and source_step != int(env.sim.sim.current_time_step_index):
                 raise ValueError("physics clock advanced during raw native copy")
             if not verified_native_read(cfg.physics_device, len(headers)):

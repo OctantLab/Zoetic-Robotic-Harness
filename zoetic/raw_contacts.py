@@ -38,20 +38,68 @@ def verified_native_read(device, header_count):
     return header_count > 0 or not device.startswith('cuda')
 
 
-def native_header(header, data, path, friction=None, *, copy_vector=tuple):
+def native_header(header, data, path, friction=None, *, copy_vector=tuple, compact_zero_impulse=False, pre_points=None):
     """Detach native buffers while the PhysX read is valid, retaining native ordering."""
     ids = {name: int(getattr(header, name)) for name in ('actor0', 'actor1', 'collider0', 'collider1')}
     start, count = int(header.contact_data_offset), int(header.num_contact_data)
     if start < 0 or count < 0 or start + count > len(data):
         raise ValueError('invalid contact-data interval')
     points = []
-    for i in range(start, start + count):
-        p = data[i]
-        points.append({'position': copy_vector(p.position), 'normal': copy_vector(p.normal),
-                       'impulse': copy_vector(p.impulse),
-                       'separation': float(p.separation) if getattr(p, 'separation', None) is not None else None,
-                       'face_index0': getattr(p, 'face_index0', None), 'face_index1': getattr(p, 'face_index1', None),
-                       'material0': getattr(p, 'material0', None), 'material1': getattr(p, 'material1', None)})
+    omitted = 0
+    if compact_zero_impulse and count > 1:
+        # Keep 100% of non-zero-impulse points, touching/penetrating/non-finite points,
+        # plus the minimum-separation positive-gap witness so all impulse sums and min-gaps are bit-identical.
+        min_pos_sep = math.inf
+        min_pos_idx = -1
+        keep_indices = []
+        if pre_points is not None:
+            for offset_idx, (imp, sep) in enumerate(pre_points):
+                i = start + offset_idx
+                ix, iy, iz = imp
+                if ix != 0.0 or iy != 0.0 or iz != 0.0 or sep is None or not math.isfinite(sep) or sep <= 0.0:
+                    keep_indices.append((i, imp, sep))
+                elif sep < min_pos_sep:
+                    min_pos_sep = sep
+                    min_pos_idx = (i, imp, sep)
+        else:
+            for i in range(start, start + count):
+                p = data[i]
+                imp = copy_vector(p.impulse)
+                raw_sep = getattr(p, 'separation', None)
+                sep = float(raw_sep) if raw_sep is not None else None
+                ix, iy, iz = imp
+                if ix != 0.0 or iy != 0.0 or iz != 0.0 or sep is None or not math.isfinite(sep) or sep <= 0.0:
+                    keep_indices.append((i, imp, sep))
+                elif sep < min_pos_sep:
+                    min_pos_sep = sep
+                    min_pos_idx = (i, imp, sep)
+        if min_pos_idx != -1:
+            # Insert in native index order so ordering stays deterministic.
+            ins_i = min_pos_idx[0]
+            pos = 0
+            while pos < len(keep_indices) and keep_indices[pos][0] < ins_i:
+                pos += 1
+            keep_indices.insert(pos, min_pos_idx)
+        omitted = count - len(keep_indices)
+        for i, imp, sep in keep_indices:
+            p = data[i]
+            points.append({'position': copy_vector(p.position), 'normal': copy_vector(p.normal),
+                           'impulse': imp, 'separation': sep,
+                           'face_index0': getattr(p, 'face_index0', None), 'face_index1': getattr(p, 'face_index1', None),
+                           'material0': getattr(p, 'material0', None), 'material1': getattr(p, 'material1', None)})
+    else:
+        for idx_offset, i in enumerate(range(start, start + count)):
+            p = data[i]
+            if pre_points is not None:
+                imp, sep = pre_points[idx_offset]
+            else:
+                imp = copy_vector(p.impulse)
+                raw_sep = getattr(p, 'separation', None)
+                sep = float(raw_sep) if raw_sep is not None else None
+            points.append({'position': copy_vector(p.position), 'normal': copy_vector(p.normal),
+                           'impulse': imp, 'separation': sep,
+                           'face_index0': getattr(p, 'face_index0', None), 'face_index1': getattr(p, 'face_index1', None),
+                           'material0': getattr(p, 'material0', None), 'material1': getattr(p, 'material1', None)})
     anchor_start = getattr(header, 'friction_anchors_offset', None)
     anchor_count = getattr(header, 'num_friction_anchors_data', None)
     anchors = None
@@ -63,12 +111,15 @@ def native_header(header, data, path, friction=None, *, copy_vector=tuple):
             for i in range(anchor_start, anchor_start + anchor_count):
                 f = friction[i]
                 anchors.append({'position': copy_vector(f.position), 'impulse': copy_vector(f.impulse)})
-    return {'ids': ids, 'stage_id': getattr(header, 'stage_id', None),
-            'proto_index0': getattr(header, 'proto_index0', None), 'proto_index1': getattr(header, 'proto_index1', None),
-            'friction_anchors_offset': anchor_start, 'num_friction_anchors_data': anchor_count,
-            'friction_anchors': anchors, 'paths': {k: path(v) for k, v in ids.items()},
-            'type': str(getattr(header, 'type', 'unknown')), 'contact_data_offset': start,
-            'num_contact_data': count, 'contacts': points}
+    out = {'ids': ids, 'stage_id': getattr(header, 'stage_id', None),
+           'proto_index0': getattr(header, 'proto_index0', None), 'proto_index1': getattr(header, 'proto_index1', None),
+           'friction_anchors_offset': anchor_start, 'num_friction_anchors_data': anchor_count,
+           'friction_anchors': anchors, 'paths': {k: path(v) for k, v in ids.items()},
+           'type': str(getattr(header, 'type', 'unknown')), 'contact_data_offset': start,
+           'num_contact_data': count, 'contacts': points}
+    if omitted:
+        out['omitted_zero_impulse_points'] = omitted
+    return out
 
 
 def speculative_only(header):
@@ -94,19 +145,21 @@ def _worker(root):
                 started = time.perf_counter()
                 offset = f.tell()
                 references = {}
-                with gzip.GzipFile(filename='', fileobj=f, mode='wb', compresslevel=3, mtime=0) as member:
+                with gzip.GzipFile(filename='', fileobj=f, mode='wb', compresslevel=1, mtime=0) as member:
                     for i, row in enumerate(batch):
                         row = dict(row)
                         row['headers'] = [dict(h) for h in row.get('headers', ())]
                         for j, header in enumerate(row['headers']):
                             # Compare complete serialized point lists. Native offsets, anchor
                             # payloads, channel identity and clocks stay attached to each header.
-                            key = _json_line(header['contacts'])
-                            if header['contacts'] and key in references:
-                                del header['contacts']
-                                header['contacts_ref'] = references[key]
-                            else:
-                                references[key] = (i, j)
+                            contacts = header['contacts']
+                            if contacts:
+                                key = _json_line(contacts)
+                                if key in references:
+                                    del header['contacts']
+                                    header['contacts_ref'] = references[key]
+                                else:
+                                    references[key] = (i, j)
                         member.write((_json_line(row) + '\n').encode())
                 f.flush()
                 index.write(_json_line(dict(offset=offset, length=f.tell()-offset, rows=len(batch))) + '\n')
