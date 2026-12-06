@@ -19,7 +19,8 @@ from PIL import Image, ImageDraw
 
 CAMERAS = ('head', 'left_wrist', 'right_wrist')
 FRAMES_PER_CHUNK = 8
-MAX_PENDING_CHUNKS = 2
+MAX_PENDING_CHUNKS = 8
+PACK_WORKERS = 4
 
 
 def sync_directory(path):
@@ -100,10 +101,7 @@ def pack(run, journal, *, recover_tail=False):
                 row['frame_hashes'][camera] = digest(payload)
             rows.append(row)
         z.writestr('timeline.json', json.dumps(rows))
-    with tmp.open('rb') as stream:
-        os.fsync(stream.fileno())
     os.replace(tmp, archive)
-    sync_directory(archive.parent)
     return rows
 
 
@@ -139,11 +137,13 @@ class MotionWriter:
         self.folder = self.run / 'motion-frames'
         self.folder.mkdir()
         self.lock = writer_lock(self.folder)
+        self.pack_pool = ThreadPoolExecutor(max_workers=PACK_WORKERS, thread_name_prefix='motion-pack')
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='motion-chunks')
         self.jobs = deque()
         self.stream = None
         self.count = 0
         self.failure = None
+        self.dirty = False
 
     def wait_first(self):
         if self.failure is not None:
@@ -164,7 +164,6 @@ class MotionWriter:
                 self.wait_first()
             self.journal = self.folder / f'chunk-{row["index"]:010d}.rgbjournal'
             self.stream = self.journal.open("xb")
-            sync_directory(self.folder)
             self.count = 0
         row['sizes'] = {cam: im.size for cam, im in frames.items()}
         pixels = {cam: frames[cam].tobytes() for cam in CAMERAS}
@@ -176,7 +175,6 @@ class MotionWriter:
             for camera in CAMERAS:
                 self.stream.write(pixels[camera])
             self.stream.flush()
-            os.fsync(self.stream.fileno())
         except Exception as exc:
             self.failure = exc
             raise
@@ -184,22 +182,21 @@ class MotionWriter:
         if self.count >= FRAMES_PER_CHUNK:
             self.submit()
 
-    def finish_chunk(self, journal):
-        rows = pack(self.run, journal)
+    def finish_chunk(self, pack_future, journal):
+        rows = pack_future.result()
         with (self.run / 'motion-timeline.jsonl').open('a') as out:
-            for row in rows:
-                out.write(json.dumps(row) + '\n')
+            out.write(''.join(json.dumps(row) + '\n' for row in rows))
             out.flush()
-            os.fsync(out.fileno())
-        sync_directory(self.run)
         journal.unlink()
-        sync_directory(self.folder)
+        self.dirty = True
 
     def submit(self):
         if self.stream is not None:
+            self.stream.flush()
             self.stream.close()
             self.stream = None
-            self.jobs.append(self.pool.submit(self.finish_chunk, self.journal))
+            pf = self.pack_pool.submit(pack, self.run, self.journal)
+            self.jobs.append(self.pool.submit(self.finish_chunk, pf, self.journal))
 
     def flush(self):
         if self.failure is not None:
@@ -207,6 +204,14 @@ class MotionWriter:
         self.submit()
         while self.jobs:
             self.wait_first()
+        if self.dirty:
+            timeline = self.run / 'motion-timeline.jsonl'
+            if timeline.exists():
+                with timeline.open('rb') as out:
+                    os.fsync(out.fileno())
+            sync_directory(self.folder)
+            sync_directory(self.run)
+            self.dirty = False
 
     def close(self):
         try:
@@ -215,6 +220,7 @@ class MotionWriter:
             if self.stream is not None:
                 self.stream.close()
             self.pool.shutdown(wait=True)
+            self.pack_pool.shutdown(wait=True)
             os.close(self.lock)
 
 

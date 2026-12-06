@@ -31,6 +31,9 @@ def bind_process_paths(runtime_directory: Path) -> dict[str, str]:
     runtime_directory = require_data_path(runtime_directory)
     # Reproducible Kit/RTX/CUDA/OptiX/pip caches live once per (driver, GPU) instead of per run.
     bind_shared_caches(runtime_directory)
+    from cpu_affinity import apply_from_env
+    from isaac_storage import atomic_write_text
+    atomic_write_text(runtime_directory / "cpu-affinity.json", json.dumps(apply_from_env(), indent=2))
     for variable, relative in PROCESS_PATHS:
         directory = (ipc_directory(runtime_directory.parent.name) if variable == "XDG_RUNTIME_DIR"
                      else runtime_directory / relative)

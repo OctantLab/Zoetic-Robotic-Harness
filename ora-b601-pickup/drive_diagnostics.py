@@ -213,14 +213,20 @@ def has_physical_interaction(contacts, *, max_separation_m=SPECULATIVE_SEPARATIO
     return False
 
 
-def _raw_contacts_interact(data, offset, count, *, max_separation_m=SPECULATIVE_SEPARATION_M):
+def _raw_contacts_interact(data, offset, count, *, max_separation_m=SPECULATIVE_SEPARATION_M, native_vector=None):
     if count <= 0:
         return False
+    vec_state = native_vector.__getstate__ if native_vector is not None else None
     for i in range(offset, offset + count):
         c = data[i]
         imp = c.impulse
-        if imp[0] != 0.0 or imp[1] != 0.0 or imp[2] != 0.0:
-            return True
+        if vec_state is not None and type(imp) is native_vector:
+            ix, iy, iz = vec_state(imp)
+            if ix != 0.0 or iy != 0.0 or iz != 0.0:
+                return True
+        else:
+            if imp[0] != 0.0 or imp[1] != 0.0 or imp[2] != 0.0:
+                return True
         sep = getattr(c, 'separation', None)
         if sep is not None and math.isfinite(float(sep)) and float(sep) <= max_separation_m:
             return True
@@ -251,9 +257,9 @@ class DriveDiagnostics:
         self.root.mkdir(mode=0o700)
         self.config = readback(session)
         (self.root/'readback.json').write_text(json.dumps(self.config, indent=2))
-        self.stream = ContactArchive(self.root/'physics.jsonl.gz')
+        self.stream = ContactArchive(self.root/'physics.jsonl.gz', batch_rows=512)
         self.contact_enabled = session.config.get('contact_diagnostics', True)
-        self.source_stream = ContactArchive(self.root/'source-contacts.jsonl.gz', exclusive=True) if self.contact_enabled else None
+        self.source_stream = ContactArchive(self.root/'source-contacts.jsonl.gz', exclusive=True, batch_rows=512) if self.contact_enabled else None
         self.task = session.config.get('task')
         self.distractor_paths = _extract_distractor_paths(session)
         self.totals = {
@@ -407,15 +413,30 @@ class DriveDiagnostics:
         distractors = getattr(self, 'distractor_paths', ())
         defer_non_robot = (not direct) and bool(getattr(self, '_defer_non_robot_callback', False))
         native_vector = getattr(sys.modules.get('carb'), 'Float3', None)
+        vec_state = native_vector.__getstate__ if native_vector is not None else None
+        pair_cache = getattr(self, '_pair_cache', None)
+        if pair_cache is None:
+            pair_cache = self._pair_cache = {}
         for h in headers:
             actor0, actor1 = self._sdf_path(h.actor0), self._sdf_path(h.actor1)
-            if not retain_pair(self.task, (actor0, actor1), distractor_paths=distractors):
+            pair_key = (actor0, actor1)
+            cached_pair = pair_cache.get(pair_key)
+            if cached_pair is None:
+                ret_flag = retain_pair(self.task, pair_key, distractor_paths=distractors)
+                rob_flag = is_robot_pair(pair_key) if ret_flag else False
+                if len(pair_cache) < 8192:
+                    pair_cache[pair_key] = (ret_flag, rob_flag)
+            else:
+                ret_flag, rob_flag = cached_pair
+            if not ret_flag:
                 counts['filtered'] += 1
                 if act_counts is not None:
                     act_counts['filtered'] += 1
                 continue
-            robot_involved = is_robot_pair((actor0, actor1))
-            if not robot_involved and not _raw_contacts_interact(data, h.contact_data_offset, h.num_contact_data):
+            robot_involved = rob_flag
+            start = h.contact_data_offset
+            num_pts = h.num_contact_data
+            if not robot_involved and not _raw_contacts_interact(data, start, num_pts, native_vector=native_vector):
                 counts['dropped_speculative_zero_impulse'] += 1
                 if act_counts is not None:
                     act_counts['dropped_speculative_zero_impulse'] += 1
@@ -431,13 +452,50 @@ class DriveDiagnostics:
             else:
                 row.update(callback_delivery_physics_clock=clock, delivered_outside_action=self.context is None,
                            action_association='live_segment' if self.context else 'last_segment_unverified')
-            for i in range(h.contact_data_offset, h.contact_data_offset+h.num_contact_data):
-                c = data[i]
-                separation = getattr(c, 'separation', None)
-                row['contacts'].append({'separation_m': float(separation) if separation is not None and np.isfinite(separation) else None,
-                                        'impulse': _contact_vector(c.impulse, native_vector),
-                                        'normal': _contact_vector(c.normal, native_vector),
-                                        'position': _contact_vector(c.position, native_vector)})
+            if num_pts > 1:
+                min_pos_sep = math.inf
+                min_pos_entry = None
+                keep = []
+                for i in range(start, start + num_pts):
+                    c = data[i]
+                    raw_imp = c.impulse
+                    imp = vec_state(raw_imp) if (vec_state is not None and type(raw_imp) is native_vector) else list(raw_imp)
+                    raw_sep = getattr(c, 'separation', None)
+                    sep = float(raw_sep) if raw_sep is not None and math.isfinite(raw_sep) else None
+                    ix, iy, iz = imp
+                    if ix != 0.0 or iy != 0.0 or iz != 0.0 or sep is None or sep <= 0.0:
+                        keep.append((i, imp, sep))
+                    elif sep < min_pos_sep:
+                        min_pos_sep = sep
+                        min_pos_entry = (i, imp, sep)
+                if min_pos_entry is not None:
+                    ins_i = min_pos_entry[0]
+                    pos = 0
+                    while pos < len(keep) and keep[pos][0] < ins_i:
+                        pos += 1
+                    keep.insert(pos, min_pos_entry)
+                omitted = num_pts - len(keep)
+                if omitted:
+                    row['omitted_zero_impulse_points'] = omitted
+                pts_out = row['contacts']
+                for i, imp, sep in keep:
+                    c = data[i]
+                    pts_out.append({
+                        'separation_m': sep,
+                        'impulse': imp,
+                        'normal': _contact_vector(c.normal, native_vector),
+                        'position': _contact_vector(c.position, native_vector),
+                    })
+            else:
+                for i in range(start, start + num_pts):
+                    c = data[i]
+                    separation = getattr(c, 'separation', None)
+                    row['contacts'].append({
+                        'separation_m': float(separation) if separation is not None and math.isfinite(separation) else None,
+                        'impulse': _contact_vector(c.impulse, native_vector),
+                        'normal': _contact_vector(c.normal, native_vector),
+                        'position': _contact_vector(c.position, native_vector),
+                    })
             if defer_non_robot and not robot_involved:
                 reported_step = getattr(h, 'contact_event_physics_step', None)
                 if reported_step is not None:
@@ -498,6 +556,7 @@ class DriveDiagnostics:
             manager = self.session.environment.robot_manager
             row = {'kind': 'physics', **self.context, 'physics_step': self.session._clock(),
                    'wall_time': time.time(), 'physics_dt_s': .004, 'arms': {}}
+            proprio_ee = self.session._proprioception()['end_effectors'] if self.session.robots else {}
             for arm, robot in self.session.robots.items():
                 art = manager.robot_key[manager.robot_list.index(robot)]
                 fields = {'q': 'joint_pos', 'velocity': 'joint_vel', 'target': 'joint_pos_target',
@@ -505,7 +564,7 @@ class DriveDiagnostics:
                           'effort_limit': 'joint_effort_limits'}
                 value = {name: array(getattr(art.data, field))[0].tolist() for name, field in fields.items()}
                 value['arm_indices'] = [art.joint_names.index(n) for n in robot.arm_joints_name]
-                value['tcp'] = self.session._proprioception()['end_effectors'][arm]['pose_xyz_xyzw']
+                value['tcp'] = proprio_ee[arm]['pose_xyz_xyzw']
                 value['measured_joint_force'] = None
                 value['net_contact_forces_w_N']=None
                 if arm in self.contact_views:

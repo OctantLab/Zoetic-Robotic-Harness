@@ -334,19 +334,27 @@ def prepare_process(run):
 
 
 def synchronize_motion(session):
-    """Synchronize RGB-only reads on the three native clocks, poses and robot geometry."""
+    """Synchronize RGB-only reads on the three native clocks and camera poses (without observe()'s bbox3D geometry gate)."""
     from ora.environment.backends.robodojo.camera_capture import physical_camera_pose, synchronize_render_products
     env = session.environment
     timeline = env.sim.sim
-    receipt = synchronize_render_products(
-        manager=env.capture_manager, render=env.render,
-        physics_clock=lambda: int(timeline.current_time_step_index),
-        simulation_time=lambda: float(timeline.current_time),
-        physical_poses=lambda: [physical_camera_pose(camera, use_fabric=env.use_fabric)
-                                for camera in env.camera_manager.cameras[0]],
-        output_root=env.harness_output_root,
-        simulation_time_offset_s=getattr(env, "harness_simulation_time_offset_s", None),
-    )
+    cm = env.capture_manager
+    saved_gate = getattr(cm, "_robot_geometry_gate", None)
+    if saved_gate is not None:
+        cm._robot_geometry_gate = None
+    try:
+        receipt = synchronize_render_products(
+            manager=cm, render=env.render,
+            physics_clock=lambda: int(timeline.current_time_step_index),
+            simulation_time=lambda: float(timeline.current_time),
+            physical_poses=lambda: [physical_camera_pose(camera, use_fabric=env.use_fabric)
+                                    for camera in env.camera_manager.cameras[0]],
+            output_root=env.harness_output_root,
+            simulation_time_offset_s=getattr(env, "harness_simulation_time_offset_s", None),
+        )
+    finally:
+        if saved_gate is not None:
+            cm._robot_geometry_gate = saved_gate
     return {"render_calls": len(receipt["samples"]), "matched": receipt["matched"],
             "simulation_time_s": receipt["simulation_time_s"],
             "camera_times_s": [item["simulation_time_s"] for item in receipt["samples"][-1]["cameras"]]}

@@ -6,6 +6,7 @@
 !/CHANGELOG.md
 !/KNOWN_LIMITATIONS.md
 !/isaac_storage.py
+!/cpu_affinity.py
 !/storage_maintenance.py
 !/STORAGE_AND_REPORTING_GUIDE.md
 !/audit_recent_tokens.py
