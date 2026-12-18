@@ -4,7 +4,7 @@ The home-directory mountpoint is only an AppArmor-approved access point;
 all filesystem blocks are in Test/_linux-data.ext4 on UUID ZRH_STORAGE_UUID.
 """
 from __future__ import annotations
-import fcntl, hashlib, json, os, shutil, subprocess, sys, uuid
+import fcntl, hashlib, json, os, shutil, subprocess, sys, time, uuid
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -13,9 +13,47 @@ STORAGE_MOUNT = Path(os.environ.get("ZRH_STORAGE_MOUNT", f"/run/media/{Path.home
 TEST = STORAGE_MOUNT / "Issac Sim Storage/Test"
 IMAGE=TEST/'_linux-data.ext4'
 MOUNT=ROOT/'.isaac-test-data'
+MOUNT_UNIT='isaac-test-data-fuse.service'
 
 def mount_info(path):
     return json.loads(subprocess.check_output(['findmnt','-J','-T',str(path),'-o','SOURCE,TARGET,FSTYPE,UUID,OPTIONS'],text=True))['filesystems'][0]
+
+def _start_mount():
+    """Run under the user manager, outside the launching terminal's cgroup.
+
+    Hold a descriptor to the *underlying* empty system-disk directory. Leave it
+    non-writable after the mount, including on errors. chmod by path after
+    mounting would instead change the root permissions of the data image.
+    """
+    if MOUNT.is_mount() or MOUNT.is_symlink():
+        raise RuntimeError('Mountpoint changed during startup')
+    fd = os.open(MOUNT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(fd).st_dev != ROOT.stat().st_dev or os.fstat(fd).st_uid != os.getuid():
+            raise RuntimeError('Unexpected underlying mountpoint device or owner')
+        if os.listdir(fd):
+            raise RuntimeError('Unmounted data entry is not empty; refusing to hide files')
+        try:
+            # fusermount requires write access during mount negotiation only.
+            os.fchmod(fd, 0o700)
+            tools = ROOT / '.tools/storage-fuse/usr'
+            subprocess.run([
+                'systemd-run', '--user', '--collect', '--quiet', '--service-type=exec',
+                '--unit=' + MOUNT_UNIT, '--property=UMask=0077',
+                f'--setenv=LD_LIBRARY_PATH={tools / "lib/x86_64-linux-gnu"}',
+                str(tools / 'bin/fuse2fs'), str(IMAGE), str(MOUNT), '-f', '-o', 'rw,nosuid,nodev',
+            ], check=True, timeout=30)
+            deadline = time.monotonic() + 30
+            while not MOUNT.is_mount():
+                if time.monotonic() >= deadline or subprocess.run(
+                    ['systemctl', '--user', 'is-active', '--quiet', MOUNT_UNIT], timeout=5
+                ).returncode:
+                    raise RuntimeError(f'{MOUNT_UNIT} did not mount Test; refusing fallback')
+                time.sleep(0.1)
+        finally:
+            os.fchmod(fd, 0o500)
+    finally:
+        os.close(fd)
 
 def ensure_storage(min_free_gib=None):
     if min_free_gib is None:
@@ -34,14 +72,11 @@ def ensure_storage(min_free_gib=None):
         fcntl.flock(f,fcntl.LOCK_EX)
         m=mount_info(MOUNT)
         if m['target']!=str(MOUNT):
-            MOUNT.mkdir(exist_ok=True)
-            if any(MOUNT.iterdir()):raise RuntimeError('Unmounted data entry is not empty; refusing to hide files')
-            env=dict(os.environ)
-            lib=ROOT/'.tools/storage-fuse/usr/lib/x86_64-linux-gnu'
-            env['LD_LIBRARY_PATH']=str(lib)+':'+env.get('LD_LIBRARY_PATH','')
-            subprocess.run([str(ROOT/'.tools/storage-fuse/usr/bin/fuse2fs'),str(IMAGE),str(MOUNT),'-o','rw,nosuid,nodev'],env=env,check=True)
+            MOUNT.mkdir(mode=0o500,exist_ok=True)
+            _start_mount()
             m=mount_info(MOUNT)
-        if m['source']!=str(IMAGE) or not m['fstype'].startswith('fuse') or 'rw' not in m['options'].split(','):
+        if (m['target']!=str(MOUNT) or m['source']!=str(IMAGE)
+                or not m['fstype'].startswith('fuse') or 'rw' not in m['options'].split(',')):
             raise RuntimeError(f'Wrong data-container mount: {m}')
     if shutil.disk_usage(MOUNT).free<min_free_gib*2**30:raise RuntimeError('Data container low on space; no fallback')
     os.environ['ISAAC_EXPERIMENT_DATA_ROOT']=str(MOUNT)
