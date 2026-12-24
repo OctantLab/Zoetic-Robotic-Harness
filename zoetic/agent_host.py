@@ -21,6 +21,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from zoetic.request_context import CameraHistory, limited, quota_gate
 from .prompts import output_schema as default_output_schema, validate_turn_output
 from .protocol import ALLOWED_CLI_MODELS, RunConfig
 from .sandbox import BWRAP_BINARY, public_sandbox
@@ -242,6 +243,8 @@ class AuditedGateway:
         reasoning_effort: str | None = "high", service_tier: str | None = None, mono: Callable[[], float] = time.monotonic,
     ):
         self.db, self.round_idx, self.provider, self.model, self.gateway_token = db, round_idx, provider, model, gateway_token
+        self.history: CameraHistory | None = None
+        self.quota_exhausted = False
         self.transport, self.auth_loader, self.image_cache = transport, auth_loader, image_cache
         self.prior_encrypted_hashes, self.observed_encrypted_hashes = prior_encrypted_hashes, set[str]()
         self.max_requests, self.reasoning_effort, self.service_tier, self._mono = max_requests, reasoning_effort, service_tier, mono
@@ -310,6 +313,7 @@ class AuditedGateway:
     def exchange(self, method: str, path: str, auth_header: str | None, body: bytes, emit_status: Callable[[int, str, Mapping[str, str]], None], emit_chunk: Callable[[bytes], None], req_headers: Mapping[str, str] | None = None) -> None:
         t0, http_status, usage, resp_chunks = self._mono(), None, _empty_usage(), list[bytes]()
 
+        original, is_compact = body, False
         pending_id = None
 
         def _reject(code: int, msg: bytes) -> None:
@@ -333,6 +337,11 @@ class AuditedGateway:
             except _GatewayDeniedError as exc:
                 return _reject(400, json.dumps({"error": {"message": str(exc), "type": "invalid_request_error"}}).encode("utf-8"))
 
+            if self.provider == "minimax" and (self.quota_exhausted or quota_gate(self.db)):
+                self.quota_exhausted = True
+                return _reject(400, b'{"error":{"message":"minimax_quota_2056"}}')
+            if is_resp and self.history is not None:
+                body = self.history.rewrite(body, MAX_INPUT_BYTES)
             auth = self.auth_loader()
             with self._lock:
                 pending_id = self.db.begin_request(self.round_idx, self.provider, self.model, body)
@@ -345,6 +354,18 @@ class AuditedGateway:
                 return
 
             http_status = status
+            if self.provider == "minimax" and status >= 400:
+                chunks = list(chunks)
+                try:
+                    if limited(json.loads(b"".join(chunks))):
+                        self.quota_exhausted = True
+                        resp_chunks.extend(chunks)
+                        quota_gate(self.db, latch=True)
+                        emit_status(400, "application/json", {})
+                        emit_chunk(b'{"error":{"message":"minimax_quota_2056","type":"invalid_request_error"}}')
+                        return
+                except ValueError:
+                    pass
             if status in (429, 503):
                 resp_chunks.extend(chunks)
                 self.upstream_transient_failure = f"http_{status}"
@@ -387,6 +408,9 @@ class AuditedGateway:
                             except ValueError:
                                 failed = True
                                 continue
+                            if self.provider == "minimax" and limited(ev):
+                                self.quota_exhausted = failed = True
+                                quota_gate(self.db, latch=True)
                             self._collect_encrypted(ev)
                             if _is_at_capacity_payload(ev):
                                 self.upstream_transient_failure, failed = "at_capacity", True
@@ -422,6 +446,7 @@ class AuditedGateway:
                 self.db.record_model_request(
                     round_idx=self.round_idx, provider=self.provider, model=self.model, http_status=http_status,
                     duration_s=max(0.0, self._mono() - t0), usage=usage, req_bytes=body, resp_bytes=b"".join(resp_chunks), pending_id=pending_id,
+                    original=original, compact=is_compact,
                 )
 
 
@@ -693,6 +718,11 @@ class CodexCLIDriver:
                     prior_encrypted_hashes=frozenset(self._observed_hashes) if self.config.single_run_memory else frozenset(),
                     max_requests=self.max_requests, reasoning_effort="high", service_tier="priority" if self.config.speed == "fast" else None, mono=self._mono,
                 )
+                if isinstance(gw, AuditedGateway) and self.config.single_run_memory:
+                    if not resuming or not hasattr(self, "_camera_history"):
+                        self._camera_history = CameraHistory(self.public_dir)
+                    self._camera_history.register(cur_imgs)
+                    gw.history = self._camera_history
                 with tempfile.TemporaryDirectory(prefix="call-", dir=self.runtime_dir) as ws_tmp, tempfile.TemporaryDirectory(prefix="ipc-", dir=self.ipc_dir) as ipc_tmp:
                     ws, sock_path = Path(ws_tmp), Path(ipc_tmp) / "gateway.sock"
                     img_names, img_lines = [], []
@@ -753,6 +783,10 @@ class CodexCLIDriver:
                             "rss_limit": rss_exceeded, "upstream_retry": gw.upstream_transient_failure,
                             "request_budget_exhausted": gw.budget_exhausted})
 
+                    if getattr(gw, "quota_exhausted", False):
+                        w = max(0.0, self._mono() - t_round_start)
+                        raise PolicyDriverError("minimax_quota_2056", model_own_s=max(0., w - credited_s),
+                                                reply_wait_s=w, credited_wait_s=credited_s)
                     if rss_exceeded:
                         if self._rollback_snapshot(snap, saved_tid, saved_obs, round_idx) and rebuild_on_restart is not None:
                             cur_sys, cur_user, rebuild_imgs = rebuild_on_restart()

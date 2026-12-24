@@ -15,9 +15,11 @@ import time
 from collections import Counter, defaultdict
 from heapq import heappop, heappush
 
+from zoetic import ZRH_VERSION
+
 SCHEMA = Path(__file__).with_name("zrh-collection-v1.schema.json")
 BATCH = "zrh-unified-data-v1"
-VERSIONS = ("ZRH v0.6.1", "ZRH v2.0.0")
+VERSIONS = ("ZRH v0.6.1", ZRH_VERSION)
 REPORT = "任务运行报告.md"
 CAMERAS = ("head", "left_wrist", "right_wrist")
 TOKEN_KEYS = ("input", "cached_input", "output", "reasoning")

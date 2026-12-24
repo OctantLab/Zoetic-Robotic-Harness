@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from typing import Any, Sequence
 
+from zoetic import ZRH_VERSION
 from zoetic.protocol import ALLOWED_CLI_MODELS, PairwiseLockViolation, RunConfig, verify_pairwise_suite
 from zoetic.runner import execute_run
 from zoetic.storage import RunDB
@@ -21,6 +22,7 @@ def _opt_int_or_none(value: str) -> int | None:
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m zoetic", description="Zoetic v2 clean-slate robotics harness CLI")
+    p.add_argument("--version", action="version", version=ZRH_VERSION)
     sub = p.add_subparsers(dest="command", required=True)
 
     r = sub.add_parser("run", help="Validate or execute one isolated task run")
@@ -150,7 +152,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raise ValueError(f"--config-json is exclusive with run configuration options: {mixed}")
             cfg = _config_from_args(args)
             if args.dry_run:
-                print(json.dumps({"dry_run": True, "validated_config": cfg.as_dict()}, indent=2, ensure_ascii=False))
+                print(json.dumps({"dry_run": True, "zrh_version": ZRH_VERSION, "validated_config": cfg.as_dict()}, indent=2, ensure_ascii=False))
                 return 0
             if cfg.mode != "qualification":
                 from zoetic.native_runtime import check_libraries, prepare_cli

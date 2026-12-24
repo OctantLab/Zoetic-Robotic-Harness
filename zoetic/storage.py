@@ -210,6 +210,9 @@ CREATE TABLE IF NOT EXISTS pending_model_requests (
     started_unix_s REAL NOT NULL, req_blob BLOB NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS request_context (
+    seq INTEGER PRIMARY KEY, metrics_json TEXT NOT NULL, original_blob BLOB
+);
 CREATE TABLE IF NOT EXISTS model_requests (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     round_idx INTEGER NOT NULL,
@@ -263,6 +266,7 @@ class RunDB:
     """Single-file SQLite WAL store keeping one persistent descriptor for an entire episode."""
 
     def __init__(self, db_path: Path, *, read_only: bool = False):
+        self._input_items: set[str] = set()
         self.path = Path(db_path)
         self.read_only = read_only
         if read_only:
@@ -325,6 +329,8 @@ class RunDB:
         req_bytes: bytes,
         resp_bytes: bytes,
         pending_id: int | None = None,
+        original: bytes | None = None,
+        compact: bool = False,
     ) -> str:
         """Append one audited single request with in-memory SHA-256 hash chain and zlib-compressed payload."""
         req_sha = hashlib.sha256(req_bytes).hexdigest()
@@ -345,7 +351,7 @@ class RunDB:
         chain_sha = hashlib.sha256(envelope).hexdigest()
         started = self.conn.execute("SELECT started_unix_s FROM pending_model_requests WHERE id=?",
                                     (pending_id,)).fetchone()
-        self.conn.execute(
+        cursor = self.conn.execute(
             """INSERT INTO model_requests(
                 round_idx, provider, model, http_status, duration_s,
                 input_tokens, cached_tokens, output_tokens, reasoning_tokens,
@@ -369,6 +375,13 @@ class RunDB:
                 zlib.compress(resp_bytes, level=1),
                 started[0] if started else None, time.time(),
             ),
+        )
+        from .request_context import audit
+        original = req_bytes if original is None else original
+        stats = audit(req_bytes, original, usage, self._input_items, compact, started is not None)
+        self.conn.execute(
+            "INSERT INTO request_context(seq,metrics_json,original_blob) VALUES(?,?,?)",
+            (cursor.lastrowid, json.dumps(stats), zlib.compress(original, 1) if original != req_bytes else None),
         )
         if pending_id is not None:
             self.conn.execute("DELETE FROM pending_model_requests WHERE id=?", (pending_id,))
@@ -448,6 +461,12 @@ class RunDB:
             (round_idx, json.dumps(record, ensure_ascii=False, sort_keys=True)),
         )
         self.conn.commit()
+
+    def request_context(self) -> list[dict[str, Any]]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='request_context'").fetchone():
+            return []
+        return [{"seq": seq, **json.loads(stats)} for seq, stats in self.conn.execute(
+            "SELECT seq,metrics_json FROM request_context ORDER BY seq")]
 
     def token_summary(self) -> dict[str, Any]:
         """Aggregate token usage across all single requests; preserve None as unknown, never fake 0."""

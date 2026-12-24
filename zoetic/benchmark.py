@@ -48,7 +48,7 @@ def _read_a(path: Path):
     if config["todos_run_memory_hindsight"] or request["task_time_limit"]["rule"] != "none":
         raise PairwiseLockViolation("Three-arm baseline requires no experience or simulation tick limit")
 
-    # Enforce strict equivalence on all ZRH v0.6.1 auxiliary switches absent from ZRH v2.0.0.
+    # Enforce strict equivalence on all ZRH v0.6.1 auxiliary switches absent from ZRH v2.0.1.
     for bool_flag in ("protocol_notes", "tell_policy_time", "reach_map_tool", "thin_object_tools", "grasp_journal", "waive_admission", "run_all_rounds"):
         if bool(config.get(bool_flag, False)) or bool(request.get(bool_flag, False)):
             raise PairwiseLockViolation(f"ZRH v0.6.1 confounder enabled: {bool_flag}")
@@ -131,13 +131,13 @@ def _read_b(path: Path):
         db.close()
 
     if meta.get("run_id") != path.name or meta.get("source_clean") is not True:
-        raise PairwiseLockViolation("ZRH v2.0.0 needs a bound run ID and a recorded clean revision")
+        raise PairwiseLockViolation("ZRH v2.0.1 needs a bound run ID and a recorded clean revision")
     c = meta["config"]
     if c["policy_kind"] != "codex_cli" or c["run_all_rounds"] or c["task_time_limit_ticks"] is not None or c["experience_cards_dir"]:
-        raise PairwiseLockViolation("ZRH v2.0.0 differs from the native CLI baseline budget or experience setting")
+        raise PairwiseLockViolation("ZRH v2.0.1 differs from the native CLI baseline budget or experience setting")
     qual = meta.get("qualification")
     if not isinstance(qual, dict) or not qual.get("run_id"):
-        raise PairwiseLockViolation(f"ZRH v2.0.0 run {path.name} missing verified qualification receipt")
+        raise PairwiseLockViolation(f"ZRH v2.0.1 run {path.name} missing verified qualification receipt")
 
     outcome = meta.get("run_outcome")
     if (
@@ -147,10 +147,10 @@ def _read_b(path: Path):
         or meta.get("policy_error") is not None
         or not isinstance(meta.get("eval_readout"), dict)
     ):
-        raise PairwiseLockViolation(f"ZRH v2.0.0 run {path.name} did not complete cleanly")
+        raise PairwiseLockViolation(f"ZRH v2.0.1 run {path.name} did not complete cleanly")
     if round_rows != outcome["rounds_executed"]:
         raise PairwiseLockViolation(
-            f"ZRH v2.0.0 {path.name} did not complete cleanly: run_outcome declares "
+            f"ZRH v2.0.1 {path.name} did not complete cleanly: run_outcome declares "
             f"{outcome['rounds_executed']} rounds, rounds table contains {round_rows}"
         )
     summary = _json_file(path / "summary.json")
@@ -159,11 +159,11 @@ def _read_b(path: Path):
             or summary.get("run_id") != path.name or summary.get("rounds_executed") != round_rows
             or summary.get("stop_reason") != outcome["stop_reason"] or state.get("stop_reason") != outcome["stop_reason"]
             or summary.get("eval_readout") != meta["eval_readout"]):
-        raise PairwiseLockViolation(f"ZRH v2.0.0 {path.name} summary or final state disagrees with run.db")
+        raise PairwiseLockViolation(f"ZRH v2.0.1 {path.name} summary or final state disagrees with run.db")
     qid = qual["run_id"]
     if (not isinstance(qid, str) or not re.fullmatch(r"qualification-[A-Za-z0-9_-]+", qid)
             or not re.fullmatch(r"[0-9a-f]{64}", qual.get("sha256") or "")):
-        raise PairwiseLockViolation(f"ZRH v2.0.0 {path.name} missing qualification ID or SHA-256")
+        raise PairwiseLockViolation(f"ZRH v2.0.1 {path.name} missing qualification ID or SHA-256")
     recorded = Path(qual.get("path") or "")
     name = "qualification-proof.json"
     candidates = [path.parent / qid / name, *path.parent.parent.glob(f"*/{qid}/{name}")]
@@ -174,7 +174,7 @@ def _read_b(path: Path):
             proof = json.loads(raw)
             break
     else:
-        raise PairwiseLockViolation(f"ZRH v2.0.0 {path.name} cannot locate SHA-256-matching proof {qid}")
+        raise PairwiseLockViolation(f"ZRH v2.0.1 {path.name} cannot locate SHA-256-matching proof {qid}")
     fp = proof.get("fingerprint") or {}
     core = {key: value for key, value in fp.items() if key not in ("configuration", "fingerprint_sha256")}
     core_sha = hashlib.sha256(json.dumps(core, sort_keys=True).encode()).hexdigest()
@@ -185,7 +185,7 @@ def _read_b(path: Path):
             or proof.get("passed") is not True or proof.get("run_id") != qid or fp.get("dirty") is not False
             or fp.get("git_commit") != meta["git_commit"]
             or any(fp.get(k) != c[k] for k in ("robot", "model", "policy_kind"))):
-        raise PairwiseLockViolation(f"ZRH v2.0.0 {path.name} qualification ID or version binding differs")
+        raise PairwiseLockViolation(f"ZRH v2.0.1 {path.name} qualification ID or version binding differs")
 
     conditions = dict(
         mode=c["mode"], model=c["model"], effort="high", speed=c["speed"], robot=c["robot"],

@@ -1,6 +1,6 @@
-# ZRH v2.0.0
+# ZRH v2.0.1
 
-ZRH v2.0.0（Zoetic Robotic Harness）用于双臂机器人预演、策略评测与操作经验数据构建，位于 `work/zoetic-v2/`。ZRH v0.6.1 位于 `work/`。两个版本独立维护。运行报告另列源码提交，供复验具体实现。
+ZRH v2.0.1（Zoetic Robotic Harness）用于双臂机器人预演、策略评测与操作经验数据构建，位于 `work/zoetic-v2/`。ZRH v0.6.1 位于 `work/`。两个版本独立维护。运行报告另列源码提交，供复验具体实现。
 
 ## 许可与来源说明
 
@@ -59,7 +59,7 @@ python -m zoetic verify-suite --suite-json suite.json --vary-axis info_mode
 python -m zoetic inspect-db /path/to/run.db --section eval
 ```
 
-M01 运行管理读取 `--config-json` 时，全部任务参数来自这份文件。对照输入应保存实际运行配置。同一版本的 `verify-suite` 要求每个任务、种子、布局都包含相同的一组不同参数值；独立重复请分别验证。跨版本用 `--vary-axis route_skill` 读一份含 `cells` 和 `runs` 的清单。每个 cell 写 `task, eval_seed, layout_id, replicate`，每个 run 写 `replicate, arm, run_dir`，组名依次为 `a_atomic`（ZRH v0.6.1 原子工具）、`a_legacy_composite`（ZRH v0.6.1 组合工具）和 `b_atomic`（ZRH v2.0.0 原子工具）。校验器读取运行目录的配置、提交与布局摘要，成功表示配置满足对照条件。
+M01 运行管理读取 `--config-json` 时，全部任务参数来自这份文件。对照输入应保存实际运行配置。同一版本的 `verify-suite` 要求每个任务、种子、布局都包含相同的一组不同参数值；独立重复请分别验证。跨版本用 `--vary-axis route_skill` 读一份含 `cells` 和 `runs` 的清单。每个 cell 写 `task, eval_seed, layout_id, replicate`，每个 run 写 `replicate, arm, run_dir`，组名依次为 `a_atomic`（ZRH v0.6.1 原子工具）、`a_legacy_composite`（ZRH v0.6.1 组合工具）和 `b_atomic`（ZRH v2.0.1 原子工具）。校验器读取运行目录的配置、提交与布局摘要，成功表示配置满足对照条件。
 
 ## 四维离线评估规范
 
@@ -69,3 +69,11 @@ M01 运行管理读取 `--config-json` 时，全部任务参数来自这份文�
 2. **② 去回原位读法**：去掉 `all_robot_back_to_origin` 后的通过判定与剩余未满足条件。
 3. **③ 物理穿透毫米数与承托比例**：`physical_verification_passed`（通过、失败、证据不足）、`max_mesh_penetration_mm`、`open_gripper_support_ratio` 及全部 `physical_findings`。
 4. **④ 模型自评对照**：`model_declared_finished`、`model_final_self_check` 与 `self_check_matches_physical`。
+
+## M02 模型接入、M04 观测发布与 M13 审计与存储
+
+开启本次任务运行记忆时，Responses 网关识别本次运行已发布的三机位 RGB。请求已有完整的当前观测时，同一观测保留一组，旧组改为只读文件路径。已结束轮次中 JSON 编码超过 8192 字节的 function_call_output 改为文件引用，原文按 SHA-256 放在本次运行的 /public/history/。当前轮工具反馈保留。无法确认的图像保留。识别到支持的压缩摘要且载荷不再含用户图像时，网关尝试恢复当前相机原图，仍受输入大小限制。仅在已验证的请求格式内工作，其他驱动保留原格式。
+
+M13 的 run.db 中 model_requests.req_blob 保留实际提交的载荷，若改写则 request_context.original_blob 另存 CLI 原始载荷，两者都使用 zlib。按 seq 关联。M14 回放与报告在 summary.json 和中文报告列出单一请求的图像数、字节数、重复比例、缓存命中和未命中。重复比例比较本次进程此前尝试发送的完整输入项，按 JSON 字节加权，不能直接换算为 token 或费用。
+
+M01 运行管理遇到 MiniMax 套餐错误 2056 时终止当前模型循环并暂停新的 MiniMax 模型调用。共用标记位于已验证容器的 work/zrh-minimax-subscription/hold-2056.json。此错误没有可靠的重置时间，须由操作员确认订阅已恢复后归档该标记再启动。中断记录保留，不会自动续跑或购买额度。正式任务需按新源码重新核验模型资格。

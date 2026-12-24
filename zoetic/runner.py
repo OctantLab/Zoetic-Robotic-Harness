@@ -12,6 +12,8 @@ import time
 from typing import Any, Callable, Mapping
 import uuid
 
+from zoetic import ZRH_VERSION
+from zoetic.request_context import hold_path, quota_blocked
 from zoetic.protocol import (
     PairwiseLockViolation,
     RobotBackend,
@@ -575,15 +577,20 @@ def execute_run(
         storage_info = {"fixture_root": str(base_data_root)}
     else:
         storage_info = verify_test_storage()
+        if quota_blocked(cfg, DATA_MOUNT):
+            raise RuntimeError("minimax_quota_2056: " + str(hold_path(DATA_MOUNT)))
         if base_data_root is not None and not Path(base_data_root).resolve().is_relative_to(DATA_MOUNT):
             raise ValueError("production output must be within the verified Test container")
     run_id, run_dir = allocate_run_dir(cfg.task, cfg.mode, base_root=base_data_root)
     db = RunDB(run_dir / "run.db")
+    if cfg.model == "MiniMax-M4" and "fixture_root" not in storage_info:
+        db.quota_root = DATA_MOUNT
     backend: RobotBackend | None = None
     collection_ticket = None
     _signal_state(run_dir, "initializing", run_id)
 
     try:
+        db.set_meta("zrh_version", ZRH_VERSION)
         db.set_meta("run_id", run_id)
         db.set_meta("config", cfg.as_dict())
         db.set_meta("git_commit", _current_git_commit())
@@ -689,6 +696,8 @@ def execute_run(
                 "rounds_executed": rounds_executed,
                 "cumulative_model_own_s": round(cumulative_model_own_s, 3),
                 "token_summary": db.token_summary(),
+                "request_context": db.request_context(),
+                "zrh_version": ZRH_VERSION,
                 "eval_readout": eval_readout.as_dict(),
                 "viewer": viewer_paths,
             }
@@ -777,6 +786,10 @@ def run_pairwise_queue(
             if len(active) >= max_parallel:
                 time.sleep(0.05)
 
+        if quota_blocked(cfg, DATA_MOUNT):
+            completed.append({"index": idx, "returncode": None, "stdout": "",
+                              "stderr": "minimax_quota_2056", "final_state": "paused"})
+            continue
         cfg_path = batch_dir / f"worker-{idx}.config.json"
         state_path = batch_dir / f"worker-{idx}.state.json"
         write_json_atomic(cfg_path, cfg.validated().as_dict())

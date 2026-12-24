@@ -52,6 +52,7 @@ def _load_db_snapshot(db: RunDB) -> dict[str, Any]:
     return {
         "meta": meta,
         "tokens": db.token_summary(),
+        "request_context": db.request_context(),
         "rounds": [
             {
                 "round_idx": r[0],
@@ -167,7 +168,7 @@ def _build_report_markdown(run_dir: Path, snap: dict[str, Any]) -> str:
     clean_label = "开启 (无操作建议模式)" if cfg.get("clean_mode") else "关闭"
 
     lines = [
-        f"# ZRH v2.0.0 一次任务运行报告 — {meta.get('run_id', run_dir.name)}",
+        f"# {meta.get('zrh_version', 'ZRH v2.0.0')} 一次任务运行报告 — {meta.get('run_id', run_dir.name)}",
         "",
     ]
     lines.extend(_render_four_way_markdown(ev))
@@ -196,6 +197,28 @@ def _build_report_markdown(run_dir: Path, snap: dict[str, Any]) -> str:
         ),
         "",
     ])
+
+    context = snap.get("request_context", [])
+    if context:
+        lines.extend([
+            "## M02 模型接入与 M13 审计与存储 · 输入复用",
+            "",
+            "重复比例按此前已尝试发送的相同输入项字节计算。服务端缓存单独统计，缺测记为未知。",
+            "上下文列标出本次载荷中的压缩标志，同一摘要可能出现在多次单一请求中。",
+            "",
+            "| 序号 | 尝试上游 | 图像数（前→后） | 字节数（前→后） | 重复比例 | 缓存命中 | 未命中 | 上下文 |",
+            "|---|---|---|---|---|---|---|---|",
+        ])
+        for row in context:
+            ratio = row["repeat_ratio"]
+            repeated = "未知" if ratio is None else f"{ratio:.1%}"
+            attempt = {True: "是", False: "否", None: "未知"}[row["attempted"]]
+            lines.append(
+                f"| {row['seq']} | {attempt} | {_fmt_num(row['images_before'])}→{_fmt_num(row['images'])} "
+                f"| {row['original_bytes']}→{row['request_bytes']} | {repeated} "
+                f"| {_fmt_num(row['cached_tokens'])} | {_fmt_num(row['uncached_tokens'])} | {row['compact'] or '—'} |"
+            )
+        lines.append("")
 
     if meta.get("acceptance_results"):
         lines.extend([
@@ -338,7 +361,7 @@ def _build_replay_html(run_dir: Path, snap: dict[str, Any]) -> str:
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>ZRH v2.0.0 回放 — {_esc(meta.get('run_id', run_dir.name))}</title>
+<title>{_esc(meta.get('zrh_version', 'ZRH v2.0.0'))} 回放 — {_esc(meta.get('run_id', run_dir.name))}</title>
 <style>
   body {{ font-family: system-ui, -apple-system, sans-serif; margin: 24px; background: #0f172a; color: #e2e8f0; line-height: 1.5; }}
   h1, h2, h3, h4 {{ color: #f8fafc; margin-top: 1.1em; }}
@@ -360,7 +383,7 @@ def _build_replay_html(run_dir: Path, snap: dict[str, Any]) -> str:
 </style>
 </head>
 <body>
-  <h1>ZRH v2.0.0 回放 — {_esc(meta.get('run_id', run_dir.name))}</h1>
+  <h1>{_esc(meta.get('zrh_version', 'ZRH v2.0.0'))} 回放 — {_esc(meta.get('run_id', run_dir.name))}</h1>
   <div class="card">
     <strong>任务</strong>: <code>{_esc(cfg.get('task'))}</code> |
     <strong>模式</strong>: <code>{_esc(cfg.get('mode'))}</code> |

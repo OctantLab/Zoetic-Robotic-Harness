@@ -13,7 +13,7 @@
       "additionalProperties": false,
       "required": ["zrh_version", "source_commit", "task", "layout", "seed", "robot", "model", "information_mode", "depth_enabled", "physics_device", "launch_config_ref"],
       "properties": {
-        "zrh_version": {"enum": ["ZRH v0.6.1", "ZRH v2.0.0"]},
+        "zrh_version": {"enum": ["ZRH v0.6.1", "ZRH v2.0.0", "ZRH v2.0.1"]},
         "source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
         "task": {"$ref": "#/$defs/id"},
         "layout": {"type": ["integer", "null"]},
