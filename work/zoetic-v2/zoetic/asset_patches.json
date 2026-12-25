@@ -1,0 +1,46 @@
+{
+  "schema": "zoetic.asset-patches.v2",
+  "enable_condition": {"robot": "b601", "physics_device": "cpu"},
+  "profiles": {
+    "egg_shell": {"path": "egg_contact_profile.json", "sha256": "69acbd9a79b93a2150353c38a2bc6216153dc18c0a327137bbe378bc062be368"},
+    "egg_tray": {"path": "egg_tray_contact_profile.json", "sha256": "ca260a7f949cd595608e489a71da517cf8a809a303e04b3e92468cd4405133fb"}
+  },
+  "number_models_sha256": {
+    "0": "580877d18e906d711071ca8b74f51e8b2d0f112df9d790bf41e582cdc3cf8491", "1": "dfd6de6b011e5ab1b8d321858f9b6e2a6850a153feed53595eacdbad3a1c490e", "2": "119edb5f5b59076b5bb8423c84924debc69c6120139c65e80b1e27f4350f8a32", "3": "7712ec64d42a7389298eb75d69241ef7b179bdec7d9b8b13c7e33bf1c9ab0ce9", "4": "e4ecd263c9392dee8d40efec7fb1869e242e164a8c45034543075fe4cad0ab48",
+    "5": "72d173ae12d82b194ed18c3ef286e083dfc486edcad8e673885a9691de5f7345", "6": "093d11ede112cc7c340c4977665d0795a011b61d6da6987f1b52890b2eb935a2", "7": "02fb5ebe8367e411c62c1d053d2811491ce5e7c5549c5075ac6a44f6419602ba", "8": "9854ef47aa0a76453e27e05a86401aca9b5d663aa29b8d2bf7cc360f816faaba", "9": "5c608d37b9fefdd83b94c7f1b307881a451c12d5ee7973c132d444266952cf0d",
+    "10": "83beb975dc4cb48be01578264590772f504339d1c0eee1733fb6701a8cd51aee", "11": "f917c9a38aee19dc674278efb63e187cd494c41d8d5beed1d2d1119a91f65d4d", "12": "f6ab2f6502ef37b9840b83a35d47a1b9115a27ffd015d9553f4e298af50e9d8d", "13": "2da3101769b9b985f395dfbef07b5f5cd47d937431e841b6cdecbdf76ad07c4c", "14": "60808655262722b3b5adaa231ee631ada84eef5c4802eb655e33679ba436dcda",
+    "15": "c130052ea8faa590b6f2070b5ede29981b2c348993c286d31e5b7497dc95e006", "16": "1e4482efcc4558072dac6008773eb24375c970c65f0c6ef0f701bf72ba1ed1c3", "17": "b11404295444b118466b08cfe9ecaf57795361d67c409de34e4bb50926426b5d", "18": "874c170692491a16bc0fd226495c32d034d5e50d2cc0221f5a7949e6bf953ae4", "19": "e525e40c39214625ee06cb6b1dba888dd7b826f8bf74ad1d0125b6b66dd97b59",
+    "20": "37adb0f40176680d359a23293fe4a23369234745a5b4bcfc64a812f9d22ab494", "21": "a66e9af0aadd5f5e1086fc3720f6fa64e839b28cafcbbe2cf0202efe2db58093", "22": "0bd9222ae678a02726a4dfb48c46ae209a0ac46d9803a11cc462f27da19b47be", "23": "3299429d53c2c4c032b93178ce05ecf3368238e99e7dc93cee99f38a2330ef0d", "24": "72f5a13abe2f379718c7575a0a9fbe1ac3bae7ea51516110af6b32388ea40a96",
+    "25": "bd4c061390719814b7c0bd95ac22beadc8742bcbe43c6c829c91435d48de5538", "26": "8e4ecf082a4b86f5b978d62a85d5ac90e4172ecabccba55d7c42f2699307d888", "27": "c6a7bd23cff13665eaa8e9c9318b94f643246c021bde6a9d85ca7e796c35ded0", "28": "617de057c813708f7f559a7f10ea318999e8d0a56e441a88f3e499d03ff57d71", "29": "edae445b06d8e5a384e31c64548ba30edd3d2fe7b2213c6bb2bd18ada9d4df5b",
+    "30": "a4158fd82e31dbb1054d22f811a8ce07a36aeda39dfd0a8c2090ed9b69eab90f", "31": "dc98fc708c2f1cd7d7aa0614111c2b1db73638ea230a18f38c1ac953e4a8e459", "32": "9128505990e113e7a8cc8cea0c4d6233a1cc36fb943333001c8f0181411e781e", "33": "fa6e34c29dd09c291e700b7e1d6e1377df669401f4c53a8620a7dff652240aa2", "34": "4ba26769b215e39d33050238215cba60379253caee3ab126e034416c0f3b120b",
+    "35": "84dff807b83dc6ffe0d35fb24309e22d8715a956bf221ccbb5a6bc23394409e0", "36": "faf84cf0b74da9123bdb5a53b3fa268545faddcdfbc1318c7675782b360ab812", "37": "72521677933456619a360af04c1d3867b52da50947f1d3dff14345da3e639d55", "38": "94aaae141912e84b8f1117c6f0d5792ec313d04c68963b3dd938ec9e1d54ed82", "39": "6b372c9d96823dd721233dcbdbf747e7750243d9e4ef1f513e8b3d5aaf4bffee",
+    "40": "92bd632db96b95ff8579bc553abcd86af72f531055da5e9478cba9bc8bda7ff5", "41": "e1ab096a5e847a8c939537df2ce445ef251cde5cb6a12138f2192157e1286f95", "42": "34c4009f96d5a445fe0e2c6d596da22e75ec53a68962ad076df825ed911ae3a3", "43": "897201925b1123c939a0cae3905be4a736d239bb3c7309d11fe8b7909a6fb9fb", "44": "c224a63583a865c20ca9cc6375c3192494624a65585d882e95086fd8df064cc9",
+    "45": "cf9d0aef21a30f48e5fec7d4ffbe929eaddd1720d36d0203e68566060c6729d1", "46": "d39b689ae0b69442fd46513be165a71dae8406c47b1ce454aa69ca015282305b", "47": "d34953015f68ed5b3352a7ac70ba7c4bb743ddaa9ea60934973e47ae4809ec70", "48": "ddc18f8f6a2c8d234f91062450b75edc48a4e70234ea31a482758c0fc48ed0c5", "49": "e7e5be8bb62ad93c2a9760bb7388baa06740d8dcd2b8c3e61b8b1ba77a234658"
+  },
+  "tasks": {
+    "arrange_largest_number": {"assets": [{"folder": "rigid", "category": "number", "models_ref": "number_models_sha256", "unit_scale": [1.0, 1.0, 1.0], "mass_kg": "positive", "kind": "digit_pre_mass_ccd", "speculative_ccd": true}]},
+    "arrange_largest_number_random": {"assets": [{"folder": "rigid", "category": "number", "models_ref": "number_models_sha256", "unit_scale": [1.0, 1.0, 1.0], "mass_kg": "positive", "kind": "digit_pre_mass_ccd", "speculative_ccd": true}]},
+    "fill_egg_holder": {
+      "assets": [
+        {"folder": "rigid", "category": "egg", "models": {"0": "867733884c64ee06b16374c7228e328824a16538d780f2ed2f61b889a8fc872d"}, "unit_scale": [1.0, 1.0, 1.0], "mass_kg": 0.3, "material": [0.6, 1.5, 0.0], "kind": "egg_shell", "profile": "egg_shell"},
+        {"folder": "articulation", "category": "egg_holder", "models": {"0": "417f7b067e13f5371c84164daf2d597dd29b7d96f7af8c3952758695e400f830"}, "unit_scale": [1.0, 1.0, 1.0], "mass_kg": null, "kind": "stage_only"}
+      ],
+      "stage_patch": {"kind": "egg_tray_and_fingers", "holder_category": "egg_holder", "holder_sha256": "417f7b067e13f5371c84164daf2d597dd29b7d96f7af8c3952758695e400f830", "fixed_base": false, "profile": "egg_tray", "finger_contact_offset_m": 0.00042, "finger_rest_offset_m": 0.0003, "solver_pos_iters": 80, "solver_vel_iters": 8}
+    },
+    "press_by_number": {
+      "assets": [{"folder": "articulation", "category": "SpringButton", "models": {"2": "0b5e0adeeaa15179b3ab14a56a581c960fe118d4917957b6914e3ecdd7a1330d", "3": "4be7c9213bff9aceaa5ea385707aeeb7b982bc63bed891a14ad95812e256aecd"}, "unit_scale": [1.0, 1.0, 1.0], "mass_kg": null, "kind": "stage_only"}],
+      "stage_patch": {"kind": "spring_button_and_fingers", "models": {"2": "0b5e0adeeaa15179b3ab14a56a581c960fe118d4917957b6914e3ecdd7a1330d", "3": "4be7c9213bff9aceaa5ea385707aeeb7b982bc63bed891a14ad95812e256aecd"}, "solver_pos_iters": 192, "solver_vel_iters": 4, "rest_offset_m": 0.0003}
+    },
+    "insert_tubes": {"assets": [{"folder": "rigid", "category": "test_tube", "models": {"2": "e7ef90e9bf1fa1db63359c5317d6bd990dcb3475576478741fead8f6977e004e"}, "unit_scale": [1.0, 1.0, 1.0], "mass_kg": 0.06, "kind": "test_tube_prisms", "speculative_ccd": true, "position_iterations": 32}]},
+    "sweep_blocks": {
+      "assets": [{"folder": "rigid", "category": "broom_shovel", "models": {"0": "d0a7c11437705ab739d8fbc9e580a35f754126176f77776d5ed706171b221218"}, "unit_scale": [1.0, 1.0, 1.0], "mass_kg": 0.15, "kind": "broom_shovel_sdf", "sdf_resolution": 256, "contact_offset_m": 0.00095, "rest_offset_m": 0.0, "com_m": [-0.00016253694775514305, -0.02584693394601345, -0.009795153513550758], "axes_xyzw": [0.07811139523983002, 0.0015481531154364347, 0.002341761952266097, 0.9969407320022583], "moments_kg_m2": [0.0007328541384809292, 0.0004223830267693659, 0.0011201616507317473]}],
+      "stage_patch": {"kind": "right_fingers_sdf", "sdf_resolution": 256, "contact_offset_m": 0.0007, "rest_offset_m": 0.00035}
+    },
+    "play_Xylophone": {
+      "assets": [
+        {"folder": "geometry", "category": "xylophone", "models": {"0": "c58597cf8b7f8d046fc3463ba0a3e4575f574bee1266fb2753e09eaec9993d32"}, "unit_scale": [1.0, 1.0, 1.0], "mass_kg": 0.0, "kind": "xylophone_mesh"},
+        {"folder": "rigid", "category": "mallet", "models": {"0": "f1c48a594f6348cc7dca8f2191e2992b815075aa932e0ec743d03843e1e717e9"}, "unit_scale": [1.0, 1.0, 1.0], "mass_kg": 0.02, "kind": "mallet_sphere", "head_radius_m": 0.013, "com_m": [0.00014711031690239906, 0.05164400860667229, 3.666810516733676e-05], "tensor": [[0.00012515518756, 1.51621023e-07, -5.2496e-09], [1.51621023e-07, 9.89045589e-07, -1.04556385e-07], [-5.2496e-09, -1.04556385e-07, 0.000125154329]]}
+      ]
+    }
+  }
+}

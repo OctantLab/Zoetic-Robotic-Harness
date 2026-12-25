@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ZRH 统一任务运行记录 v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format_version", "report_type", "run_id", "config", "events", "evidence", "result", "gaps"],
+  "properties": {
+    "format_version": {"const": 1},
+    "report_type": {"const": "任务运行报告"},
+    "run_id": {"$ref": "#/$defs/id"},
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["zrh_version", "source_commit", "task", "layout", "seed", "robot", "model", "information_mode", "depth_enabled", "physics_device", "launch_config_ref"],
+      "properties": {
+        "zrh_version": {"enum": ["ZRH v0.6.1", "ZRH v2.0.0", "ZRH v2.0.1"]},
+        "source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "task": {"$ref": "#/$defs/id"},
+        "layout": {"type": ["integer", "null"]},
+        "seed": {"type": ["integer", "null"]},
+        "robot": {"$ref": "#/$defs/id"},
+        "model": {"type": ["string", "null"], "minLength": 1},
+        "information_mode": {"enum": ["仅传感器模式", "空间坐标开放模式", "全信息可行性测试"]},
+        "depth_enabled": {"type": "boolean"},
+        "physics_device": {"type": ["string", "null"], "minLength": 1},
+        "launch_config_ref": {"$ref": "#/$defs/id"}
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "visibility", "round_id", "request_id", "action_id", "wall_s", "sim_s", "parent_ids", "evidence_ids"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "kind": {"enum": ["run_start", "round_start", "request_input", "request_output", "observation", "file_read", "tool_call", "tool_result", "action_command", "action_feedback", "self_assessment", "offline_evaluation", "run_end"]},
+          "visibility": {"enum": ["published", "sent_to_model", "read_by_program", "host_only", "unknown"]},
+          "round_id": {"$ref": "#/$defs/nullableId"},
+          "request_id": {"$ref": "#/$defs/nullableId"},
+          "action_id": {"$ref": "#/$defs/nullableId"},
+          "wall_s": {"$ref": "#/$defs/time"},
+          "sim_s": {"$ref": "#/$defs/time"},
+          "parent_ids": {"$ref": "#/$defs/ids"},
+          "evidence_ids": {"$ref": "#/$defs/ids"}
+        },
+        "allOf": [
+          {"if": {"properties": {"kind": {"const": "offline_evaluation"}}}, "then": {"properties": {"visibility": {"const": "host_only"}}}},
+          {"if": {"properties": {"kind": {"enum": ["request_input", "request_output"]}}}, "then": {"properties": {"round_id": {"$ref": "#/$defs/id"}, "request_id": {"$ref": "#/$defs/id"}}}},
+          {"if": {"properties": {"kind": {"enum": ["action_command", "action_feedback"]}}}, "then": {"properties": {"action_id": {"$ref": "#/$defs/id"}}}}
+        ]
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path", "sha256", "media_type", "source_format"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "path": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)private-cli-home)[^\\\\]+$"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "media_type": {"$ref": "#/$defs/id"},
+          "source_format": {"$ref": "#/$defs/id"}
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["termination", "self_report_met", "original_reward", "within_original_limit", "without_arms_home_met", "physical_goal_met", "physical_evidence_ids", "token_counts"],
+      "properties": {
+        "termination": {"enum": ["model_finished", "controller_finished", "limit_reached", "cancelled", "runtime_error"]},
+        "self_report_met": {"type": ["boolean", "null"]},
+        "original_reward": {"type": ["number", "null"]},
+        "within_original_limit": {"type": ["boolean", "null"]},
+        "without_arms_home_met": {"type": ["boolean", "null"]},
+        "physical_goal_met": {"type": ["boolean", "null"]},
+        "physical_evidence_ids": {"$ref": "#/$defs/ids"},
+        "token_counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input", "cached_input", "output", "reasoning"],
+          "properties": {
+            "input": {"$ref": "#/$defs/count"}, "cached_input": {"$ref": "#/$defs/count"},
+            "output": {"$ref": "#/$defs/count"}, "reasoning": {"$ref": "#/$defs/count"}
+          }
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"physical_goal_met": {"type": "boolean"}}}, "then": {"properties": {"physical_evidence_ids": {"minItems": 1}}}}
+      ]
+    },
+    "gaps": {"type": "array", "items": {"type": "object", "required": ["field_or_event", "reason"], "additionalProperties": false, "properties": {"field_or_event": {"$ref": "#/$defs/id"}, "reason": {"$ref": "#/$defs/id"}}}}
+  },
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "nullableId": {"type": ["string", "null"], "minLength": 1},
+    "ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+    "time": {"type": ["number", "null"], "minimum": 0},
+    "count": {"type": ["integer", "null"], "minimum": 0}
+  }
+}
