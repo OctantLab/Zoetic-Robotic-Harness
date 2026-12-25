@@ -1,29 +1,30 @@
-# ZRH v0.6.1
+# Zoetic Robotic Harness (ZRH)
 
-Zoetic Robotic Harness 用于 RoboDojo 双臂仿真、模型工具调用和任务运行记录。版本号见 [HARNESS_VERSION](HARNESS_VERSION)。
+ZRH 用于 RoboDojo 双臂机器人仿真。它把相机观测和机器人读数交给模型，接收工具调用，执行动作，并记录每次请求、动作回执和评估结果。
 
-## 源码入口
+## v0.6.1
 
-| 模块 | 位置 |
-| --- | --- |
-| M01 运行管理 | [任务入口](ora-task-compat/robodojo_generic/launch_formal.py) |
-| M02 模型接入 | [模型调用](ora-task-compat/robodojo_generic/formal_cli.py)、[Codex](ora-codex-cli/runtime)、[Antigravity](ora-agy-cli/runtime) |
-| M05 工具层、M06 执行通道 | [工具](ora-task-compat/robodojo_generic/formal_tools.py)、[动作执行](ora-task-compat/robodojo_generic/formal_execution.py) |
-| M09 机器人适配、M10 仿真后端 | [B601](ora-b601-pickup)、[RoboDojo](ora-task-compat/robodojo_generic) |
-| M13 审计与存储、M14 回放与报告 | [存储说明](STORAGE_AND_REPORTING_GUIDE.md)、[回放工具](ora-task-compat/tools/README-viewer.md) |
+- [源码与运行入口](work/README.md)
+- [更新记录](work/CHANGELOG.md) 和 [已知限制](work/KNOWN_LIMITATIONS.md)
+- [M13 审计与存储说明](work/STORAGE_AND_REPORTING_GUIDE.md)
 
-## 目录与依赖
-
-本仓库对应 Robotics 工作区下的 `work/`。请保留这一层目录，路径解析依赖工作区结构。若同时使用 v2.0.1，请将其单独检出到 `work/zoetic-v2/`。
-
-在配置好 Python 环境后，可从本仓库根目录查看入口参数。
+从仓库根目录查看 M01 运行管理的参数。
 
 ```bash
-python -B ora-task-compat/robodojo_generic/launch_formal.py --help
+cat work/HARNESS_VERSION
+python -B work/ora-task-compat/robodojo_generic/launch_formal.py --help
 ```
 
-正式任务还需要外部 ORA 源码、Isaac Sim、RoboDojo 运行环境与场景资产、机器人文件、相应的模型登录和独立数据容器。部分配置绑定原机器路径。迁移时请核对路径、存储和模型隔离条件，并重新生成运行资格证明。仓库不包含外部环境、实验数据、模型凭据或既有资格证明。
+本版本保留工作区目录结构。运行环境、机器人与场景资产、私有配置、实验数据和模型资格证明需要另行准备。上游 ORA 的版本及补丁记录保存在 [work/ora-local](work/ora-local/)。
 
-## M13 审计与存储
+## M13 版本记录
 
-这是基于本地提交 `ce11d06` 的工作区源码快照，包含发布时的源码修订和测试。上游 ORA 参考提交见 [ORA_HEAD](ora-local/ORA_HEAD)，本项目的改动见 [适配补丁](ora-local/ora-local-edits.patch)。补丁所涉上游代码的[许可证](ora-local/UPSTREAM_LICENSE)及[声明](ora-local/UPSTREAM_NOTICE)随附保存。
+发布标签 `v0.6.1` 包含基于 `ce11d06` 的工作区源码、测试和文档。原仓库的历史分支位于 `v0/` 下。历史标签 `harness-v0.6.1` 仍指向对应历史版本，早于这次发布快照。
+
+## M02 模型接入
+
+发布版的 DeepSeek 和 Gemini 默认凭据文件分别位于当前用户的 `~/.config/zrh/deepseek.md` 和 `~/.config/zrh/gemini.md`。凭据由宿主机在仓库外管理，勿提交到 Git。
+
+## M13 发布说明
+
+此发布副本已清理个人邮箱和本机路径，历史提交标识已更新。请重新克隆仓库，避免将早期本地副本中的旧记录推回远端。使用实验存储前，请在仓库外设置 `ZRH_STORAGE_UUID` 和 `ZRH_STORAGE_MOUNT`，详见[存储说明](work/STORAGE_AND_REPORTING_GUIDE.md)。
