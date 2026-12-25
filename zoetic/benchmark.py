@@ -105,7 +105,7 @@ def _read_a(path: Path):
     conditions = dict(
         mode=request["mode"], model=config["policy_model"], effort=request["effort"],
         speed=request["speed"], robot=config["robot"], physics=config["physics_device"],
-        clean=config["clean_prompts"], info=info, guidance=config.get("spatial_guidance") or "off",
+        clean=config["clean_prompts"], skills_lib=bool(config.get("include_skills_lib", False)), info=info, guidance=config.get("spatial_guidance") or "off",
         depth=config["depth_camera"], memory=config["single_run_memory_hindsight"],
         table=config["table_plane_source"], rounds=request["max_model_calls"],
         model_budget=config["policy_time_limit_s"],
@@ -133,7 +133,7 @@ def _read_b(path: Path):
     if meta.get("run_id") != path.name or meta.get("source_clean") is not True:
         raise PairwiseLockViolation("ZRH v2.0.1 needs a bound run ID and a recorded clean revision")
     c = meta["config"]
-    if c["policy_kind"] != "codex_cli" or c["run_all_rounds"] or c["task_time_limit_ticks"] is not None or c["experience_cards_dir"]:
+    if c["policy_kind"] not in ("codex_cli", "agy_cli") or c["run_all_rounds"] or c["task_time_limit_ticks"] is not None or c["experience_cards_dir"]:
         raise PairwiseLockViolation("ZRH v2.0.1 differs from the native CLI baseline budget or experience setting")
     qual = meta.get("qualification")
     if not isinstance(qual, dict) or not qual.get("run_id"):
@@ -189,8 +189,8 @@ def _read_b(path: Path):
 
     conditions = dict(
         mode=c["mode"], model=c["model"], effort="high", speed=c["speed"], robot=c["robot"],
-        physics=c["physics_device"], clean=c["clean_mode"], info=c["info_mode"],
-        guidance=c["spatial_guidance"], depth=c["depth_enabled"], memory=c["single_run_memory"],
+        physics=c["physics_device"], clean=c["clean_mode"], skills_lib=c.get("include_skills_lib", True),
+        info=c["info_mode"], guidance=c["spatial_guidance"], depth=c["depth_enabled"], memory=c["single_run_memory"],
         table=c["table_plane_mode"], rounds=c["max_rounds"], model_budget=c["policy_time_limit_s"],
     )
     return ("b_atomic", c, conditions, meta["git_commit"], meta["layout_sha256"])

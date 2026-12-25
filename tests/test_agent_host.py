@@ -259,9 +259,15 @@ def main():
     assert not pathlib.Path("/run/media").exists(), "storage mount leaked"
     assert not pathlib.Path("/public/../../run.db").exists()
     assert [n for _, n in socket.if_nameindex()] == ["lo"], "non-loopback net leaked"
-    assert pathlib.Path("/lib/skills.py").is_file(), "/lib/skills.py missing"
-    # /public and /lib/skills.py must be read-only
-    for ro_target in ("/public/hack.txt", "/lib/skills.py"):
+    skills_path = pathlib.Path("/lib/skills.py")
+    expect_skills = os.environ.get("ZOETIC_EXPECT_SKILLS_LIB")
+    if expect_skills == "1":
+        assert skills_path.is_file(), "/lib/skills.py missing"
+    elif expect_skills == "0":
+        assert not skills_path.exists(), "/lib/skills.py unexpectedly mounted"
+    # /public and (when mounted) /lib/skills.py must be read-only
+    ro_targets = ["/public/hack.txt"] + (["/lib/skills.py"] if skills_path.exists() else [])
+    for ro_target in ro_targets:
         try:
             open(ro_target, "a").close()
             raise AssertionError(f"{ro_target} was writable!")
@@ -439,7 +445,7 @@ def test_prompts_10_field_schema_and_zero_scoring_or_time_leakage(isolated_run_e
             )
             assert not forbidden_Leak_patterns.search(sys_p), f"Forbidden leak in system prompt ({info_mode}, clean={clean}): {sys_p}"
             assert not forbidden_Leak_patterns.search(usr_p), f"Forbidden leak in user prompt ({info_mode}, clean={clean}): {usr_p}"
-            assert "/lib/skills.py" in sys_p
+            assert "/lib/skills.py" not in sys_p
             assert EXPLORATION_DECLARATION in sys_p
             assert "/experience/grasp.md" in sys_p and "/experience/grasp.other-ways.md" in sys_p
             if clean:
@@ -453,6 +459,10 @@ def test_prompts_10_field_schema_and_zero_scoring_or_time_leakage(isolated_run_e
             assert rs["native_control_ticks_used"] == 50
             assert rs["native_control_ticks_allowed"] is None
             assert "policy_seconds_used" not in rs and "policy_seconds_allowed" not in rs
+
+    cfg_skills = RunConfig(task="deposit_coin", include_skills_lib=True).validated()
+    sys_skills = build_system_prompt(cfg_skills, "Put the coin into the piggy bank.")
+    assert "/lib/skills.py" in sys_skills
 
 
 def test_prompts_spatial_guidance_and_single_run_memory_prefix_stability() -> None:

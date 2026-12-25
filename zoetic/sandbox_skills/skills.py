@@ -44,7 +44,7 @@ def approach_and_grasp(
 
     r_desc = _call_tool(tools, "move_line", {"arm": arm, "pose_xyz_xyzw": _pose7(grasp_xyz, orientation_xyzw), "speed_scale": float(descend_speed_scale), "open_jaws": True})
     receipts.append(r_desc)
-    if abort_on_incomplete_approach and r_desc.get("stop_reason") not in ("completed_trajectory", "stalled"):
+    if abort_on_incomplete_approach and r_desc.get("stop_reason") not in ("completed_trajectory", "fingers_stopped_before_target", "stalled"):
         return {"arm": arm, "stopped_stage": "descend", "receipts": receipts, "post_state": _call_tool(tools, "robot_state", {})}
 
     receipts.append(_call_tool(tools, "gripper", {"arm": arm, "width_m": float(close_width_m)}))

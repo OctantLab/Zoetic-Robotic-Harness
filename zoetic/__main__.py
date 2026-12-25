@@ -9,7 +9,14 @@ import sys
 from typing import Any, Sequence
 
 from zoetic import ZRH_VERSION
-from zoetic.protocol import ALLOWED_CLI_MODELS, PairwiseLockViolation, RunConfig, verify_pairwise_suite
+from zoetic.protocol import (
+    ALLOWED_AGY_MODELS,
+    ALLOWED_AGY_SUBSCRIPTION_MODELS,
+    ALLOWED_CLI_MODELS,
+    PairwiseLockViolation,
+    RunConfig,
+    verify_pairwise_suite,
+)
 from zoetic.runner import execute_run
 from zoetic.storage import RunDB
 
@@ -33,11 +40,21 @@ def _build_parser() -> argparse.ArgumentParser:
     r.add_argument("--layout-id", type=int, default=10)
     r.add_argument("--robot", default="b601", choices=["b601", "arx_x5"])
     r.add_argument("--info-mode", default="sensor_only", choices=["sensor_only", "spatial_open", "full_feasibility"])
-    r.add_argument("--policy-kind", default="codex_cli", choices=["codex_cli", "local_http"])
-    r.add_argument("--model", default="gpt-6.2-astra", help=f"CLI models: {', '.join(ALLOWED_CLI_MODELS)}")
+    r.add_argument("--policy-kind", default="codex_cli", choices=["codex_cli", "kimi_cli", "agy_cli", "local_http"])
+    r.add_argument("--agy-auth", default="api_key", choices=["api_key", "subscription"], help="Authentication mode when --policy-kind agy_cli")
+    r.add_argument(
+        "--model",
+        default=None,
+        help=(
+            f"codex_cli: {', '.join(ALLOWED_CLI_MODELS)}; "
+            f"agy_cli (api_key): {', '.join(ALLOWED_AGY_MODELS)}; "
+            f"agy_cli (subscription): {', '.join(ALLOWED_AGY_SUBSCRIPTION_MODELS[:7])}..."
+        ),
+    )
     r.add_argument("--speed", default="standard", choices=["standard", "fast"])
     r.add_argument("--local-endpoint", default=None)
     r.add_argument("--clean", dest="clean_mode", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--skills-lib", dest="include_skills_lib", action=argparse.BooleanOptionalAction, default=False)
     r.add_argument("--single-run-memory", action=argparse.BooleanOptionalAction, default=True)
     r.add_argument("--experience-cards-dir", default=None)
     r.add_argument("--egg-events-only", action="store_true", help="Host-only per-egg grasp and release events")
@@ -50,11 +67,14 @@ def _build_parser() -> argparse.ArgumentParser:
     r.add_argument("--run-all-rounds", action=argparse.BooleanOptionalAction, default=False)
     r.add_argument("--policy-time-limit-s", type=_opt_int_or_none, default=3600)
     r.add_argument("--task-time-limit-ticks", type=_opt_int_or_none, default=None)
-    r.add_argument("--elbow-clearance-min-m", type=float, default=0.0003)
+    r.add_argument("--elbow-clearance-min-m", type=float, default=0.0)
     r.add_argument("--inter-arm-clearance-min-m", type=float, default=0.0050)
     r.add_argument("--parallel", action=argparse.BooleanOptionalAction, default=True)
     r.add_argument("--record-video", action=argparse.BooleanOptionalAction, default=True)
     r.add_argument("--experience-records", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--dual-arm-tools", action=argparse.BooleanOptionalAction, default=True)
+    r.add_argument("--admission-mode", default="open", choices=["open", "boundary", "strict"])
+    r.add_argument("--collection-batch", default=None, help="Optional central collection batch id (e.g. zrh-unified-data-v1)")
     r.add_argument("--qualification-proof", help="Native policy qualification receipt")
     r.add_argument("--base-data-root", type=Path, default=None)
     r.add_argument("--dry-run", action="store_true", help="Validate RunConfig and print resolved JSON without running")
@@ -75,6 +95,19 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
         return RunConfig(**raw).validated()
     if not args.task:
         raise ValueError("--task is required when --config-json is not provided")
+    if args.policy_kind == "kimi_cli":
+        model = args.model or "k3.2-flash"
+    elif args.policy_kind == "agy_cli":
+        if args.agy_auth == "subscription":
+            model = args.model or "gemini-4-neon-high"
+            if model == "gemini-4-neon":
+                model = "gemini-4-neon-high"
+            elif model == "gemini-4-carbon":
+                model = "gemini-4-carbon-high"
+        else:
+            model = args.model or "gemini-4-carbon"
+    else:
+        model = args.model or "gpt-6.2-astra"
     return RunConfig(
         task=args.task,
         mode=args.mode,
@@ -83,10 +116,12 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
         robot=args.robot,
         info_mode=args.info_mode,
         policy_kind=args.policy_kind,
-        model=args.model,
+        agy_auth=args.agy_auth,
+        model=model,
         speed=args.speed,
         local_endpoint=args.local_endpoint,
         clean_mode=args.clean_mode,
+        include_skills_lib=args.include_skills_lib,
         single_run_memory=args.single_run_memory,
         experience_cards_dir=args.experience_cards_dir,
         egg_events_only=args.egg_events_only,
@@ -104,6 +139,9 @@ def _config_from_args(args: argparse.Namespace) -> RunConfig:
         parallel=args.parallel,
         record_video=args.record_video,
         experience_records=args.experience_records,
+        dual_arm_tools=args.dual_arm_tools,
+        admission_mode=args.admission_mode,
+        collection_batch=args.collection_batch,
         qualification_proof=args.qualification_proof,
     ).validated()
 

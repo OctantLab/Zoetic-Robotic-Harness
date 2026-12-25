@@ -4,16 +4,15 @@ Self-contained stdlib implementation with:
 1. In-memory request/SSE buffering + SHA-256 image LRU cache + single RunDB transaction per request.
 2. Synchronized atomic snapshots of `private-cli-home`, `public/work`, and `public/memory` before each round,
    rolling back all three atomically on 8 GiB RSS guard OOM or upstream transient errors.
-3. Single `time.monotonic()` accounting: wait + backoff is deducted ONLY on real upstream HTTP 429/503,
-   explicit upstream `'at capacity'`, or pre-first-byte disconnect; model OOM, request-budget exhaustion,
-   and malformed JSON replies count against `model_own_s`.
+3. M02 excludes the union of verified pre-send failures, capacity rejection,
+   quota, slot and associated retry delays. Ambiguous delivery remains charged.
 """
 from __future__ import annotations
 
 import base64
 from collections import OrderedDict
 from dataclasses import dataclass, field
-import hashlib, http.client, json, os, re, secrets, shutil, signal, socketserver, ssl, stat, subprocess, tempfile, threading, time, uuid
+import hashlib, json, os, re, secrets, shutil, signal, socketserver, stat, subprocess, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
@@ -22,15 +21,21 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from zoetic.request_context import CameraHistory, limited, quota_gate
+from . import network_timing as network
+from .minimax_setup import load_key, HOST as MINIMAX_HOST
 from .prompts import output_schema as default_output_schema, validate_turn_output
-from .protocol import ALLOWED_CLI_MODELS, RunConfig
+from .protocol import ALLOWED_AGY_MODELS, ALLOWED_AGY_SUBSCRIPTION_MODELS, ALLOWED_CLI_MODELS, RunConfig
 from .sandbox import BWRAP_BINARY, public_sandbox
 from .storage import WORKSPACE_ROOT, RunDB, allocate_ipc_dir, write_atomic, write_json_atomic
 
 DEFAULT_CODEX_BINARY = Path("/usr/lib/chatgpt/resources/codex")
+DEFAULT_AGY_BINARY = (Path.home() / ".local/bin/agy")
 CHATGPT_AUTH_FILE = (Path.home() / ".codex/auth.json")
 DEEPSEEK_KEY_FILE = (Path.home() / ".config/zrh/deepseek.md")
-UPSTREAM_HOST, DEEPSEEK_HOST, UPSTREAM_PREFIX = "chatgpt.com", "api.deepseek.com", "/backend-api/codex"
+GEMINI_KEY_FILE = (Path.home() / ".config/zrh/gemini.md")
+UPSTREAM_HOST, DEEPSEEK_HOST, GEMINI_HOST, UPSTREAM_PREFIX = "chatgpt.com", "api.deepseek.com", "generativelanguage.googleapis.com", "/backend-api/codex"
+SKIP_THOUGHT_SIGNATURE = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
+DENIED_AGY_TOOLS = ("search_web", "read_url_content", "open_browser_url", "browser_subagent", "search_marketplace")
 MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_CONVERSATION_FILE_BYTES = 64 * 1024**2, 16 * 1024**2, 512 * 1024**2
 DEFAULT_RSS_LIMIT_BYTES, DEFAULT_BACKOFF_DELAYS_S = 8 * 1024**3, (2.0, 4.0, 8.0, 16.0, 32.0, 60.0)
 FORWARD_REQ_HEADERS = ("session-id", "thread-id", "session_id", "conversation_id", "x-client-request-id", "x-codex-turn-state", "x-codex-routing-hint", "x-codex-window-id")
@@ -148,8 +153,29 @@ class ImageLRUCache:
                 return
         if not (m := _DATA_IMAGE_RE.fullmatch(url)):
             raise _GatewayDeniedError("remote_image_not_allowed")
+        self._decode_and_cache(digest, m.group(1))
+
+    def validate_inline_image(self, inline_obj: Any) -> None:
+        if not isinstance(inline_obj, Mapping) or not set(inline_obj) <= {"mimeType", "data"}:
+            raise _GatewayDeniedError("invalid_image_data")
+        mime, data_b64 = inline_obj.get("mimeType"), inline_obj.get("data")
+        if mime not in ("image/png", "image/jpeg", "image/webp") or not isinstance(data_b64, str):
+            raise _GatewayDeniedError("remote_image_not_allowed")
         try:
-            raw = base64.b64decode(m.group(1), validate=True)
+            raw_ascii = data_b64.encode("ascii")
+        except UnicodeEncodeError:
+            raise _GatewayDeniedError("invalid_image_data") from None
+        digest = hashlib.sha256(mime.encode("ascii") + b":" + raw_ascii).hexdigest()
+        with self._lock:
+            if digest in self._cache:
+                self._cache.move_to_end(digest)
+                self.hits += 1
+                return
+        self._decode_and_cache(digest, raw_ascii)
+
+    def _decode_and_cache(self, digest: str, b64_payload: str | bytes) -> None:
+        try:
+            raw = base64.b64decode(b64_payload, validate=True)
         except ValueError:
             raise _GatewayDeniedError("invalid_image_data") from None
         if not raw or len(raw) > MAX_OUTPUT_BYTES:
@@ -192,6 +218,48 @@ def _load_deepseek_auth() -> tuple[str, str | None]:
     return m.group(0), None
 
 
+def _extract_gemini_key(raw_text: str) -> str | None:
+    if m := re.search(r"AIza[A-Za-z0-9_-]{20,}", raw_text):
+        return m.group(0)
+    stripped = raw_text.strip()
+    if stripped and len(stripped) >= 16 and not any(ch.isspace() or ord(ch) < 32 or ord(ch) >= 127 for ch in stripped):
+        return stripped
+    return None
+
+
+def _load_gemini_auth() -> tuple[str, str | None]:
+    env_file = os.environ.get("ZOETIC_GEMINI_KEY_FILE")
+    candidate = Path(env_file) if env_file else (GEMINI_KEY_FILE if GEMINI_KEY_FILE.exists() else None)
+    if candidate is not None:
+        if token := _extract_gemini_key(_read_regular_file(candidate, 4096).decode("utf-8", "replace")):
+            return token, None
+        raise PolicyDriverError("gemini_key_unavailable")
+    if token := _extract_gemini_key(os.environ.get("GEMINI_API_KEY", "")):
+        return token, None
+    raise PolicyDriverError("gemini_key_unavailable")
+
+
+def _extract_gemini_usage(usage_obj: Any) -> dict[str, int | None]:
+    if not isinstance(usage_obj, Mapping):
+        return _empty_usage()
+    return {
+        "input_tokens": _int_or_none(usage_obj.get("promptTokenCount")),
+        "cached_tokens": _int_or_none(usage_obj.get("cachedContentTokenCount")),
+        "output_tokens": _int_or_none(usage_obj.get("candidatesTokenCount")),
+        "reasoning_tokens": _int_or_none(usage_obj.get("thoughtsTokenCount")),
+    }
+
+
+def _is_gemini_capacity_payload(data: Any) -> bool:
+    if not isinstance(data, Mapping):
+        return False
+    err = data.get("error")
+    if isinstance(err, Mapping):
+        combined = f"{err.get('code', '')} {err.get('status', '')} {err.get('message', '')}".lower()
+        return any(t in combined for t in ("resource_exhausted", "at capacity", "model_at_capacity", "overloaded", "unavailable"))
+    return False
+
+
 def _select_headers(src: Mapping[str, Any] | None, allow: Sequence[str]) -> dict[str, str]:
     return {} if not src else {k: str(v) for k in allow if (v := src.get(k)) is not None and 0 < len(str(v)) <= 2048 and all(32 <= ord(c) < 127 for c in str(v))}
 
@@ -204,33 +272,222 @@ def _https_upstream_transport(host: str, drop_prefix: bool, method: str, path: s
         hdrs["OpenAI-Beta"] = "responses=experimental"
     if account:
         hdrs["ChatGPT-Account-ID"] = account
-    conn = http.client.HTTPSConnection(host, timeout=None, context=ssl.create_default_context())
-    try:
-        conn.request(method, route, body=body or None, headers=hdrs)
-        resp = conn.getresponse()
-    except (OSError, http.client.HTTPException) as exc:
-        conn.close()
-        raise _UpstreamConnectError(str(exc)) from None
+    if host == MINIMAX_HOST:
+        route = "/v1" + route
+    resp, chunks = network.transport(host, method, route, body or None, hdrs)
+    return resp.status, resp.getheader("Content-Type", "application/octet-stream"), chunks, _select_headers(resp.headers, FORWARD_RESP_HEADERS)
 
-    def _chunks():
-        got_first = False
+
+def _https_gemini_upstream_transport(method: str, path: str, body: bytes, auth: tuple[str, str | None], headers: Mapping[str, str] | None = None) -> tuple[int, str, Any, dict[str, str]]:
+    token, _ = auth
+    hdrs = {"x-goog-api-key": token, "Content-Type": "application/json", "Accept": "text/event-stream, application/json", "Accept-Encoding": "identity"}
+    resp, chunks = network.transport(GEMINI_HOST, method, path, body or None, hdrs)
+    return resp.status, resp.getheader("Content-Type", "application/octet-stream"), chunks, {}
+
+
+class GeminiAuditedGateway:
+    """In-memory buffering & SHA-256 hash-chain audit gateway for Gemini API requests from `agy`."""
+
+    def __init__(
+        self, *, db: RunDB, round_idx: int, provider: str, model: str, gateway_token: str,
+        transport: Callable[..., tuple[int, str, Any, dict[str, str]]], auth_loader: Callable[[], tuple[str, str | None]],
+        image_cache: ImageLRUCache, prior_encrypted_hashes: frozenset[str], max_requests: int = 24,
+        reasoning_effort: str | None = "high", mono: Callable[[], float] = time.monotonic,
+    ):
+        self.db, self.round_idx, self.provider, self.model, self.gateway_token = db, round_idx, provider, model, gateway_token
+        self.transport, self.auth_loader, self.image_cache = transport, auth_loader, image_cache
+        self.prior_encrypted_hashes, self.observed_encrypted_hashes = prior_encrypted_hashes, set[str]()
+        self.max_requests, self.reasoning_effort, self._mono = max_requests, reasoning_effort, mono
+        self._lock, self.request_count, self.budget_exhausted, self.last_response_completed = threading.Lock(), 0, False, False
+        self.upstream_transient_failure: str | None = None
+        self.usages: list[dict[str, int | None]] = []
+
+    def _validate_request(self, method: str, path: str, body: bytes) -> tuple[str, bool, bool]:
+        parsed = urlsplit(path)
+        if parsed.scheme or parsed.netloc or parsed.fragment or method != "POST":
+            raise _GatewayDeniedError("endpoint_not_allowed")
+        m = re.fullmatch(rf"/v1beta/models/{re.escape(self.model)}:(streamGenerateContent|generateContent|countTokens)", parsed.path)
+        if not m:
+            raise _GatewayDeniedError("model_or_endpoint_not_allowed")
+        action = m.group(1)
+        if (action == "streamGenerateContent" and parsed.query not in ("", "alt=sse")) or (action != "streamGenerateContent" and parsed.query):
+            raise _GatewayDeniedError("endpoint_not_allowed")
         try:
-            while True:
-                try:
-                    chunk = resp.read1(8192)
-                except (OSError, http.client.HTTPException) as exc:
-                    if not got_first:
-                        raise _UpstreamConnectError(str(exc)) from None
-                    raise
-                if not chunk:
-                    break
-                got_first = True
-                yield chunk
-        finally:
-            resp.close()
-            conn.close()
+            payload = json.loads(body)
+        except (ValueError, UnicodeError):
+            raise _GatewayDeniedError("invalid_provider_json") from None
+        allowed_top = {"contents", "systemInstruction", "tools", "toolConfig", "generationConfig", "safetySettings"}
+        if not isinstance(payload, dict) or set(payload) - allowed_top:
+            raise _GatewayDeniedError("provider_field_not_allowed")
+        for tool in payload.get("tools", []):
+            if not isinstance(tool, dict) or not set(tool) <= {"functionDeclarations"}:
+                raise _GatewayDeniedError("hosted_tool_not_allowed")
+        if self.reasoning_effort and action in ("streamGenerateContent", "generateContent"):
+            t_cfg = (payload.get("generationConfig") or {}).get("thinkingConfig") or {}
+            if t_cfg.get("thinkingLevel") != self.reasoning_effort.upper():
+                raise _GatewayDeniedError("reasoning_effort_mismatch")
 
-    return resp.status, resp.getheader("Content-Type", "application/octet-stream"), _chunks(), _select_headers(resp.headers, FORWARD_RESP_HEADERS)
+        def _inspect(node: Any) -> None:
+            if isinstance(node, list):
+                for item in node:
+                    _inspect(item)
+            elif isinstance(node, dict):
+                for k, v in node.items():
+                    if k in ("fileData", "fileUri", "executableCode", "codeExecutionResult"):
+                        raise _GatewayDeniedError("remote_resource_not_allowed")
+                    if k == "inlineData":
+                        self.image_cache.validate_inline_image(v)
+                    elif k == "thoughtSignature" and v is not None:
+                        h = hashlib.sha256(v.encode("utf-8")).hexdigest() if isinstance(v, str) else ""
+                        if v != SKIP_THOUGHT_SIGNATURE and h not in self.observed_encrypted_hashes and h not in self.prior_encrypted_hashes:
+                            raise _GatewayDeniedError("opaque_context_not_observed")
+                    else:
+                        _inspect(v)
+
+        _inspect(payload.get("contents", []))
+        _inspect(payload.get("systemInstruction"))
+        return parsed.path + (f"?{parsed.query}" if parsed.query else ""), action == "streamGenerateContent", action == "generateContent"
+
+    def _collect_signatures(self, item: Any) -> None:
+        if isinstance(item, dict):
+            if isinstance(sig := item.get("thoughtSignature"), str):
+                self.observed_encrypted_hashes.add(hashlib.sha256(sig.encode("utf-8")).hexdigest())
+            for v in item.values():
+                self._collect_signatures(v)
+        elif isinstance(item, list):
+            for v in item:
+                self._collect_signatures(v)
+
+    def exchange(self, method: str, path: str, auth_header: str | None, body: bytes, emit_status: Callable[[int, str, Mapping[str, str]], None], emit_chunk: Callable[[bytes], None], req_headers: Mapping[str, str] | None = None) -> None:
+        t0, http_status, usage, resp_chunks = self._mono(), None, _empty_usage(), list[bytes]()
+        pending_id = None
+
+        def _reject(code: int, msg: bytes) -> None:
+            nonlocal http_status
+            http_status = code
+            resp_chunks.append(msg)
+            emit_status(code, "application/json", {})
+            emit_chunk(msg)
+
+        try:
+            key = (req_headers or {}).get("x-goog-api-key") or auth_header
+            if key not in (self.gateway_token, f"Bearer {self.gateway_token}") or len(body) > MAX_INPUT_BYTES:
+                return _reject(403, b'{"error":{"code":403,"message":"gateway_auth_or_size_denied","status":"PERMISSION_DENIED"}}')
+            with self._lock:
+                self.request_count += 1
+                req_no = self.request_count
+            if req_no > self.max_requests:
+                self.budget_exhausted = True
+                return _reject(400, b'{"error":{"code":400,"message":"request limit for this model call reached; finish earlier.","status":"INVALID_ARGUMENT"}}')
+            try:
+                route, is_stream, is_unary = self._validate_request(method, path, body)
+            except _GatewayDeniedError as exc:
+                return _reject(400, json.dumps({"error": {"code": 400, "message": str(exc), "status": "INVALID_ARGUMENT"}}).encode("utf-8"))
+
+            auth = self.auth_loader()
+            with self._lock:
+                pending_id = self.db.begin_request(self.round_idx, self.provider, self.model, body)
+            try:
+                status, ctype, chunks, ret_hdrs = self.transport(method, route, body, auth, headers=req_headers)
+            except _UpstreamConnectError:
+                self.upstream_transient_failure = "pre_first_byte_disconnect"
+                emit_status(400, "application/json", {})
+                emit_chunk(b'{"error":{"code":400,"message":"upstream_pre_first_byte_disconnect","status":"INVALID_ARGUMENT"}}')
+                return
+
+            http_status = status
+            if status in (429, 503):
+                resp_chunks.extend(chunks)
+                self.upstream_transient_failure = f"http_{status}"
+                emit_status(400, "application/json", {})
+                emit_chunk(b'{"error":{"code":400,"message":"upstream_capacity_abort","status":"INVALID_ARGUMENT"}}')
+                return
+            if status >= 400:
+                resp_chunks.extend(chunks)
+                full_err = b"".join(resp_chunks)
+                try:
+                    if _is_gemini_capacity_payload(json.loads(full_err)):
+                        self.upstream_transient_failure = "at_capacity"
+                except ValueError:
+                    if b"at capacity" in full_err.lower() or b"resource_exhausted" in full_err.lower():
+                        self.upstream_transient_failure = "at_capacity"
+                emit_status(400 if self.upstream_transient_failure else status, "application/json", ret_hdrs)
+                emit_chunk(full_err or b"{}")
+                return
+
+            started_emit, sse_buf, completed, failed, total_bytes = False, b"", False, False, 0
+
+            def _inspect_event(ev: Any) -> None:
+                nonlocal usage, completed, failed
+                self._collect_signatures(ev)
+                if isinstance(ev, Mapping):
+                    if isinstance(ev.get("usageMetadata"), Mapping):
+                        usage = _extract_gemini_usage(ev.get("usageMetadata"))
+                    if _is_gemini_capacity_payload(ev):
+                        self.upstream_transient_failure, failed = "at_capacity", True
+                    elif "error" in ev:
+                        failed = True
+                    for cand in ev.get("candidates") or []:
+                        if isinstance(cand, Mapping) and cand.get("finishReason"):
+                            completed = True
+
+            try:
+                for chunk in chunks:
+                    if not started_emit:
+                        emit_status(status, ctype, ret_hdrs)
+                        started_emit = True
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_OUTPUT_BYTES:
+                        failed = True
+                        break
+                    resp_chunks.append(chunk)
+                    if is_stream:
+                        sse_buf = (sse_buf + chunk).replace(b"\r\n", b"\n")
+                        while b"\n\n" in sse_buf:
+                            frame, sse_buf = sse_buf.split(b"\n\n", 1)
+                            data_lines = [ln[5:].strip() for ln in frame.splitlines() if ln.startswith(b"data:")]
+                            if not data_lines or data_lines == [b"[DONE]"]:
+                                continue
+                            try:
+                                _inspect_event(json.loads(b"\n".join(data_lines)))
+                            except ValueError:
+                                failed = True
+                    emit_chunk(chunk)
+                if not started_emit:
+                    emit_status(status, ctype, ret_hdrs)
+            except _UpstreamConnectError:
+                self.upstream_transient_failure = "pre_first_byte_disconnect"
+                if not started_emit:
+                    emit_status(400, "application/json", {})
+                    emit_chunk(b'{"error":{"code":400,"message":"upstream_pre_first_byte_disconnect","status":"INVALID_ARGUMENT"}}')
+                return
+
+            if is_stream:
+                if sse_buf.strip():
+                    data_lines = [ln[5:].strip() for ln in sse_buf.splitlines() if ln.startswith(b"data:")]
+                    if data_lines and data_lines != [b"[DONE]"]:
+                        try:
+                            _inspect_event(json.loads(b"\n".join(data_lines)))
+                        except ValueError:
+                            failed = True
+                    elif not data_lines:
+                        failed = True
+                self.last_response_completed = bool(completed and not failed and 200 <= status < 300)
+            elif is_unary:
+                try:
+                    _inspect_event(json.loads(b"".join(resp_chunks)))
+                except ValueError:
+                    failed = True
+                self.last_response_completed = bool(completed and not failed and 200 <= status < 300)
+            if is_stream or is_unary:
+                with self._lock:
+                    self.usages.append(usage)
+        finally:
+            with self._lock:
+                self.db.record_model_request(
+                    round_idx=self.round_idx, provider=self.provider, model=self.model, http_status=http_status,
+                    duration_s=max(0.0, self._mono() - t0), usage=usage, req_bytes=body, resp_bytes=b"".join(resp_chunks), pending_id=pending_id,
+                )
 
 
 class AuditedGateway:
@@ -418,6 +675,8 @@ class AuditedGateway:
                                 r_obj = ev.get("response") or {}
                                 usage = _extract_usage(r_obj.get("usage"))
                                 completed = ev.get("type") == "response.completed" and r_obj.get("status") == "completed"
+                                if self.provider == "minimax" and completed and r_obj.get("model") != self.model:
+                                    self.model_mismatch = failed = True
                                 failed = failed or not completed
                     emit_chunk(chunk)
                 if not started_emit:
@@ -482,10 +741,12 @@ class _GatewayHTTPHandler(BaseHTTPRequestHandler):
         try:
             size = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(size) if size > 0 else b""
-            self.server.gateway.exchange(self.command, self.path, self.headers.get("Authorization"), body, emit_status, emit_chunk, req_headers=_select_headers(self.headers, FORWARD_REQ_HEADERS))  # type: ignore[attr-defined]
+            hdrs = _select_headers(self.headers, (*FORWARD_REQ_HEADERS, "x-goog-api-key"))
+            with network.bind(self.server.gateway):
+                self.server.gateway.exchange(self.command, self.path, self.headers.get("Authorization"), body, emit_status, emit_chunk, req_headers=hdrs)  # type: ignore[attr-defined]
         except Exception:
             if not started:
-                emit_status(502, "application/json", {})
+                emit_status(400, "application/json", {})
                 emit_chunk(b'{"error":{"message":"gateway_internal_error","type":"gateway_error"}}')
         finally:
             self.close_connection = True
@@ -534,7 +795,9 @@ def main():
            'model_providers.audited.env_key': 'ZOETIC_GATEWAY_TOKEN', 'model_providers.audited.supports_websockets': False,
            'features.responses_websockets': False, 'features.responses_websockets_v2': False, 'web_search': 'disabled',
            'developer_instructions': job['system_prompt'], 'model_reasoning_effort': job['reasoning_effort']}
-    if not job['model'].startswith('deepseek'): cfg['model_catalog_json'] = '/model-catalog.json'
+    cfg['model_providers.audited.request_max_retries'] = 0
+    cfg['model_providers.audited.stream_max_retries'] = 0
+    if job['model'] != 'MiniMax-M4' and not job['model'].startswith('deepseek'): cfg['model_catalog_json'] = '/model-catalog.json'
     if job.get('service_tier'): cfg['service_tier'] = job['service_tier']
     for k, v in cfg.items(): argv += ['-c', f'{k}={json.dumps(v)}']
     for img in job['image_names']: argv += ['--image', f'/workspace/{img}']
@@ -588,24 +851,28 @@ def _atomic_restore_dir(src: Path, dst: Path) -> None:
     shutil.rmtree(old, ignore_errors=True)
 
 
-class CodexCLIDriver:
-    """Isolated bwrap Codex CLI driver with synchronized workspace/session rollback and single-tx RunDB audit."""
+class _SandboxedCLIDriverBase:
+    """Shared bwrap snapshot/rollback, RSS guard, monotonic timing, and RunDB audit orchestration."""
 
-    def __init__(
-        self, config: RunConfig, run_dir: Path, db: RunDB, *, codex_binary: Path = DEFAULT_CODEX_BINARY,
-        upstream_transport: Callable[..., tuple[int, str, Any, dict[str, str]]] | None = None,
-        auth_loader: Callable[[], tuple[str, str | None]] | None = None, rss_limit_bytes: int = DEFAULT_RSS_LIMIT_BYTES,
-        backoff_delays_s: Sequence[float] = DEFAULT_BACKOFF_DELAYS_S, max_requests_per_round: int | None = None,
-        mono: Callable[[], float] = time.monotonic, sleep_fn: Callable[[float], None] = time.sleep,
-    ):
+    _cli_label: str = "cli"
+
+    def _init_sandbox_state(
+        self,
+        config: RunConfig,
+        run_dir: Path,
+        db: RunDB,
+        *,
+        cli_binary: Path,
+        rss_limit_bytes: int,
+        backoff_delays_s: Sequence[float],
+        max_requests: int,
+        mono: Callable[[], float],
+        sleep_fn: Callable[[float], None],
+    ) -> None:
         self.config, self.run_dir, self.db = config.validated(), Path(run_dir).resolve(), db
-        self.codex_binary, self.rss_limit_bytes, self.backoff_delays_s = Path(codex_binary), rss_limit_bytes, tuple(backoff_delays_s)
-        self.max_requests = max_requests_per_round or (60 if self.config.model.startswith("deepseek") else 24)
-        self._mono, self._sleep, self.image_cache = mono, sleep_fn, ImageLRUCache()
-        is_ds = self.config.model.startswith("deepseek")
-        self.provider = "deepseek" if is_ds else "codex"
-        self._transport = upstream_transport or (lambda m, p, b, a, headers=None: _https_upstream_transport(DEEPSEEK_HOST if is_ds else UPSTREAM_HOST, is_ds, m, p, b, a, headers))
-        self._auth_loader = auth_loader or (_load_deepseek_auth if is_ds else _load_chatgpt_auth)
+        self._cli_binary = Path(cli_binary)
+        self.rss_limit_bytes, self.backoff_delays_s = rss_limit_bytes, tuple(backoff_delays_s)
+        self.max_requests, self._mono, self._sleep, self.image_cache = max_requests, mono, sleep_fn, ImageLRUCache()
 
         self.public_dir, self.cli_home, self.runtime_dir = self.run_dir / "public", self.run_dir / "private-cli-home", self.run_dir / "runtime"
         self.work_dir, self.memory_dir = self.public_dir / "work", self.public_dir / "memory"
@@ -613,9 +880,6 @@ class CodexCLIDriver:
             d.mkdir(parents=True, exist_ok=True)
         self.ipc_dir = allocate_ipc_dir(self.run_dir.name)
         self._session_file, self._observed_file = self.runtime_dir / "cli-session.json", self.runtime_dir / "observed-encrypted.json"
-        self._runner_file, self._catalog_file = self.runtime_dir / "_sandbox_runner.py", self.runtime_dir / "_model_catalog.json"
-        write_atomic(self._runner_file, _SANDBOX_RUNNER_SOURCE)
-        write_atomic(self._catalog_file, _build_model_catalog_bytes())
         self._thread_id, self._observed_hashes = self._load_session_thread(), set(self._load_observed())
 
     def _load_session_thread(self) -> str | None:
@@ -668,42 +932,28 @@ class CodexCLIDriver:
             self._persist_session(None, round_idx - 1)
             return saved_tid is not None
 
+    def _make_gateway(self, round_idx: int, token: str) -> Any:
+        raise NotImplementedError
+
     def _build_bwrap_cmd(self, call_ws: Path, sock_path: Path, token: str) -> list[str]:
-        cmd, path_env, py_path_env = public_sandbox(self.public_dir)
-        cmd += [
-            "--bind", str(self.cli_home), "/codexhome", "--bind", str(call_ws), "/workspace",
-            "--ro-bind", str(sock_path), "/gateway.sock", "--ro-bind", str(self._runner_file), "/_sandbox_runner.py",
-            "--ro-bind", str(self._catalog_file), "/model-catalog.json", "--ro-bind", str(self.codex_binary), "/native-codex",
-        ]
-        if self.config.experience_cards_dir and (exp_dir := Path(self.config.experience_cards_dir).resolve()).is_dir():
-            cmd += ["--ro-bind", str(exp_dir), "/experience"]
-        bin_inside = str(DEFAULT_CODEX_BINARY) if self.codex_binary == DEFAULT_CODEX_BINARY else "/native-codex"
-        return cmd + [
-            "--clearenv", "--setenv", "HOME", "/codexhome", "--setenv", "CODEX_HOME", "/codexhome",
-            "--setenv", "PATH", path_env, "--setenv", "PYTHONPATH", py_path_env, "--setenv", "OPENBLAS_NUM_THREADS", "1",
-            "--setenv", "LANG", "C.UTF-8", "--setenv", "ZOETIC_GATEWAY_TOKEN", token, "--setenv", "ZOETIC_CODEX_BIN", bin_inside,
-            "--chdir", "/workspace", "--", "/usr/bin/python3", "-B", "/_sandbox_runner.py",
-        ]
+        raise NotImplementedError
+
+    def _image_hint(self, idx: int, name: str, src_path: Path) -> str:
+        return f"\nAttached image {idx}: {src_path.name}"
 
     @staticmethod
     def _extract_thread_id(events_path: Path) -> str | None:
-        if events_path.is_file():
-            for line in events_path.read_bytes().splitlines():
-                try:
-                    if (ev := json.loads(line)).get("type") == "thread.started" and isinstance(ev.get("thread_id"), str):
-                        return ev["thread_id"]
-                except ValueError:
-                    continue
-        return None
+        raise NotImplementedError
 
     def run_round(
         self, *, round_idx: int, system_prompt: str, user_prompt: str, image_paths: Sequence[Path] = (),
         output_schema: dict[str, Any] | None = None, rebuild_on_restart: Callable[[], tuple[str, str, Sequence[Path]]] | None = None,
     ) -> PolicyTurnResult:
-        if not self.codex_binary.is_file() or not BWRAP_BINARY.is_file():
-            raise PolicyDriverError("codex_or_bwrap_binary_unavailable")
+        if not self._cli_binary.is_file() or not BWRAP_BINARY.is_file():
+            raise PolicyDriverError(f"{self._cli_label}_or_bwrap_binary_unavailable")
         schema = default_output_schema() if output_schema is None else output_schema
         snap, saved_tid, saved_obs = self._take_snapshot(round_idx)
+        clock = network.Timing(self.runtime_dir, round_idx, self._mono)
         t_round_start, credited_s, oom_retries, transient_retries, restarted = self._mono(), 0.0, 0, 0, False
         cur_sys, cur_user, cur_imgs = system_prompt, user_prompt, list(image_paths)
         attempt = 0
@@ -712,12 +962,8 @@ class CodexCLIDriver:
             while True:
                 attempt += 1
                 t_attempt, resuming, token = self._mono(), self.has_active_conversation(), secrets.token_urlsafe(32)
-                gw = AuditedGateway(
-                    db=self.db, round_idx=round_idx, provider=self.provider, model=self.config.model, gateway_token=token,
-                    transport=self._transport, auth_loader=self._auth_loader, image_cache=self.image_cache,
-                    prior_encrypted_hashes=frozenset(self._observed_hashes) if self.config.single_run_memory else frozenset(),
-                    max_requests=self.max_requests, reasoning_effort="high", service_tier="priority" if self.config.speed == "fast" else None, mono=self._mono,
-                )
+                gw = self._make_gateway(round_idx, token)
+                gw.timing = clock
                 if isinstance(gw, AuditedGateway) and self.config.single_run_memory:
                     if not resuming or not hasattr(self, "_camera_history"):
                         self._camera_history = CameraHistory(self.public_dir)
@@ -730,7 +976,7 @@ class CodexCLIDriver:
                         name = f"image-{idx}.{p.suffix.lower().lstrip('.') or 'jpg'}"
                         shutil.copyfile(p, ws / name)
                         img_names.append(name)
-                        img_lines.append(f"\nAttached image {idx}: {p.name}")
+                        img_lines.append(self._image_hint(idx, name, p))
                     if schema:
                         write_json_atomic(ws / "output-schema.json", schema)
                     write_json_atomic(ws / "job.json", {
@@ -769,6 +1015,7 @@ class CodexCLIDriver:
                             proc.wait()
                         srv.shutdown()
                         srv.server_close()
+                        credited_s = clock.total()
                         read_trace.finish()
                         wrapper_log.seek(0)
                         diagnostic = wrapper_log.read(MAX_OUTPUT_BYTES)
@@ -798,6 +1045,10 @@ class CodexCLIDriver:
                         w = max(0.0, self._mono() - t_round_start)
                         raise PolicyDriverError("cli_rss_limit_exceeded", model_own_s=max(0.0, w - credited_s), reply_wait_s=w, credited_wait_s=credited_s)
 
+                    if clock.uncertain or getattr(gw, "model_mismatch", False):
+                        w = max(0., self._mono() - t_round_start)
+                        reason = "upstream_delivery_unknown" if clock.uncertain else "upstream_model_mismatch"
+                        raise PolicyDriverError(reason, model_own_s=max(0., w-credited_s), reply_wait_s=w, credited_wait_s=credited_s)
                     if gw.upstream_transient_failure is not None:
                         if self._rollback_snapshot(snap, saved_tid, saved_obs, round_idx) and rebuild_on_restart is not None:
                             cur_sys, cur_user, rebuild_imgs = rebuild_on_restart()
@@ -805,9 +1056,11 @@ class CodexCLIDriver:
                         if transient_retries < len(self.backoff_delays_s):
                             self._sleep(self.backoff_delays_s[transient_retries])
                             transient_retries += 1
-                            credited_s += max(0.0, self._mono() - t_attempt)
+                            clock.record("upstream_retry", getattr(gw, "last_request_start", t_attempt), exclude=True)
+                            credited_s = clock.total()
                             continue
-                        credited_s += max(0.0, self._mono() - t_attempt)
+                        clock.record("upstream_retry", getattr(gw, "last_request_start", t_attempt), exclude=True)
+                        credited_s = clock.total()
                         w = max(0.0, self._mono() - t_round_start)
                         raise PolicyDriverError(f"upstream_transient_exhausted:{gw.upstream_transient_failure}", model_own_s=max(0.0, w - credited_s), reply_wait_s=w, credited_wait_s=credited_s)
 
@@ -820,7 +1073,6 @@ class CodexCLIDriver:
                     if returncode != 0 or not gw.last_response_completed or not final_path.is_file():
                         self._rollback_snapshot(snap, saved_tid, saved_obs, round_idx)
                         if resuming and not restarted and gw.request_count == 0 and rebuild_on_restart:
-                            # A resume which never reached the gateway can be retried once from full inputs.
                             saved_tid, saved_obs = None, set()
                             self._observed_hashes.clear()
                             self._persist_session(None, round_idx - 1)
@@ -829,7 +1081,7 @@ class CodexCLIDriver:
                             write_json_atomic(audit / "recovery.json", {"reason": "resume_failed_before_request"})
                             continue
                         w = max(0.0, self._mono() - t_round_start)
-                        raise PolicyDriverError(f"codex_cli_failed:rc={returncode}", model_own_s=max(0.0, w - credited_s), reply_wait_s=w, credited_wait_s=credited_s)
+                        raise PolicyDriverError(f"{self._cli_label}_failed:rc={returncode}", model_own_s=max(0.0, w - credited_s), reply_wait_s=w, credited_wait_s=credited_s)
 
                     raw_text = _read_regular_file(final_path, MAX_OUTPUT_BYTES).decode("utf-8")
                     for d in (self.work_dir, self.memory_dir, self.cli_home):
@@ -841,10 +1093,213 @@ class CodexCLIDriver:
                     w = max(0.0, self._mono() - t_round_start)
                     return PolicyTurnResult(round_idx, _parse_model_text(raw_text), raw_text, max(0.0, w - credited_s), w, credited_s, resuming, restarted, reported_tid if self.config.single_run_memory else None, _merge_round_usage(gw.usages))
         finally:
+            clock.close()
             shutil.rmtree(snap, ignore_errors=True)
 
     def close(self) -> None:
         shutil.rmtree(self.ipc_dir, ignore_errors=True)
+
+
+class CodexCLIDriver(_SandboxedCLIDriverBase):
+    """Isolated bwrap Codex CLI driver with synchronized workspace/session rollback and single-tx RunDB audit."""
+
+    _cli_label = "codex_cli"
+
+    def __init__(
+        self, config: RunConfig, run_dir: Path, db: RunDB, *, codex_binary: Path = DEFAULT_CODEX_BINARY,
+        upstream_transport: Callable[..., tuple[int, str, Any, dict[str, str]]] | None = None,
+        auth_loader: Callable[[], tuple[str, str | None]] | None = None, rss_limit_bytes: int = DEFAULT_RSS_LIMIT_BYTES,
+        backoff_delays_s: Sequence[float] = DEFAULT_BACKOFF_DELAYS_S, max_requests_per_round: int | None = None,
+        mono: Callable[[], float] = time.monotonic, sleep_fn: Callable[[float], None] = time.sleep,
+    ):
+        is_mm = config.model == "MiniMax-M4"
+        is_ds = config.model.startswith("deepseek")
+        if is_mm and not auth_loader:
+            try:
+                load_key()
+            except (OSError, ValueError):
+                raise PolicyDriverError("minimax_key_unavailable") from None
+        self.provider = "minimax" if is_mm else "deepseek" if is_ds else "codex"
+        self.codex_binary = Path(codex_binary)
+        self._transport = upstream_transport or (lambda m, p, b, a, headers=None: _https_upstream_transport(MINIMAX_HOST if is_mm else DEEPSEEK_HOST if is_ds else UPSTREAM_HOST, is_ds or is_mm, m, p, b, a, headers))
+        self._auth_loader = auth_loader or (load_key if is_mm else _load_deepseek_auth if is_ds else _load_chatgpt_auth)
+        self._init_sandbox_state(
+            config, run_dir, db, cli_binary=self.codex_binary, rss_limit_bytes=rss_limit_bytes,
+            backoff_delays_s=backoff_delays_s, max_requests=max_requests_per_round or (60 if is_ds else 24),
+            mono=mono, sleep_fn=sleep_fn,
+        )
+        self._runner_file, self._catalog_file = self.runtime_dir / "_sandbox_runner.py", self.runtime_dir / "_model_catalog.json"
+        write_atomic(self._runner_file, _SANDBOX_RUNNER_SOURCE)
+        write_atomic(self._catalog_file, _build_model_catalog_bytes())
+
+    def _make_gateway(self, round_idx: int, token: str) -> AuditedGateway:
+        return AuditedGateway(
+            db=self.db, round_idx=round_idx, provider=self.provider, model=self.config.model, gateway_token=token,
+            transport=self._transport, auth_loader=self._auth_loader, image_cache=self.image_cache,
+            prior_encrypted_hashes=frozenset(self._observed_hashes) if self.config.single_run_memory else frozenset(),
+            max_requests=self.max_requests, reasoning_effort="high", service_tier="priority" if self.config.speed == "fast" else None, mono=self._mono,
+        )
+
+    def _build_bwrap_cmd(self, call_ws: Path, sock_path: Path, token: str) -> list[str]:
+        cmd, path_env, py_path_env = public_sandbox(self.public_dir, include_skills_lib=self.config.include_skills_lib)
+        cmd += [
+            "--bind", str(self.cli_home), "/codexhome", "--bind", str(call_ws), "/workspace",
+            "--ro-bind", str(sock_path), "/gateway.sock", "--ro-bind", str(self._runner_file), "/_sandbox_runner.py",
+            "--ro-bind", str(self._catalog_file), "/model-catalog.json", "--ro-bind", str(self.codex_binary), "/native-codex",
+        ]
+        if self.config.experience_cards_dir and (exp_dir := Path(self.config.experience_cards_dir).resolve()).is_dir():
+            cmd += ["--ro-bind", str(exp_dir), "/experience"]
+        bin_inside = str(DEFAULT_CODEX_BINARY) if self.codex_binary == DEFAULT_CODEX_BINARY else "/native-codex"
+        return cmd + [
+            "--clearenv", "--setenv", "HOME", "/codexhome", "--setenv", "CODEX_HOME", "/codexhome",
+            "--setenv", "PATH", path_env, "--setenv", "PYTHONPATH", py_path_env, "--setenv", "OPENBLAS_NUM_THREADS", "1",
+            "--setenv", "LANG", "C.UTF-8", "--setenv", "ZOETIC_GATEWAY_TOKEN", token, "--setenv", "ZOETIC_CODEX_BIN", bin_inside,
+            "--chdir", "/workspace", "--", "/usr/bin/python3", "-B", "/_sandbox_runner.py",
+        ]
+
+    @staticmethod
+    def _extract_thread_id(events_path: Path) -> str | None:
+        if events_path.is_file():
+            for line in events_path.read_bytes().splitlines():
+                try:
+                    if (ev := json.loads(line)).get("type") == "thread.started" and isinstance(ev.get("thread_id"), str):
+                        return ev["thread_id"]
+                except ValueError:
+                    continue
+        return None
+
+
+_AGY_SANDBOX_RUNNER_SOURCE = """import http.client, json, os, pathlib, resource, socket, subprocess, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class UnixConn(http.client.HTTPConnection):
+    def __init__(self, path): super().__init__('localhost', timeout=None); self.path = path
+    def connect(self): self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.sock.connect(self.path)
+class Relay(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.0'
+    def log_message(self, *a): pass
+    def do_GET(self): self._fwd()
+    def do_POST(self): self._fwd()
+    def _fwd(self):
+        conn = UnixConn('/gateway.sock')
+        try:
+            n = int(self.headers.get('Content-Length', '0'))
+            body = self.rfile.read(n) if n > 0 else None
+            hdrs = {'Content-Type': 'application/json'}
+            if k := self.headers.get('x-goog-api-key'): hdrs['x-goog-api-key'] = k
+            conn.request(self.command, self.path, body=body, headers=hdrs)
+            resp = conn.getresponse(); self.send_response(resp.status)
+            for k, v in resp.getheaders():
+                if k.lower() not in ('connection', 'transfer-encoding'): self.send_header(k, v)
+            self.send_header('Connection', 'close'); self.end_headers()
+            while ch := resp.read1(8192): self.wfile.write(ch); self.wfile.flush()
+        finally: conn.close(); self.close_connection = True
+def main():
+    assert not pathlib.Path('/home').exists() and not pathlib.Path('/run/media').exists()
+    assert all(name == 'lo' for _, name in socket.if_nameindex())
+    job = json.loads(pathlib.Path('/workspace/job.json').read_text())
+    fsize = 512 * 1024 * 1024 if job.get('single_run_memory') else 16 * 1024 * 1024
+    resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize)); resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**4, 4 * 1024**4))
+    srv = HTTPServer(('127.0.0.1', 0), Relay); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{srv.server_address[1]}'
+    parts = []
+    if not job.get('resume_thread_id'):
+        parts.append(f"[SYSTEM INSTRUCTIONS]\\n{job['system_prompt']}\\n[/SYSTEM INSTRUCTIONS]\\n")
+    if job.get('has_schema'):
+        parts.append("When finished, return your final JSON object via the `finish` tool matching /workspace/output-schema.json.\\n")
+    parts.append(job['user_prompt'])
+    settings = {'modelProvider': 'gemini', 'allowNonWorkspaceAccess': True, 'permissions': {'deny': ['search_web', 'read_url_content', 'open_browser_url', 'browser_subagent', 'search_marketplace']}}
+    argv = [os.environ['ZOETIC_AGY_BIN'], '-p', '\\n'.join(parts), '--model', job['model'], '--effort', job['reasoning_effort'],
+            '--output-format', 'stream-json', '--disable-slash-commands', '--dangerously-skip-permissions', '--settings', json.dumps(settings)]
+    if job.get('resume_thread_id'): argv += ['--conversation', job['resume_thread_id']]
+    if job.get('has_schema'): argv += ['--json-schema', '/workspace/output-schema.json']
+    child_env = dict(os.environ, GOOGLE_GEMINI_BASE_URL=base, GEMINI_API_KEY=os.environ['ZOETIC_GATEWAY_TOKEN'])
+    child_env.pop('ZOETIC_GATEWAY_TOKEN', None)
+    try:
+        events = pathlib.Path('/workspace/cli-events.jsonl')
+        with events.open('wb') as out, open('/workspace/cli-stderr.txt', 'wb') as err:
+            rc = subprocess.run(argv, env=child_env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, check=False).returncode
+        if rc == 0 and events.is_file():
+            last_res = None
+            for ln in events.read_bytes().splitlines():
+                try:
+                    ev = json.loads(ln)
+                    if ev.get('event') == 'result' and isinstance(ev.get('result'), dict): last_res = ev['result']
+                except ValueError: continue
+            if last_res and last_res.get('status') == 'SUCCESS':
+                if last_res.get('structured_output') is not None:
+                    pathlib.Path('/workspace/final.txt').write_text(json.dumps(last_res['structured_output'], ensure_ascii=False), encoding='utf-8')
+                elif isinstance(last_res.get('response'), str) and last_res['response']:
+                    pathlib.Path('/workspace/final.txt').write_text(last_res['response'], encoding='utf-8')
+        return rc
+    finally: srv.shutdown(); srv.server_close()
+if __name__ == '__main__': raise SystemExit(main())
+"""
+
+
+class AgyCLIDriver(_SandboxedCLIDriverBase):
+    """Isolated bwrap Antigravity CLI (`agy`) driver supporting `gemini-4-carbon` and `gemini-4-neon`."""
+
+    _cli_label = "agy_cli"
+
+    def __init__(
+        self, config: RunConfig, run_dir: Path, db: RunDB, *, agy_binary: Path = DEFAULT_AGY_BINARY,
+        upstream_transport: Callable[..., tuple[int, str, Any, dict[str, str]]] | None = None,
+        auth_loader: Callable[[], tuple[str, str | None]] | None = None, rss_limit_bytes: int = DEFAULT_RSS_LIMIT_BYTES,
+        backoff_delays_s: Sequence[float] = DEFAULT_BACKOFF_DELAYS_S, max_requests_per_round: int | None = None,
+        mono: Callable[[], float] = time.monotonic, sleep_fn: Callable[[float], None] = time.sleep,
+    ):
+        self.provider = "agy"
+        self.agy_binary = Path(agy_binary)
+        self._transport = upstream_transport or _https_gemini_upstream_transport
+        self._auth_loader = auth_loader or _load_gemini_auth
+        self._init_sandbox_state(
+            config, run_dir, db, cli_binary=self.agy_binary, rss_limit_bytes=rss_limit_bytes,
+            backoff_delays_s=backoff_delays_s, max_requests=max_requests_per_round or 24,
+            mono=mono, sleep_fn=sleep_fn,
+        )
+        self._runner_file = self.runtime_dir / "_agy_sandbox_runner.py"
+        write_atomic(self._runner_file, _AGY_SANDBOX_RUNNER_SOURCE)
+
+    def _make_gateway(self, round_idx: int, token: str) -> GeminiAuditedGateway:
+        return GeminiAuditedGateway(
+            db=self.db, round_idx=round_idx, provider=self.provider, model=self.config.model, gateway_token=token,
+            transport=self._transport, auth_loader=self._auth_loader, image_cache=self.image_cache,
+            prior_encrypted_hashes=frozenset(self._observed_hashes) if self.config.single_run_memory else frozenset(),
+            max_requests=self.max_requests, reasoning_effort="high", mono=self._mono,
+        )
+
+    def _image_hint(self, idx: int, name: str, src_path: Path) -> str:
+        return f"\nAttached image {idx} ({src_path.name}): /workspace/{name} (inspect visually with read_file)"
+
+    def _build_bwrap_cmd(self, call_ws: Path, sock_path: Path, token: str) -> list[str]:
+        cmd, path_env, py_path_env = public_sandbox(self.public_dir, include_skills_lib=self.config.include_skills_lib)
+        cmd += [
+            "--bind", str(self.cli_home), "/agyhome", "--bind", str(call_ws), "/workspace",
+            "--ro-bind", str(sock_path), "/gateway.sock", "--ro-bind", str(self._runner_file), "/_agy_sandbox_runner.py",
+            "--ro-bind", str(self.agy_binary), "/native-agy",
+        ]
+        if self.config.experience_cards_dir and (exp_dir := Path(self.config.experience_cards_dir).resolve()).is_dir():
+            cmd += ["--ro-bind", str(exp_dir), "/experience"]
+        return cmd + [
+            "--clearenv", "--setenv", "HOME", "/agyhome",
+            "--setenv", "PATH", path_env, "--setenv", "PYTHONPATH", py_path_env, "--setenv", "OPENBLAS_NUM_THREADS", "1",
+            "--setenv", "LANG", "C.UTF-8", "--setenv", "ZOETIC_GATEWAY_TOKEN", token, "--setenv", "ZOETIC_AGY_BIN", "/native-agy",
+            "--chdir", "/workspace", "--", "/usr/bin/python3", "-B", "/_agy_sandbox_runner.py",
+        ]
+
+    @staticmethod
+    def _extract_thread_id(events_path: Path) -> str | None:
+        if events_path.is_file():
+            for line in events_path.read_bytes().splitlines():
+                try:
+                    ev = json.loads(line)
+                    if ev.get("event") == "result" and isinstance((ev.get("result") or {}).get("conversation_id"), str) and ev["result"]["conversation_id"]:
+                        return ev["result"]["conversation_id"]
+                    if isinstance(ev.get("conversation_id"), str) and ev["conversation_id"]:
+                        return ev["conversation_id"]
+                except ValueError:
+                    continue
+        return None
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -948,12 +1403,421 @@ class LocalHTTPDriver:
         self._messages.clear()
 
 
+_AGY_SUBSCRIPTION_DENIED_TOOLS = (
+    "search_web",
+    "read_url_content",
+    "open_browser_url",
+    "browser_subagent",
+    "search_marketplace",
+    "invoke_subagent",
+    "define_subagent",
+    "swarm",
+    "run_workflow",
+)
+_AGY_SUBSCRIPTION_TRANSIENT_MARKERS = (
+    "resource_exhausted",
+    "at capacity",
+    "model_at_capacity",
+    "server_is_overloaded",
+    "overloaded",
+    "rate limit",
+    "ratelimit",
+    "quota",
+    "unavailable",
+    "429",
+    "503",
+)
+
+
+def _resolve_keyring_bus_path() -> Path:
+    """Resolve the host Linux session D-Bus socket used by `agy` to read its keyring token."""
+    raw = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
+    candidates: list[Path] = []
+    for entry in raw.split(";"):
+        if entry.startswith("unix:"):
+            for kv in entry[5:].split(","):
+                if kv.startswith("path=") and (p := kv[5:].strip()):
+                    candidates.append(Path(p))
+    candidates.append(Path(f"/run/user/{os.getuid()}/bus"))
+    for p in candidates:
+        try:
+            if p.is_socket():
+                return p
+        except OSError:
+            continue
+    raise PolicyDriverError("agy_subscription_keyring_bus_unavailable")
+
+
+def _extract_agy_subscription_usage(raw_usage: Any) -> dict[str, int | None]:
+    """Normalize Antigravity CLI `stream-json` usage into Zoetic's RunDB contract.
+
+    In `agy --output-format stream-json`:
+    - `input_tokens` is uncached input tokens and `cache_read_tokens` is separate;
+    - `output_tokens` already includes `thinking_tokens`;
+    - each completed `step_update.usage` is that single step's usage, whereas `result.usage`
+      is cumulative across the whole resumed conversation.
+    Zoetic `RunDB` defines `cached_tokens <= input_tokens` and preserves missing counts as None.
+    """
+    if not isinstance(raw_usage, Mapping):
+        return _empty_usage()
+    raw_in = _int_or_none(raw_usage.get("input_tokens"))
+    cached = _int_or_none(raw_usage.get("cache_read_tokens"))
+    total_in = (raw_in + (cached or 0)) if raw_in is not None else None
+    return {
+        "input_tokens": total_in,
+        "cached_tokens": cached,
+        "output_tokens": _int_or_none(raw_usage.get("output_tokens")),
+        "reasoning_tokens": _int_or_none(raw_usage.get("thinking_tokens")),
+    }
+
+
+def _parse_agy_subscription_events(
+    events_bytes: bytes, *, resuming: bool,
+) -> tuple[str | None, dict[str, Any] | None, list[tuple[float, dict[str, int | None], bytes]], bool]:
+    """Return `(conversation_id, last_result, per_step_usages, saw_any_step)` from `cli-events.jsonl`."""
+    thread_id: str | None = None
+    last_res: dict[str, Any] | None = None
+    step_usages: list[tuple[float, dict[str, int | None], bytes]] = []
+    saw_step = False
+    for line in events_bytes.splitlines():
+        if not line.strip():
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if isinstance(cid := ev.get("conversation_id"), str) and cid:
+            thread_id = cid
+        kind = ev.get("event")
+        if kind == "step_update" and isinstance(su := ev.get("step_update"), dict):
+            saw_step = True
+            if isinstance(cid2 := su.get("conversation_id"), str) and cid2:
+                thread_id = cid2
+            if su.get("state") == "DONE" and isinstance(su.get("usage"), dict):
+                dur = su.get("duration_seconds")
+                step_usages.append((
+                    float(dur) if isinstance(dur, (int, float)) else 0.0,
+                    _extract_agy_subscription_usage(su["usage"]),
+                    line,
+                ))
+        elif kind == "result" and isinstance(res := ev.get("result"), dict):
+            last_res = res
+            if isinstance(cid3 := res.get("conversation_id"), str) and cid3:
+                thread_id = cid3
+    if not step_usages and last_res and last_res.get("status") == "SUCCESS":
+        fallback = _extract_agy_subscription_usage(last_res.get("usage")) if not resuming else _empty_usage()
+        dur = last_res.get("duration_seconds")
+        step_usages.append((
+            float(dur) if isinstance(dur, (int, float)) else 0.0,
+            fallback,
+            json.dumps(last_res, ensure_ascii=False).encode("utf-8"),
+        ))
+    return thread_id, last_res, step_usages, saw_step
+
+
+_AGY_SUBSCRIPTION_RUNNER_SOURCE = """import json, os, pathlib, resource, subprocess
+def main():
+    assert not pathlib.Path('/home').exists() and not pathlib.Path('/run/media').exists()
+    job = json.loads(pathlib.Path('/workspace/job.json').read_text())
+    fsize = 512 * 1024 * 1024 if job.get('single_run_memory') else 16 * 1024 * 1024
+    resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
+    resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**4, 4 * 1024**4))
+    parts = []
+    if not job.get('resume_thread_id'):
+        parts.append(f"[SYSTEM INSTRUCTIONS]\\n{job['system_prompt']}\\n[/SYSTEM INSTRUCTIONS]\\n")
+    if job.get('has_schema'):
+        parts.append("When finished, return your final JSON object via the `finish` tool matching /workspace/output-schema.json.\\n")
+    parts.append(job['user_prompt'])
+    settings = {
+        'allowNonWorkspaceAccess': True,
+        'permissions': {'deny': job.get('denied_tools', [])},
+    }
+    argv = [
+        os.environ['ZOETIC_AGY_BIN'],
+        '-p', '\\n'.join(parts),
+        '--model', job['model'],
+        '--output-format', 'stream-json',
+        '--disable-slash-commands',
+        '--dangerously-skip-permissions',
+        '--settings', json.dumps(settings),
+    ]
+    model_name = str(job['model'])
+    if not model_name.endswith(('-low', '-medium', '-high', '-xhigh', '-max')) and job.get('reasoning_effort'):
+        argv += ['--effort', job['reasoning_effort']]
+    if job.get('resume_thread_id'):
+        argv += ['--conversation', job['resume_thread_id']]
+    if job.get('has_schema'):
+        argv += ['--json-schema', '/workspace/output-schema.json']
+    events = pathlib.Path('/workspace/cli-events.jsonl')
+    with events.open('wb') as out, open('/workspace/cli-stderr.txt', 'wb') as err:
+        rc = subprocess.run(argv, env=dict(os.environ), stdin=subprocess.DEVNULL, stdout=out, stderr=err, check=False).returncode
+    if rc == 0 and events.is_file():
+        last_res = None
+        for ln in events.read_bytes().splitlines():
+            try:
+                ev = json.loads(ln)
+                if ev.get('event') == 'result' and isinstance(ev.get('result'), dict):
+                    last_res = ev['result']
+            except ValueError:
+                continue
+        if last_res and last_res.get('status') == 'SUCCESS':
+            if last_res.get('structured_output') is not None:
+                pathlib.Path('/workspace/final.txt').write_text(json.dumps(last_res['structured_output'], ensure_ascii=False), encoding='utf-8')
+            elif isinstance(last_res.get('response'), str) and last_res['response']:
+                pathlib.Path('/workspace/final.txt').write_text(last_res['response'], encoding='utf-8')
+    return rc
+if __name__ == '__main__':
+    raise SystemExit(main())
+"""
+
+
+class AgySubscriptionCLIDriver(_SandboxedCLIDriverBase):
+    """Bwrap filesystem/PID/IPC-isolated Antigravity CLI (`agy`) driver using the host keyring subscription.
+
+    Unlike `AgyCLIDriver` (`api_key`), `agy` cannot redirect OAuth subscription traffic to a custom HTTP proxy,
+    so network namespace sharing (`--share-net`) + host D-Bus keyring socket bind are enabled strictly for `agy`,
+    while `/home`, host files, private run artifacts, and external tools remain OS-isolated and denied.
+    """
+
+    _cli_label = "agy_subscription_cli"
+
+    def __init__(
+        self, config: RunConfig, run_dir: Path, db: RunDB, *, agy_binary: Path = DEFAULT_AGY_BINARY,
+        bus_path: Path | None = None, rss_limit_bytes: int = DEFAULT_RSS_LIMIT_BYTES,
+        backoff_delays_s: Sequence[float] = DEFAULT_BACKOFF_DELAYS_S, max_requests_per_round: int | None = None,
+        mono: Callable[[], float] = time.monotonic, sleep_fn: Callable[[float], None] = time.sleep,
+    ):
+        self.provider = "agy_subscription"
+        self.agy_binary = Path(agy_binary)
+        self._bus_path = Path(bus_path) if bus_path is not None else _resolve_keyring_bus_path()
+        self._init_sandbox_state(
+            config, run_dir, db, cli_binary=self.agy_binary, rss_limit_bytes=rss_limit_bytes,
+            backoff_delays_s=backoff_delays_s, max_requests=max_requests_per_round or 24,
+            mono=mono, sleep_fn=sleep_fn,
+        )
+        self._runner_file = self.runtime_dir / "_agy_sub_sandbox_runner.py"
+        write_atomic(self._runner_file, _AGY_SUBSCRIPTION_RUNNER_SOURCE)
+
+    def _image_hint(self, idx: int, name: str, src_path: Path) -> str:
+        return f"\nAttached image {idx} ({src_path.name}): /workspace/{name} (inspect visually with read_file)"
+
+    def _build_bwrap_cmd(self, call_ws: Path, sock_path: Path, token: str) -> list[str]:  # pragma: no cover - overridden signature below
+        return self._build_subscription_bwrap_cmd(call_ws)
+
+    def _build_subscription_bwrap_cmd(self, call_ws: Path) -> list[str]:
+        cmd, path_env, py_path_env = public_sandbox(self.public_dir, include_skills_lib=self.config.include_skills_lib)
+        # Keep mount, PID, IPC, UTS, cgroup, and user namespaces + cap-drop; share only net for native OAuth.
+        unshare_idx = cmd.index("--unshare-all")
+        cmd.insert(unshare_idx + 1, "--share-net")
+        for host_etc in ("/etc/ssl", "/etc/ca-certificates", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
+            if Path(host_etc).exists():
+                cmd += ["--ro-bind", host_etc, host_etc]
+        bus_str = str(self._bus_path)
+        cmd += [
+            "--ro-bind", bus_str, bus_str,
+            "--bind", str(self.cli_home), "/agyhome",
+            "--bind", str(call_ws), "/workspace",
+            "--ro-bind", str(self._runner_file), "/_agy_sub_sandbox_runner.py",
+            "--ro-bind", str(self.agy_binary), "/native-agy",
+        ]
+        if self.config.experience_cards_dir and (exp_dir := Path(self.config.experience_cards_dir).resolve()).is_dir():
+            cmd += ["--ro-bind", str(exp_dir), "/experience"]
+        return cmd + [
+            "--clearenv", "--setenv", "HOME", "/agyhome",
+            "--setenv", "PATH", path_env, "--setenv", "PYTHONPATH", py_path_env, "--setenv", "OPENBLAS_NUM_THREADS", "1",
+            "--setenv", "LANG", "C.UTF-8",
+            "--setenv", "DBUS_SESSION_BUS_ADDRESS", f"unix:path={bus_str}",
+            "--setenv", "ZOETIC_AGY_BIN", "/native-agy",
+            "--chdir", "/workspace", "--", "/usr/bin/python3", "-B", "/_agy_sub_sandbox_runner.py",
+        ]
+
+    @staticmethod
+    def _detect_transient_error(last_res: dict[str, Any] | None, stderr_bytes: bytes) -> str | None:
+        chunks = []
+        if isinstance(last_res, dict) and last_res.get("error"):
+            chunks.append(str(last_res.get("error")))
+        if stderr_bytes:
+            chunks.append(stderr_bytes.decode("utf-8", "replace"))
+        combined = "\n".join(chunks).lower()
+        for marker in _AGY_SUBSCRIPTION_TRANSIENT_MARKERS:
+            if marker in combined:
+                return f"subscription_{marker.replace(' ', '_')}"
+        return None
+
+    def run_round(
+        self, *, round_idx: int, system_prompt: str, user_prompt: str, image_paths: Sequence[Path] = (),
+        output_schema: dict[str, Any] | None = None, rebuild_on_restart: Callable[[], tuple[str, str, Sequence[Path]]] | None = None,
+    ) -> PolicyTurnResult:
+        if not self.agy_binary.is_file() or not BWRAP_BINARY.is_file():
+            raise PolicyDriverError(f"{self._cli_label}_or_bwrap_binary_unavailable")
+        if not self._bus_path.exists():
+            raise PolicyDriverError("agy_subscription_keyring_bus_unavailable")
+        schema = default_output_schema() if output_schema is None else output_schema
+        snap, saved_tid, saved_obs = self._take_snapshot(round_idx)
+        t_round_start, credited_s, oom_retries, transient_retries, restarted = self._mono(), 0.0, 0, 0, False
+        cur_sys, cur_user, cur_imgs = system_prompt, user_prompt, list(image_paths)
+        attempt = 0
+
+        try:
+            while True:
+                attempt += 1
+                t_attempt, resuming = self._mono(), self.has_active_conversation()
+                with tempfile.TemporaryDirectory(prefix="call-", dir=self.runtime_dir) as ws_tmp:
+                    ws = Path(ws_tmp)
+                    img_names, img_lines = [], []
+                    for idx, p in enumerate(cur_imgs):
+                        name = f"image-{idx}.{p.suffix.lower().lstrip('.') or 'jpg'}"
+                        shutil.copyfile(p, ws / name)
+                        img_names.append(name)
+                        img_lines.append(self._image_hint(idx, name, p))
+                    if schema:
+                        write_json_atomic(ws / "output-schema.json", schema)
+                    job_payload = {
+                        "model": self.config.model, "system_prompt": cur_sys, "user_prompt": cur_user + "".join(img_lines),
+                        "image_names": img_names, "has_schema": bool(schema), "reasoning_effort": "high",
+                        "single_run_memory": self.config.single_run_memory, "resume_thread_id": self._thread_id if resuming else None,
+                        "denied_tools": list(_AGY_SUBSCRIPTION_DENIED_TOOLS),
+                    }
+                    write_json_atomic(ws / "job.json", job_payload)
+
+                    proc, rss_exceeded = None, False
+                    audit = self.runtime_dir / "cli-attempts" / f"round-{round_idx:03d}-attempt-{attempt:02d}"
+                    audit.mkdir(parents=True, exist_ok=False)
+                    wrapper_log = tempfile.TemporaryFile(dir=self.runtime_dir)
+                    from .observation_reads import ObservationReadTrace
+                    read_trace = ObservationReadTrace(
+                        self.run_dir, round_idx, "native_cli_strace",
+                        public_prefix="/public/observations", images=zip(("/workspace/" + n for n in img_names), cur_imgs),
+                    )
+                    try:
+                        proc = subprocess.Popen(
+                            read_trace.wrap(self._build_subscription_bwrap_cmd(ws)),
+                            stdin=subprocess.DEVNULL, stdout=wrapper_log, stderr=wrapper_log, close_fds=True, start_new_session=True,
+                        )
+                        while True:
+                            try:
+                                returncode = proc.wait(timeout=0.05)
+                                break
+                            except subprocess.TimeoutExpired:
+                                if process_tree_rss_bytes(proc.pid) > self.rss_limit_bytes:
+                                    rss_exceeded, returncode = True, -9
+                                    os.killpg(proc.pid, signal.SIGKILL)
+                                    proc.wait()
+                                    break
+                    finally:
+                        if proc is not None and proc.poll() is None:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                            proc.wait()
+                        read_trace.finish()
+                        wrapper_log.seek(0)
+                        diagnostic = wrapper_log.read(MAX_OUTPUT_BYTES)
+                        wrapper_log.close()
+                        write_atomic(audit / "launcher.log", diagnostic, mode=0o600)
+
+                    events_bytes = _read_regular_file(ws / "cli-events.jsonl", MAX_CONVERSATION_FILE_BYTES) if (ws / "cli-events.jsonl").is_file() else b""
+                    stderr_bytes = _read_regular_file(ws / "cli-stderr.txt", MAX_CONVERSATION_FILE_BYTES) if (ws / "cli-stderr.txt").is_file() else b""
+                    if events_bytes:
+                        write_atomic(audit / "cli-events.jsonl", events_bytes, mode=0o600)
+                    if stderr_bytes:
+                        write_atomic(audit / "cli-stderr.txt", stderr_bytes, mode=0o600)
+
+                    reported_tid, last_res, step_usages, saw_step = _parse_agy_subscription_events(events_bytes, resuming=resuming)
+                    transient = self._detect_transient_error(last_res, stderr_bytes) if (returncode != 0 or not last_res or last_res.get("status") != "SUCCESS") else None
+                    budget_exhausted = len(step_usages) > self.max_requests
+
+                    write_json_atomic(audit / "attempt.json", {
+                        "elapsed_s": self._mono() - t_attempt,
+                        "active_conversation": resuming,
+                        "exit_code": proc.returncode if proc is not None else None,
+                        "rss_limit": rss_exceeded,
+                        "upstream_retry": transient,
+                        "request_budget_exhausted": budget_exhausted,
+                        "step_requests": len(step_usages),
+                    })
+
+                    if rss_exceeded:
+                        if self._rollback_snapshot(snap, saved_tid, saved_obs, round_idx) and rebuild_on_restart is not None:
+                            cur_sys, cur_user, rebuild_imgs = rebuild_on_restart()
+                            cur_imgs, restarted = list(rebuild_imgs), True
+                        if oom_retries < 2:
+                            oom_retries += 1
+                            cur_user += "\nNOTICE: previous CLI attempt exceeded the 8 GiB process-tree RSS limit; /work, /memory, and session state were rolled back."
+                            continue
+                        w = max(0.0, self._mono() - t_round_start)
+                        raise PolicyDriverError("cli_rss_limit_exceeded", model_own_s=max(0.0, w - credited_s), reply_wait_s=w, credited_wait_s=credited_s)
+
+                    req_blob = json.dumps(job_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+                    for step_dur, step_usage, resp_line in step_usages[: self.max_requests]:
+                        pending_id = self.db.begin_request(round_idx, self.provider, self.config.model, req_blob)
+                        self.db.record_model_request(
+                            round_idx=round_idx, provider=self.provider, model=self.config.model,
+                            http_status=200 if last_res and last_res.get("status") == "SUCCESS" else None,
+                            duration_s=step_dur, usage=step_usage,
+                            req_bytes=req_blob, resp_bytes=resp_line, pending_id=pending_id,
+                        )
+
+                    if transient is not None:
+                        if self._rollback_snapshot(snap, saved_tid, saved_obs, round_idx) and rebuild_on_restart is not None:
+                            cur_sys, cur_user, rebuild_imgs = rebuild_on_restart()
+                            cur_imgs, restarted = list(rebuild_imgs), True
+                        if transient_retries < len(self.backoff_delays_s):
+                            self._sleep(self.backoff_delays_s[transient_retries])
+                            transient_retries += 1
+                            credited_s += max(0.0, self._mono() - t_attempt)
+                            continue
+                        credited_s += max(0.0, self._mono() - t_attempt)
+                        w = max(0.0, self._mono() - t_round_start)
+                        raise PolicyDriverError(f"upstream_transient_exhausted:{transient}", model_own_s=max(0.0, w - credited_s), reply_wait_s=w, credited_wait_s=credited_s)
+
+                    round_usage = _merge_round_usage([u for _, u, _ in step_usages[: self.max_requests]])
+                    if budget_exhausted:
+                        self._rollback_snapshot(snap, saved_tid, saved_obs, round_idx)
+                        w = max(0.0, self._mono() - t_round_start)
+                        return PolicyTurnResult(round_idx, {"error": "session_budget_exhausted", "max_requests": self.max_requests}, "", max(0.0, w - credited_s), w, credited_s, resuming, restarted, self._thread_id, round_usage)
+
+                    final_path = ws / "final.txt"
+                    if returncode != 0 or not last_res or last_res.get("status") != "SUCCESS" or not final_path.is_file():
+                        self._rollback_snapshot(snap, saved_tid, saved_obs, round_idx)
+                        if resuming and not restarted and not saw_step and rebuild_on_restart:
+                            saved_tid, saved_obs = None, set()
+                            self._observed_hashes.clear()
+                            self._persist_session(None, round_idx - 1)
+                            cur_sys, cur_user, rebuilt = rebuild_on_restart()
+                            cur_imgs, restarted = list(rebuilt), True
+                            write_json_atomic(audit / "recovery.json", {"reason": "resume_failed_before_request"})
+                            continue
+                        w = max(0.0, self._mono() - t_round_start)
+                        raise PolicyDriverError(f"{self._cli_label}_failed:rc={returncode}", model_own_s=max(0.0, w - credited_s), reply_wait_s=w, credited_wait_s=credited_s)
+
+                    raw_text = _read_regular_file(final_path, MAX_OUTPUT_BYTES).decode("utf-8")
+                    for d in (self.work_dir, self.memory_dir, self.cli_home):
+                        _strip_symlinks(d)
+                    active_tid = reported_tid or self._thread_id
+                    if self.config.single_run_memory:
+                        self._persist_session(active_tid, round_idx)
+                    w = max(0.0, self._mono() - t_round_start)
+                    return PolicyTurnResult(round_idx, _parse_model_text(raw_text), raw_text, max(0.0, w - credited_s), w, credited_s, resuming, restarted, active_tid if self.config.single_run_memory else None, round_usage)
+        finally:
+            shutil.rmtree(snap, ignore_errors=True)
+
+
 def create_policy_driver(config: RunConfig, run_dir: Path, db: RunDB) -> PolicyDriver:
-    """Create the configured PolicyDriver (`CodexCLIDriver` or `LocalHTTPDriver`)."""
+    """Create the configured PolicyDriver (`CodexCLIDriver`, `AgyCLIDriver`, `AgySubscriptionCLIDriver`, or `LocalHTTPDriver`)."""
     cfg = config.validated()
+    if cfg.policy_kind == "kimi_cli":
+        from .kimi_driver import Driver
+        return Driver(cfg, run_dir, db)
     if cfg.policy_kind == "codex_cli":
         assert cfg.model in ALLOWED_CLI_MODELS
         return CodexCLIDriver(cfg, run_dir, db)
+    if cfg.policy_kind == "agy_cli":
+        if cfg.agy_auth == "subscription":
+            assert cfg.model in ALLOWED_AGY_SUBSCRIPTION_MODELS
+            return AgySubscriptionCLIDriver(cfg, run_dir, db)
+        assert cfg.model in ALLOWED_AGY_MODELS
+        return AgyCLIDriver(cfg, run_dir, db)
     if cfg.policy_kind == "local_http":
         return LocalHTTPDriver(cfg, run_dir, db)
     raise ValueError(f"Unsupported policy_kind={cfg.policy_kind!r}")

@@ -127,7 +127,7 @@ def format_source_signature(commit):
         return None
 
 
-def start(run, mount, *, version, mode, commit, clean, direct_scene_start=False):
+def start(run, mount, *, version, mode, commit, clean, direct_scene_start=False, register_batch=False, batch_id=None):
     """Only called on a fresh allocation, before starting the simulator or policy."""
     run = Path(run).resolve(strict=True)
     mount = Path(mount).resolve(strict=True)
@@ -157,11 +157,14 @@ def start(run, mount, *, version, mode, commit, clean, direct_scene_start=False)
         "mode": mode,
         "commit": commit,
         "clean": clean is True,
+        "register_batch": bool(register_batch),
+        "batch_id": batch_id if register_batch else None,
+        "batch_registration": (batch_id or BATCH) if register_batch else "local_only",
         "started_unix_s": time.time(),
         "directory": str(run.relative_to(mount)),
         "schema_sha256": digest(SCHEMA),
     }
-    if mode == "formal":
+    if mode == "formal" and register_batch:
         with locked_registry(mount) as state:
             accepted = state.get("format_receipts", {}).get(version, {})
             if (
@@ -327,7 +330,7 @@ class Record:
         )
         return eid
 
-    def observations_from_packets(self):
+    def observations_from_packets(self, wall_times=None):
         for path in sorted((self.run / "public/observations").glob("obs-*/packet.json")):
             packet = read(path)
             refs = [self.ref(path.relative_to(self.run))]
@@ -353,12 +356,15 @@ class Record:
                     refs.append(ref)
                     if kind == "rgb":
                         sent.append((self.refs[str(rel)]["sha256"], ref))
+            unix_wall = clock.get("wall_unix_s", packet.get("captured_unix_s"))
+            if unix_wall is None and isinstance(wall_times, dict) and obs_id in wall_times:
+                unix_wall = wall_times[obs_id]
             obs = self.event(
                 "observation",
                 "published",
                 refs=refs,
                 parents=[self.start_event],
-                unix=clock.get("wall_unix_s", packet.get("captured_unix_s")),
+                unix=unix_wall,
                 sim=clock.get("sim_seconds", packet.get("simulation_seconds")),
             )
             self.observations[obs_id] = obs
@@ -536,7 +542,7 @@ class Record:
 
 
 def register_outcome(mount, ticket, verification):
-    if ticket["mode"] != "formal":
+    if ticket.get("mode") != "formal" or not ticket.get("register_batch"):
         return
     rid = ticket["run_id"]
     with locked_registry(mount) as state:

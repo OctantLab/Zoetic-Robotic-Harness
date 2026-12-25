@@ -111,6 +111,56 @@ class FakeRobotBackend:
             measured_joints_rad=list(self.joints[arm]),
         )
 
+    def stream_multi_joint_paths(
+        self,
+        arm_waypoints_q: Mapping[str, Sequence[Sequence[float]]],
+        *,
+        planned_path_kinds: Mapping[str, str] | None = None,
+        target_poses_xyz_xyzw: Mapping[str, Sequence[float]] | None = None,
+        line_starts_xyz: Mapping[str, Sequence[float]] | None = None,
+        line_ends_xyz: Mapping[str, Sequence[float]] | None = None,
+        min_self_clearance_m: Mapping[str, float] | None = None,
+        closest_link_pairs: Mapping[str, tuple[str, str]] | None = None,
+        min_inter_arm_clearance_m: float | None = None,
+        closest_inter_arm_pair: tuple[str, str] | None = None,
+        stop_policy: str = "independent_latch",
+        max_ticks: int = 500,
+    ) -> ActionReceipt:
+        start_step = self.physics_step
+        arms = sorted(arm_waypoints_q)
+        ticks = min(10, max_ticks)
+        self.ticks += ticks
+        self.physics_step += ticks * 10
+        per_arm: dict[str, dict[str, Any]] = {}
+        for a in arms:
+            if target_poses_xyz_xyzw and a in target_poses_xyz_xyzw:
+                self.poses[a] = [float(x) for x in target_poses_xyz_xyzw[a]]
+            per_arm[a] = {
+                "arm": a,
+                "planned_path_kind": (planned_path_kinds or {}).get(a, "cartesian_line"),
+                "stop_reason": "completed_trajectory",
+                "ticks_executed": ticks,
+                "position_error_m": 0.001,
+                "measured_pose_xyz_xyzw": list(self.poses[a]),
+                "measured_joints_rad": list(self.joints[a]),
+            }
+        return ActionReceipt(
+            action_id=f"act-{self.ticks}",
+            tool="stream_multi_joint_paths",
+            arm=arms[0] if len(arms) == 1 else "both",
+            stop_reason="completed_trajectory",
+            planned_path_kind="cartesian_line",
+            ticks_executed=ticks,
+            sim_seconds=round(ticks * 0.04, 4),
+            physics_step_start=start_step,
+            physics_step_end=self.physics_step,
+            min_inter_arm_clearance_m=min_inter_arm_clearance_m if min_inter_arm_clearance_m is not None else 0.12,
+            closest_inter_arm_pair=closest_inter_arm_pair,
+            peak_joint_effort_nm=4.5,
+            stop_policy=stop_policy,
+            per_arm=per_arm,
+        )
+
     def drive_gripper(self, targets_width_m: Mapping[str, float], *, max_ticks: int = 25) -> ActionReceipt:
         start_step = self.physics_step
         ticks = min(5, max_ticks)

@@ -66,6 +66,7 @@ class FakeMemoryBackend:
         self.physics_step = 0
         self.capture_calls = 0
         self.last_streamed_waypoints: dict[str, list[list[float]]] = {}
+        self.stall_hook: tuple[str, int] | None = None
 
         # Pinhole 640x480 camera looking straight down at the table from (0, 0, 1.565)
         self.intrinsic = np.array([[520.0, 0.0, 320.0], [0.0, 520.0, 240.0], [0.0, 0.0, 1.0]], dtype=np.float64)
@@ -204,34 +205,153 @@ class FakeMemoryBackend:
             measured_joints_rad=list(self.joints[arm]),
         )
 
+    def stream_multi_joint_paths(
+        self,
+        arm_waypoints_q: Mapping[str, Sequence[Sequence[float]]],
+        *,
+        planned_path_kinds: Mapping[str, Literal["cartesian_line", "joint_interpolation"]] | None = None,
+        target_poses_xyz_xyzw: Mapping[str, Sequence[float]] | None = None,
+        line_starts_xyz: Mapping[str, Sequence[float]] | None = None,
+        line_ends_xyz: Mapping[str, Sequence[float]] | None = None,
+        min_self_clearance_m: Mapping[str, float] | None = None,
+        closest_link_pairs: Mapping[str, tuple[str, str]] | None = None,
+        min_inter_arm_clearance_m: float | None = None,
+        closest_inter_arm_pair: tuple[str, str] | None = None,
+        stop_policy: Literal["coupled_stop", "independent_latch"] = "independent_latch",
+        max_ticks: int = 500,
+    ) -> ActionReceipt:
+        arms = sorted(arm_waypoints_q)
+        exec_wps = {a: ([list(float(v) for v in wp) for wp in wps[1:]] if len(wps) > 1 else []) for a, wps in arm_waypoints_q.items()}
+        for a, wps in arm_waypoints_q.items():
+            self.last_streamed_waypoints[a] = [[float(v) for v in q] for q in wps]
+        total_len = max((len(v) for v in exec_wps.values()), default=0)
+        step_start = self.physics_step
+        n_run = min(max_ticks, total_len)
+        arm_ticks = {a: 0 for a in arms}
+        arm_stop = {a: ("noop" if not exec_wps[a] else "completed_trajectory") for a in arms}
+        latched: set[str] = set()
+        actual_ticks = 0
+        for t in range(n_run):
+            actual_ticks += 1
+            if self.stall_hook is not None and self.stall_hook[0] in arms and t >= self.stall_hook[1]:
+                s_arm = self.stall_hook[0]
+                if s_arm not in latched:
+                    latched.add(s_arm)
+                    arm_stop[s_arm] = "stalled"
+                    if stop_policy == "coupled_stop":
+                        for other in arms:
+                            latched.add(other)
+                            if exec_wps[other] and other != s_arm:
+                                arm_stop[other] = "stopped_with_partner"
+                        break
+            for a in arms:
+                if a not in latched and t < len(exec_wps[a]):
+                    self.joints[a] = list(exec_wps[a][t])
+                    arm_ticks[a] += 1
+        self.ticks += actual_ticks
+        self.physics_step += actual_ticks * PHYSICS_STEPS_PER_TICK
+        per_arm: dict[str, dict[str, Any]] = {}
+        for a in arms:
+            meas_pose = self.kin.fk(a, self.joints[a])["pose_xyz_xyzw"]
+            tgt = (target_poses_xyz_xyzw or {}).get(a)
+            pos_err = ori_err = None
+            if tgt is not None:
+                pos_err = float(np.linalg.norm(np.asarray(tgt[:3]) - np.asarray(meas_pose[:3])))
+                ori_err = float(np.linalg.norm((Rotation.from_quat(tgt[3:7]) * Rotation.from_quat(meas_pose[3:7]).inv()).as_rotvec()))
+            max_dev = None
+            if line_starts_xyz and line_ends_xyz and a in line_starts_xyz and a in line_ends_xyz:
+                st, en = np.asarray(line_starts_xyz[a], dtype=np.float64), np.asarray(line_ends_xyz[a], dtype=np.float64)
+                ab = en - st
+                ln2 = float(ab @ ab)
+                md = 0.0
+                for q in arm_waypoints_q[a]:
+                    p = np.asarray(self.kin.fk(a, q)["pose_xyz_xyzw"][:3], dtype=np.float64)
+                    proj = 0.0 if ln2 < 1e-12 else max(0.0, min(1.0, float((p - st) @ ab) / ln2))
+                    md = max(md, float(np.linalg.norm(p - (st + proj * ab))))
+                max_dev = round(md, 6)
+            per_arm[a] = {
+                "arm": a,
+                "planned_path_kind": (planned_path_kinds or {}).get(a, "cartesian_line"),
+                "stop_reason": arm_stop[a] if (a in latched or n_run >= len(exec_wps[a])) else "tick_budget",
+                "ticks_executed": arm_ticks[a],
+                "position_error_m": None if pos_err is None else round(pos_err, 6),
+                "max_line_deviation_m": max_dev,
+                "orientation_error_rad": None if ori_err is None else round(ori_err, 6),
+                "finger_gap_m": round(sum(self.fingers[a]), 6),
+                "min_self_clearance_m": (min_self_clearance_m or {}).get(a),
+                "closest_link_pair": list(closest_link_pairs[a]) if (closest_link_pairs and a in closest_link_pairs) else None,
+                "peak_joint_effort_nm": 2.5,
+                "measured_pose_xyz_xyzw": meas_pose,
+                "measured_joints_rad": list(self.joints[a]),
+            }
+        top_stop: Any = "stalled" if latched else ("tick_budget" if actual_ticks < total_len else "completed_trajectory")
+        arm_ref = arms[0] if len(arms) == 1 else "both"
+        only = per_arm[arms[0]] if len(arms) == 1 else None
+        return ActionReceipt(
+            action_id=f"sim-multi-{uuid.uuid4().hex[:8]}",
+            tool="stream_multi_joint_paths",
+            arm=arm_ref,
+            stop_reason=top_stop,
+            planned_path_kind="cartesian_line",
+            ticks_executed=actual_ticks,
+            sim_seconds=round(actual_ticks * CONTROL_PERIOD_S, 4),
+            physics_step_start=step_start,
+            physics_step_end=self.physics_step,
+            position_error_m=None if only is None else only["position_error_m"],
+            max_line_deviation_m=None if only is None else only["max_line_deviation_m"],
+            orientation_error_rad=None if only is None else only["orientation_error_rad"],
+            finger_gap_m=None if only is None else only["finger_gap_m"],
+            min_self_clearance_m=min((min_self_clearance_m or {}).values()) if min_self_clearance_m else None,
+            min_inter_arm_clearance_m=min_inter_arm_clearance_m,
+            closest_inter_arm_pair=closest_inter_arm_pair,
+            peak_joint_effort_nm=2.5,
+            measured_pose_xyz_xyzw=None if only is None else only["measured_pose_xyz_xyzw"],
+            measured_joints_rad=None if only is None else only["measured_joints_rad"],
+            stop_policy=stop_policy,
+            per_arm=per_arm,
+        )
+
     def drive_gripper(self, targets_width_m: Mapping[str, float], *, max_ticks: int = 25) -> ActionReceipt:
         step_start = self.physics_step
         n_ticks = min(5, max_ticks)
         self.ticks += n_ticks
         self.physics_step += n_ticks * PHYSICS_STEPS_PER_TICK
-        arm = next(iter(targets_width_m))
-        for side, tgt in targets_width_m.items():
-            self.finger_targets[side] = float(tgt)
+        arms = sorted(targets_width_m)
+        per_arm: dict[str, dict[str, Any]] = {}
+        for side in arms:
+            tgt = float(targets_width_m[side])
+            self.finger_targets[side] = tgt
             # Simulate grasping an object of `object_width_m` when commanded narrower than object_width_m
-            actual_gap = max(self.object_width_m, float(tgt)) if float(tgt) < self.object_width_m else float(tgt)
+            actual_gap = max(self.object_width_m, tgt) if tgt < self.object_width_m else tgt
             self.fingers[side] = [0.5 * actual_gap, 0.5 * actual_gap]
-        fgap = sum(self.fingers[arm])
-        ftgt = self.finger_targets[arm]
+            fg = sum(self.fingers[side])
+            st = "fingers_stopped_before_target" if fg > tgt + 1e-4 else "completed_trajectory"
+            per_arm[side] = {
+                "finger_gap_m": round(fg, 6),
+                "finger_target_sum_m": round(tgt, 6),
+                "finger_excess_over_target_m": round(fg - tgt, 6),
+                "finger_positions_m": list(self.fingers[side]),
+                "stop_reason": st,
+            }
+        top_stop = "fingers_stopped_before_target" if any(v["stop_reason"] == "fingers_stopped_before_target" for v in per_arm.values()) else "completed_trajectory"
+        arm_ref = arms[0] if len(arms) == 1 else "both"
+        single = per_arm[arms[0]] if len(arms) == 1 else None
         return ActionReceipt(
             action_id=f"sim-grip-{uuid.uuid4().hex[:8]}",
             tool="gripper",
-            arm=arm,
-            stop_reason="stalled" if fgap > ftgt + 1e-4 else "completed_trajectory",
+            arm=arm_ref,
+            stop_reason=top_stop,
             planned_path_kind="gripper",
             ticks_executed=n_ticks,
             sim_seconds=round(n_ticks * CONTROL_PERIOD_S, 4),
             physics_step_start=step_start,
             physics_step_end=self.physics_step,
-            finger_gap_m=round(fgap, 6),
-            finger_target_sum_m=round(ftgt, 6),
-            finger_excess_over_target_m=round(fgap - ftgt, 6),
-            measured_pose_xyz_xyzw=self.kin.fk(arm, self.joints[arm])["pose_xyz_xyzw"],
-            measured_joints_rad=list(self.joints[arm]),
+            finger_gap_m=None if single is None else single["finger_gap_m"],
+            finger_target_sum_m=None if single is None else single["finger_target_sum_m"],
+            finger_excess_over_target_m=None if single is None else single["finger_excess_over_target_m"],
+            per_arm_gripper=per_arm,
+            measured_pose_xyz_xyzw=None if len(arms) != 1 else self.kin.fk(arms[0], self.joints[arms[0]])["pose_xyz_xyzw"],
+            measured_joints_rad=None if len(arms) != 1 else list(self.joints[arms[0]]),
         )
 
     def hold_steps(self, ticks: int) -> ActionReceipt:
@@ -268,10 +388,11 @@ class FakeMemoryBackend:
         )
 
     def clock(self) -> dict[str, float | int]:
-        return {"ticks": self.ticks, "sim_seconds": round(self.ticks * CONTROL_PERIOD_S, 4), "physics_step": self.physics_step}
+        import time as _t
+        return {"ticks": self.ticks, "sim_seconds": round(self.ticks * CONTROL_PERIOD_S, 4), "physics_step": self.physics_step, "wall_unix_s": _t.time()}
 
     def budget(self) -> dict[str, int | None]:
-        return {"ticks_used": self.ticks, "ticks_allowed": 400}
+        return {"ticks_used": self.ticks, "ticks_allowed": 400, "original_ticks_allowed": 100}
 
     def task_instruction(self) -> str:
         return "Pick up the test block and place it in the target zone."
@@ -540,7 +661,7 @@ def test_run_python_large_payload_zero_deadlock_and_skills(test_workspace: Path)
     kin = RobotKinematics("b601")
     # Backend returns > 160 KiB payload on every robot_state call to stress-test bidirectional >128 KiB framing
     backend = FakeMemoryBackend(kin, large_blob_kb=160)
-    cfg = RunConfig(task="deposit_coin").validated()
+    cfg = RunConfig(task="deposit_coin", include_skills_lib=True).validated()
     run_dir = test_workspace / "run_py"
     db = RunDB(run_dir / "run.db")
     try:
@@ -678,3 +799,125 @@ def test_direct_skills_and_runner_acceptance_integration(test_workspace: Path) -
         assert out_p["release_finger_gap_m"] == pytest.approx(0.06)
     finally:
         db.close()
+
+
+def test_skills_lib_switch_and_tools_invoke_inside_run_python(test_workspace: Path) -> None:
+    kin = RobotKinematics("b601")
+    backend = FakeMemoryBackend(kin)
+    db_off = RunDB(test_workspace / "skills_off.db")
+    db_on = RunDB(test_workspace / "skills_on.db")
+    try:
+        # Default include_skills_lib=False: /lib/skills.py is not mounted inside bwrap
+        tb_off = ToolBox(RunConfig(task="deposit_coin").validated(), test_workspace / "skills_off", db_off, backend, kin)
+        res_off = tb_off.invoke("run_python", {"code": "import pathlib\nassert not pathlib.Path('/lib/skills.py').exists()\nimport skills"}, round_idx=0)
+        assert res_off["ok"] is False and "ModuleNotFoundError" in (res_off["error"] or "")
+
+        # include_skills_lib=True: /lib/skills.py is mounted read-only and tools.invoke works inside run_python
+        tb_on = ToolBox(RunConfig(task="deposit_coin", include_skills_lib=True).validated(), test_workspace / "skills_on", db_on, backend, kin)
+        res_on = tb_on.invoke("run_python", {"code": """
+import pathlib, skills
+assert pathlib.Path('/lib/skills.py').is_file()
+st = tools.invoke("robot_state", {})
+assert "end_effectors" in st
+RESULT = {"called_via_invoke": True, "left_gap": st["end_effectors"]["left"]["finger_gap_m"]}
+"""}, round_idx=0)
+        assert res_on["ok"] is True and res_on["result"]["called_via_invoke"] is True
+    finally:
+        db_off.close()
+        db_on.close()
+
+
+def test_run_python_compute_timeout_excludes_invoke_time_and_reports_clamping(test_workspace: Path) -> None:
+    kin = RobotKinematics("b601")
+    class SlowSimBackend(FakeMemoryBackend):
+        def hold_steps(self, ticks: int) -> ActionReceipt:
+            import time as _t
+            _t.sleep(0.55)
+            return super().hold_steps(ticks)
+
+    backend = SlowSimBackend(kin)
+    db = RunDB(test_workspace / "timeout.db")
+    try:
+        tb = ToolBox(RunConfig(task="deposit_coin").validated(), test_workspace / "timeout_run", db, backend, kin)
+        # 4 calls * 0.55s = 2.2s wall time, with timeout_s=1.0 -> MUST SUCCEED because invoke time is excluded
+        res = tb.invoke("run_python", {"code": "for _ in range(4):\n    wait_ticks(ticks=1)\nRESULT = 'ok'", "timeout_s": 1.0}, round_idx=0)
+        assert res["ok"] is True and res["result"] == "ok" and len(res["action_receipts"]) == 4
+
+        # Pure Python sleep exceeding compute timeout -> MUST be killed as compute timeout
+        res_sleep = tb.invoke("run_python", {"code": "import time; time.sleep(2.0)", "timeout_s": 1.0}, round_idx=0)
+        assert res_sleep["ok"] is False and "Compute timeout" in (res_sleep["error"] or "")
+
+        # Requesting > 120s discloses clamping explicitly
+        res_clamp = tb.invoke("run_python", {"code": "RESULT = 1", "timeout_s": 240.0}, round_idx=0)
+        assert res_clamp["ok"] is True
+        assert res_clamp["timeout_s_clamped_from"] == 240.0
+        assert res_clamp["effective_compute_timeout_s"] == 120.0
+    finally:
+        db.close()
+
+
+def test_rotate_ee_axes_dual_arm_gripper_and_clock_sanitization(test_workspace: Path) -> None:
+    kin = RobotKinematics("b601")
+    backend = FakeMemoryBackend(kin)
+    db = RunDB(test_workspace / "tools_misc.db")
+    try:
+        tb = ToolBox(RunConfig(task="deposit_coin").validated(), test_workspace / "tools_misc_run", db, backend, kin)
+        for frame, axis in (("local", "x"), ("local", "y"), ("local", "-z"), ("local", "normal"), ("world", "z"), ("world", [0, 1, 0])):
+            rcpt = tb.invoke("rotate_ee", {"arm": "left", "angle_deg": 5.0, "frame": frame, "axis": axis}, round_idx=0)
+            assert rcpt["tool"] == "rotate_ee"
+        for bad_args in (
+            {"arm": "left", "angle_deg": 5.0, "frame": "world", "axis": "approach"},
+            {"arm": "left", "angle_deg": 5.0, "frame": "world"},
+            {"arm": "left", "angle_deg": 5.0, "frame": "local", "axis": [0, 0, 0]},
+            {"arm": "left", "angle_deg": 5.0, "frame": "bad_frame", "axis": "x"},
+        ):
+            with pytest.raises(ValueError):
+                tb.invoke("rotate_ee", bad_args, round_idx=0)
+
+        # Dual-arm gripper keeps per-arm metrics separate and sets top-level scalars to None
+        dual = tb.invoke("gripper", {"targets_width_m": {"left": 0.10, "right": 0.0}}, round_idx=0)
+        assert dual["arm"] == "both"
+        assert dual["finger_gap_m"] is None and dual["finger_target_sum_m"] is None
+        assert dual["per_arm_gripper"]["left"]["stop_reason"] == "completed_trajectory"
+        assert dual["per_arm_gripper"]["right"]["stop_reason"] == "fingers_stopped_before_target"
+
+        # Sanitization: no wall_unix_s or original_ticks_allowed leaked to model; host DB keeps observation_wall_times
+        st = tb.invoke("robot_state", {}, round_idx=0)
+        assert "wall_unix_s" not in st["clock"]
+        assert "original_ticks_allowed" not in st["budget"]
+        assert st["clearance_source"] == "urdf_bvh_and_sphere_estimate"
+        pkt = tb.publish_observation(reason="test")
+        assert "wall_unix_s" not in pkt["clock"]
+        wall_times = db.get_meta("observation_wall_times")
+        assert pkt["obs_id"] in wall_times and isinstance(wall_times[pkt["obs_id"]], float)
+    finally:
+        db.close()
+
+
+def test_m08_b601_bvh_eliminates_rgb32_false_rejections_and_catches_true_collisions() -> None:
+    kin = RobotKinematics("b601")
+    right_home = [0.0, -1.0, -1.2, 0.0, 0.0, 0.0]
+
+    # All rgb32 false-rejected poses & Band A / Band B / narrowest (0.174, 1.215) MUST have positive clearance
+    false_rejected = [
+        [0.0, -1.0, -1.2, 0.0, 0.0, 0.0],          # home (+8.4mm real)
+        [0.0, -1.0, -1.2, -0.05, -0.20, 0.0],      # Band A
+        [0.0, -1.0, -1.2, 1.50, -0.20, 0.0],       # Band B
+        [0.0, -1.0, -1.2, 0.174, 1.215, 0.0],      # narrowest link3-link5 (~+2.0mm real)
+        [0.0, -1.0, -1.2, 1.364, -0.064, 0.0],     # rgb32 fill_pen_holder s0-l1 (+16.2mm real)
+        [0.0, -1.0, -1.2, 1.324, 0.146, 0.0],      # rgb32 fill_pen_holder s0-l1 (+13.9mm real)
+        [0.0, -1.0, -1.2, 0.099, -0.367, 0.0],     # rgb32 fill_pen_holder s1-l17 (+7.4mm real)
+        [0.0, -1.0, -1.2, 1.323, -0.210, 0.0],     # rgb32 organize_table s0-l45 (+16.3mm real)
+        [-0.081, -0.25, -0.038, -0.229, 0.026, 0.012],  # rgb32 link2-link5 sphere false reject (+19-21mm real)
+    ]
+    for q in false_rejected:
+        clr = kin.clearance(q, right_home, table_top_z_m=None)
+        assert clr["left_self_m"] > 0.001, f"Expected positive clearance for {q}, got {clr}"
+
+    # Real self-collision poses MUST still be rejected (< 0)
+    true_collisions = [
+        [0.0, -1.0, -0.296, 1.668, 0.0, 0.0],      # link2-link4 real fold collision
+    ]
+    for q in true_collisions:
+        clr = kin.clearance(q, right_home, table_top_z_m=None)
+        assert clr["left_self_m"] < 0.0, f"Expected real collision for {q}, got {clr}"

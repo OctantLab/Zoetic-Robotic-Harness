@@ -33,6 +33,7 @@ from scipy.spatial.transform import Rotation
 from .raw_contacts import RawContacts, action_scope, copy_native_vector, native_header, speculative_only, verified_native_read
 from .task_physics import ARMS, TASK_OBJECTS, TaskContacts, check_startup_contacts, discover_task_actors, startup_contact_fixture
 from .asset_patches import install_asset_patches, run_settle_precheck
+from .step_io import ARM_JOINTS, bind_step_io
 from .evaluator import FourWayEvaluator, collect_scene_visible_meshes
 from .protocol import (
     CONTROL_PERIOD_S,
@@ -282,7 +283,7 @@ def _install_curobo_stub() -> None:
     rm_mod.CuroboPlanner = _NoopCuroboPlanner
 
 
-def _register_b601_robot(composed: Any) -> None:
+def _register_b601_robot(composed: Any, override_log: list[dict[str, Any]] | None = None) -> None:
     from isaaclab.actuators import ImplicitActuatorCfg
     from isaaclab.assets import ArticulationCfg
     import isaaclab.sim as su
@@ -297,13 +298,66 @@ def _register_b601_robot(composed: Any) -> None:
     damping = {f"joint{i}": (120.0 if i in (2, 3) else 60.0) for i in range(1, 7)}
 
     def spawn_with_contacts(prim_path: str, cfg: Any, **kwargs: Any) -> Any:
-        from pxr import PhysxSchema, Usd, UsdPhysics
+        from pxr import PhysxSchema, Usd, UsdGeom, UsdPhysics
 
         prim = su.spawn_from_usd(prim_path, cfg, **kwargs)
+        stage = prim.GetStage()
+        decomposed_links: list[str] = []
+        filtered_pairs: list[tuple[str, str]] = []
+        rb_by_group: dict[str, dict[str, Any]] = {}
+        target_links = ("link2", "link3", "link4", "link5")
+
         for child in Usd.PrimRange(prim):
             if child.HasAPI(UsdPhysics.RigidBodyAPI):
                 PhysxSchema.PhysxRigidBodyAPI.Apply(child).CreateDisableGravityAttr().Set(False)
                 PhysxSchema.PhysxContactReportAPI.Apply(child).CreateThresholdAttr().Set(0.0)
+                cpath = str(child.GetPath())
+                cname = child.GetName()
+                if cname in ("link3", "link5"):
+                    group = cpath.split("/Geometry/")[0] if "/Geometry/" in cpath else str(prim.GetPath())
+                    rb_by_group.setdefault(group, {})[cname] = child
+
+        mesh_paths: list[str] = []
+        for link_name in target_links:
+            suffix = f"/Geometry/{link_name}/{link_name}/{link_name}"
+            for p in Usd.PrimRange(prim, Usd.TraverseInstanceProxies()):
+                ps = str(p.GetPath())
+                if ps.endswith(suffix):
+                    mesh_paths.append(ps)
+        for ps in mesh_paths:
+            p = stage.GetPrimAtPath(ps)
+            if not p or not p.IsValid():
+                continue
+            cur = p.GetParent()
+            while cur and cur.IsValid() and cur != prim:
+                if cur.IsInstance():
+                    cur.SetInstanceable(False)
+                cur = cur.GetParent()
+            mesh_prim = stage.GetPrimAtPath(ps)
+            if not mesh_prim or not mesh_prim.IsValid() or not mesh_prim.HasAPI(UsdPhysics.CollisionAPI):
+                continue
+            UsdPhysics.MeshCollisionAPI.Apply(mesh_prim).CreateApproximationAttr().Set("convexDecomposition")
+            cd = PhysxSchema.PhysxConvexDecompositionCollisionAPI.Apply(mesh_prim)
+            cd.CreateShrinkWrapAttr().Set(True)
+            cd.CreateErrorPercentageAttr().Set(1.0)
+            cd.CreateMaxConvexHullsAttr().Set(64)
+            cd.CreateVoxelResolutionAttr().Set(200000)
+            cd.CreateMinThicknessAttr().Set(0.0002)
+            PhysxSchema.PhysxCollisionAPI.Apply(mesh_prim).CreateRestOffsetAttr().Set(0.0)
+            decomposed_links.append(ps)
+
+        for group, bodies in sorted(rb_by_group.items()):
+            if "link3" in bodies and "link5" in bodies:
+                rb3, rb5 = bodies["link3"], bodies["link5"]
+                UsdPhysics.FilteredPairsAPI.Apply(rb3).CreateFilteredPairsRel().AddTarget(rb5.GetPath())
+                filtered_pairs.append((str(rb3.GetPath()), str(rb5.GetPath())))
+
+        if override_log is not None:
+            override_log.append({
+                "prim_path": str(prim.GetPath()),
+                "convex_decomposition_links": decomposed_links,
+                "filtered_pairs": filtered_pairs,
+            })
         return prim
 
     class B601:
@@ -466,7 +520,7 @@ class VideoPipeManager:
         self.resolutions = dict(resolutions)
         self._procs: dict[str, subprocess.Popen[bytes]] = {}
         self._frame_counts: dict[str, int] = {cam: 0 for cam in resolutions}
-        self._last_rgb: dict[str, bytes] = {}
+        self._last_rgb: dict[str, bytes | memoryview] = {}
         self._last_capture_s: dict[str, float | None] = {}
         self._time_ranges = {cam: [] for cam in resolutions}
         self._paths: dict[str, Path] = {}
@@ -497,8 +551,14 @@ class VideoPipeManager:
             self._time_ranges[camera].append({"first_frame": start, "end_frame_exclusive": stop,
                                               "captured_sim_s": source_sim_s})
 
+    def all_frames_written(self) -> bool:
+        """A zero-duration end capture cannot fill any stream or its empty-file fallback."""
+        target = max(1, round(self._motion_sim_s * self.fps))
+        return all(count >= target for count in self._frame_counts.values())
+
     def push_frames(self, frames_rgb: Mapping[str, np.ndarray], *, dt_motion_s: float,
-                    source_sim_s: float | None = None) -> None:
+                    source_sim_s: float | None = None, take_ownership: bool = False) -> None:
+        """Retain a snapshot for padding. Only freshly packed camera arrays can be transferred."""
         if self._closed:
             return
         self._motion_sim_s += max(0.0, float(dt_motion_s))
@@ -506,7 +566,8 @@ class VideoPipeManager:
         for cam, proc in self._procs.items():
             if cam not in frames_rgb or proc.stdin is None:
                 continue
-            raw = np.ascontiguousarray(frames_rgb[cam][:, :, :3], dtype=np.uint8).tobytes()
+            rgb = np.ascontiguousarray(frames_rgb[cam][:, :, :3], dtype=np.uint8)
+            raw = memoryview(rgb).cast("B") if take_ownership else rgb.tobytes()
             cur_n = self._frame_counts[cam]
             prev = self._last_rgb.get(cam, raw)
             prev_s = self._last_capture_s.get(cam, source_sim_s)
@@ -569,10 +630,52 @@ def _to_np(val: Any, dtype: Any = np.float64) -> np.ndarray:
     return np.asarray(val, dtype=dtype)
 
 
+def _pack_rgb(rgba: np.ndarray) -> np.ndarray:
+    """Detach from the reusable annotator buffer in one RGB allocation.
+
+    Copy each strided channel in a vectorized loop, avoiding NumPy's generic
+    per-pixel three-byte copy and a second conversion to Python bytes.
+    """
+    rgb = np.empty((*rgba.shape[:2], 3), dtype=np.uint8)
+    for i in range(3):
+        rgb[..., i] = rgba[..., i]
+    return rgb
+
+
 def _gripper_norm(robot: Any, physical: float) -> float:
     lo, hi = robot.gripper_scale
     val = (physical - lo) / (hi - lo)
     return float(np.clip(val if robot.gripper_move["sign"] == 1 else (1.0 - val), 0.0, 1.0))
+
+
+def _pose_plan(lm, labels, targets):
+    """Resolve stable label bindings once after reset, never cache object poses."""
+    tracked = set(targets)
+    for label in labels:
+        name = lm.get_instance_name(0, label)
+        kind = lm.instance_type_by_env[0].get(name)
+        yield label, name, kind == "fluid", label in tracked
+
+
+def _append_object_poses(row, lm, plan):
+    quaternions = {}
+    for label, name, fluid, tracked in plan:
+        # RoboDojo exposes no root pose for fluids. Keep their original
+        # missing-value columns. Particle measurements have a separate recorder.
+        if fluid:
+            row.extend((np.nan, np.nan, np.nan))
+            continue
+        try:
+            pos, quat = lm.get_instance_pose(0, label=label, inst_name=name)
+            p = _to_np(pos).reshape(3)
+            if tracked:
+                quaternions[label] = _to_np(quat).reshape(4)
+            elif getattr(quat, "shape", None) != (4,):
+                _to_np(quat).reshape(4)  # Preserve rejection of incomplete poses.
+            row.extend(p)
+        except Exception:
+            row.extend((np.nan, np.nan, np.nan))
+    return quaternions
 
 
 class SimRobodojoBackend:
@@ -591,6 +694,7 @@ class SimRobodojoBackend:
         self._robots = robots
         self._ring = ring
         self._video = video
+        self._step_io = None
         self._sync_wrists = sync_wrist_fn
         self._contact_peak_holder = sim_step_contact_peak
         self._lock_handle = lock_handle
@@ -601,7 +705,7 @@ class SimRobodojoBackend:
         self._capabilities = self._build_capabilities()
 
     def _build_capabilities(self) -> frozenset[str]:
-        caps = {"pause_between_actions", "stream_joint_targets", "hold_measured", "effort_feedback"}
+        caps = {"pause_between_actions", "stream_joint_targets", "multi_arm_sync", "hold_measured", "effort_feedback"}
         if self._cfg.depth_enabled:
             caps.add("depth_camera")
         if getattr(self._env, "interact", False):
@@ -633,15 +737,19 @@ class SimRobodojoBackend:
 
     def read_proprio(self) -> dict[str, Any]:
         rm = self._env.robot_manager
+        io = getattr(self, "_step_io", None)
         arms: dict[str, Any] = {}
         for arm, robot in self._robots.items():
-            art = rm.robot_key[rm.robot_list.index(robot)]
-            wxyz = _to_np(rm.get_real_endpose(robot, env_idx_list=[0])[0]).reshape(7)
+            if io is None:
+                art = rm.robot_key[rm.robot_list.index(robot)]
+                wxyz = _to_np(rm.get_real_endpose(robot, env_idx_list=[0])[0]).reshape(7)
+                q = _to_np(rm.get_joint(robot, env_idx_list=[0])[0]).reshape(-1)
+                fg = _to_np(rm.get_end_effector_real_val(robot, env_idx_list=[0])[0]).reshape(-1)
+                vel = _to_np(art.data.joint_vel[0, robot.arm_joint_indices]).reshape(-1)
+                eff = _to_np(art.data.applied_torque[0, robot.arm_joint_indices]).reshape(-1)
+            else:
+                wxyz, q, fg, vel, eff = io.arms[id(robot)].feedback(rm.scene.env_origins)
             pose_xyzw = [float(wxyz[0]), float(wxyz[1]), float(wxyz[2]), float(wxyz[4]), float(wxyz[5]), float(wxyz[6]), float(wxyz[3])]
-            q = _to_np(rm.get_joint(robot, env_idx_list=[0])[0]).reshape(-1)
-            fg = _to_np(rm.get_end_effector_real_val(robot, env_idx_list=[0])[0]).reshape(-1)
-            vel = _to_np(art.data.joint_vel[0, robot.arm_joint_indices]).reshape(-1)
-            eff = _to_np(art.data.applied_torque[0, robot.arm_joint_indices]).reshape(-1)
             key = rm.process_name(robot.gripper_name)
             g_cmd = float(rm.control_manager.prev_control[0][key]["position"][0])
             arms[arm] = {
@@ -665,8 +773,7 @@ class SimRobodojoBackend:
             w, h = map(int, view.camera_resolution)
             raw = view._annotators["rgba"].get_data(device="cpu")
             buf = raw["data"] if isinstance(raw, dict) else raw
-            arr = _to_np(buf, dtype=np.uint8).reshape(h, w, 4)[:, :, :3].copy()
-            out[cam] = arr
+            out[cam] = _pack_rgb(_to_np(buf, dtype=np.uint8).reshape(h, w, 4))
         return out
 
     def _maybe_video_frame(self, *, force: bool = False) -> None:
@@ -678,8 +785,21 @@ class SimRobodojoBackend:
         self._sync_wrists()
         self._env.render()  # Single fast RGB render; skips double-frame geometry gate and depth copies.
         dt_vid = 0.0 if self._last_vid_sim_s < 0 else (sim_s - self._last_vid_sim_s)
-        self._video.push_frames(self._read_raw_camera_rgb(), dt_motion_s=dt_vid, source_sim_s=sim_s)
+        self._video.push_frames(self._read_raw_camera_rgb(), dt_motion_s=dt_vid, source_sim_s=sim_s,
+                                take_ownership=True)
         self._last_vid_sim_s = sim_s
+
+    def _finish_video_frame(self) -> None:
+        video = getattr(self, "_video", None)
+        if (video is not None and video.all_frames_written()
+                and self._last_vid_sim_s == int(self._env.sim.sim.current_time_step_index) * PHYSICS_STEP_S):
+            # The last tick already emitted this frame. Keep the render for
+            # temporal history. Every new action forces a fresh padding source
+            # before advancing, and close() uses the cache only for empty streams.
+            self._sync_wrists()
+            self._env.render()
+            return
+        self._maybe_video_frame(force=True)
 
     def _physical_camera_pose_cv(self, camera: Any, origin: np.ndarray) -> np.ndarray:
         use_fabric = bool(getattr(self._env, "use_fabric", True))
@@ -762,8 +882,9 @@ class SimRobodojoBackend:
             orig_k = _to_np(cm_mgr.get_camera_intrinsics(ith, 0)).reshape(3, 3)
             if not np.allclose(cam_intrinsics[cam], orig_k, rtol=1e-5, atol=1e-4):
                 raise RuntimeError(f"Camera {cam} render projection differs from RoboDojo calibration")
+            rgb = v["color"][:, :, :3]
             entry: dict[str, Any] = {
-                "rgb": np.ascontiguousarray(v["color"][:, :, :3], dtype=np.uint8),
+                "rgb": np.ascontiguousarray(rgb, dtype=np.uint8) if rgb.flags.c_contiguous else _pack_rgb(rgb),
                 "intrinsic_3x3": cam_intrinsics[cam].tolist(),
                 "cam2world_4x4": cam_poses_cv[cam].tolist(),
             }
@@ -791,7 +912,8 @@ class SimRobodojoBackend:
 
     def _step_control_tick(self, control_cmd: Mapping[str, Any]) -> None:
         rm = self._env.robot_manager
-        cm = rm.control_manager
+        io = getattr(self, "_step_io", None)
+        cm = io.command_manager() if io is not None else rm.control_manager
         # Apply articulated self-weight feed-forward only to the B601 arm being
         # commanded. The initial settled pose and the other arm retain their
         # original drive targets. The position drive and its effort limit remain active.
@@ -799,7 +921,7 @@ class SimRobodojoBackend:
             for robot in self._robots.values():
                 if rm.process_name(robot.arm_name) in control_cmd:
                     art = rm.robot_key[rm.robot_list.index(robot)]
-                    joints = robot.arm_joint_indices
+                    joints = ARM_JOINTS if io is not None else robot.arm_joint_indices
                     gravity_efforts = art.root_physx_view.get_gravity_compensation_forces()[:, joints]
                     art.set_joint_effort_target(gravity_efforts, joint_ids=joints)
         clone = self._clone_ctrl_val
@@ -814,14 +936,20 @@ class SimRobodojoBackend:
         self._env.take_action_cnt[0] += 1
         for requested in seq:
             prev = cm.prev_control[0]
-            cmds = cm.pop([0])
-            resolved = clone(cmds[0].get_action(rm, env_idx=0))
+            if io is None:
+                cmds = cm.pop([0])
+                resolved = clone(cmds[0].get_action(rm, env_idx=0))
+            else:
+                resolved = clone(io.resolve(cm))
             for k, val in prev.items():
                 if k not in requested:
                     resolved[k] = clone(val)
-            cmds[0].get_action = (lambda r, env_idx=0, _res=resolved, _c=clone: _c(_res))
             cm.prev_control[0] = resolved
-            self._env.step(meta_control_list=cmds)
+            if io is None:
+                cmds[0].get_action = (lambda r, env_idx=0, _res=resolved, _c=clone: _c(_res))
+                self._env.step(meta_control_list=cmds)
+            else:
+                io.write(resolved)
             self._env.sim_step(render=False)
         if not self._cfg.egg_events_only:
             self._env.reward_manager.step(env_idx_list=[0])
@@ -835,6 +963,10 @@ class SimRobodojoBackend:
         robot = self._robots[arm]
         art = rm.robot_key[rm.robot_list.index(robot)]
         return float(np.max(np.abs(_to_np(art.data.applied_torque[0, robot.arm_joint_indices]))))
+
+    def _measured_peak(self, arm: str, feedback: dict[str, Any]) -> float:
+        efforts = feedback.get("joint_efforts_nm")
+        return self._peak_effort_nm(arm) if efforts is None else float(np.max(np.abs(efforts)))
 
     @action_scope
     def stream_joint_path(
@@ -868,23 +1000,17 @@ class SimRobodojoBackend:
                 else:
                     limit_ticks = min(limit_ticks, rem)
 
-            def _update_line_dev(cur_xyz: Sequence[float]) -> None:
-                nonlocal max_dev
-                if line_start_xyz is not None and line_end_xyz is not None:
-                    cur_p = np.asarray(cur_xyz, dtype=np.float64)
-                    a, b = np.asarray(line_start_xyz, dtype=np.float64), np.asarray(line_end_xyz, dtype=np.float64)
-                    ab = b - a; ln2 = float(np.dot(ab, ab))
-                    t_proj = float(np.clip(np.dot(cur_p - a, ab) / ln2, 0.0, 1.0)) if ln2 > 1e-12 else 0.0
-                    max_dev = max(max_dev, float(np.linalg.norm(cur_p - (a + t_proj * ab))))
-
             self._maybe_video_frame(force=True)
             for wp in exec_wps[:limit_ticks]:
                 q_t = [float(x) for x in wp]
                 self._step_control_tick({arm_key: {"position": q_t}})
                 ticks += 1
-                peak_eff = max(peak_eff, self._peak_effort_nm(arm))
                 if line_start_xyz is not None and line_end_xyz is not None:
-                    _update_line_dev(self.read_proprio()["end_effectors"][arm]["pose_xyz_xyzw"][:3])
+                    ee_now = self.read_proprio()["end_effectors"][arm]
+                    peak_eff = max(peak_eff, self._measured_peak(arm, ee_now))
+                    max_dev = max(max_dev, self._segment_deviation_m(ee_now["pose_xyz_xyzw"][:3], line_start_xyz, line_end_xyz))
+                else:
+                    peak_eff = max(peak_eff, self._peak_effort_nm(arm))
                 self._maybe_video_frame(force=False)
             if ticks < len(exec_wps) and stop_reason == "completed_trajectory":
                 stop_reason = "tick_budget"
@@ -899,11 +1025,12 @@ class SimRobodojoBackend:
                 for _ in range(min(10, max_settle_rem)):
                     self._step_control_tick({arm_key: {"position": q_final}})
                     ticks += 1
-                    peak_eff = max(peak_eff, self._peak_effort_nm(arm))
                     ee_now = self.read_proprio()["end_effectors"][arm]
+                    peak_eff = max(peak_eff, self._measured_peak(arm, ee_now))
                     q_now = [float(x) for x in ee_now["joints_rad"]]
                     cur_pose = ee_now["pose_xyz_xyzw"]
-                    _update_line_dev(cur_pose[:3])
+                    if line_start_xyz is not None and line_end_xyz is not None:
+                        max_dev = max(max_dev, self._segment_deviation_m(cur_pose[:3], line_start_xyz, line_end_xyz))
                     self._maybe_video_frame(force=False)
                     max_dq = max((abs(a - b) for a, b in zip(q_now, q_prev)), default=0.0)
                     still_ticks = (still_ticks + 1) if max_dq < 5e-4 else 0
@@ -915,16 +1042,11 @@ class SimRobodojoBackend:
                         settled_pose = pos_err_now <= 0.0005
                     if settled_pose or (target_pose_xyz_xyzw is None and still_ticks >= 2):
                         break
-            self._maybe_video_frame(force=True)
+            self._finish_video_frame()
 
         p1 = int(self._env.sim.sim.current_time_step_index)
         meas = self.read_proprio()["end_effectors"][arm]
-        pos_err = orient_err = None
-        if target_pose_xyz_xyzw is not None:
-            tp = np.asarray(target_pose_xyz_xyzw, dtype=np.float64)
-            mp = np.asarray(meas["pose_xyz_xyzw"], dtype=np.float64)
-            pos_err = float(np.linalg.norm(tp[:3] - mp[:3]))
-            orient_err = float(2.0 * math.acos(float(np.clip(abs(np.dot(tp[3:], mp[3:])), 0.0, 1.0))))
+        pos_err, orient_err = self._pose_errors(target_pose_xyz_xyzw, meas["pose_xyz_xyzw"])
         return ActionReceipt(
             action_id=aid, tool="stream_joint_path", arm=arm, stop_reason=stop_reason,
             planned_path_kind=planned_path_kind, ticks_executed=ticks,
@@ -932,9 +1054,369 @@ class SimRobodojoBackend:
             position_error_m=pos_err, max_line_deviation_m=(max_dev if line_start_xyz is not None else None),
             orientation_error_rad=orient_err, finger_gap_m=meas["finger_gap_m"],
             min_self_clearance_m=min_self_clearance_m, closest_link_pair=closest_link_pair,
-            min_inter_arm_clearance_m=min_inter_arm_clearance_m, peak_joint_effort_nm=peak_eff,
+            min_inter_arm_clearance_m=min_inter_arm_clearance_m,
+            clearance_source=("urdf_bvh_and_sphere_estimate" if (min_self_clearance_m is not None or min_inter_arm_clearance_m is not None) else None),
+            peak_joint_effort_nm=peak_eff,
             measured_pose_xyz_xyzw=meas["pose_xyz_xyzw"], measured_joints_rad=meas["joints_rad"],
             measurement_source="simulator_link_pose_and_joint_encoders",
+        )
+
+    @staticmethod
+    def _segment_deviation_m(cur_xyz: Sequence[float], start_xyz: Sequence[float], end_xyz: Sequence[float]) -> float:
+        cur_p = np.asarray(cur_xyz, dtype=np.float64)
+        a = np.asarray(start_xyz, dtype=np.float64)
+        b = np.asarray(end_xyz, dtype=np.float64)
+        ab = b - a
+        ln2 = float(np.dot(ab, ab))
+        t_proj = float(np.clip(np.dot(cur_p - a, ab) / ln2, 0.0, 1.0)) if ln2 > 1e-12 else 0.0
+        return float(np.linalg.norm(cur_p - (a + t_proj * ab)))
+
+    @staticmethod
+    def _pose_errors(target_pose: Sequence[float] | None, meas_pose: Sequence[float]) -> tuple[float | None, float | None]:
+        if target_pose is None:
+            return None, None
+        tp = np.asarray(target_pose, dtype=np.float64)
+        mp = np.asarray(meas_pose, dtype=np.float64)
+        pos_err = float(np.linalg.norm(tp[:3] - mp[:3]))
+        ori_err = float(2.0 * math.acos(float(np.clip(abs(np.dot(tp[3:], mp[3:])), 0.0, 1.0))))
+        return pos_err, ori_err
+
+    @action_scope
+    def stream_multi_joint_paths(
+        self,
+        arm_waypoints_q: Mapping[str, Sequence[Sequence[float]]],
+        *,
+        planned_path_kinds: Mapping[str, Literal["cartesian_line", "joint_interpolation"]] | None = None,
+        target_poses_xyz_xyzw: Mapping[str, Sequence[float]] | None = None,
+        line_starts_xyz: Mapping[str, Sequence[float]] | None = None,
+        line_ends_xyz: Mapping[str, Sequence[float]] | None = None,
+        min_self_clearance_m: Mapping[str, float] | None = None,
+        closest_link_pairs: Mapping[str, tuple[str, str]] | None = None,
+        min_inter_arm_clearance_m: float | None = None,
+        closest_inter_arm_pair: tuple[str, str] | None = None,
+        stop_policy: Literal["coupled_stop", "independent_latch"] = "independent_latch",
+        max_ticks: int = 500,
+        kinematics: Any | None = None,
+        inter_arm_min_m: float = 0.005,
+        table_top_z_m: float | None = 0.765,
+    ) -> ActionReceipt:
+        self._action_seq += 1
+        aid = f"act-{self._action_seq:04d}"
+        p0 = int(self._env.sim.sim.current_time_step_index)
+        rm = self._env.robot_manager
+        arms = sorted(arm_waypoints_q)
+        if not arms:
+            raise ValueError("arm_waypoints_q must specify at least one arm")
+        for arm in arms:
+            if arm not in self._robots:
+                raise ValueError(f"Unknown arm {arm!r}; available: {sorted(self._robots)}")
+
+        arm_keys = {arm: rm.process_name(self._robots[arm].arm_name) for arm in arms}
+        exec_wps: dict[str, list[list[float]]] = {
+            arm: ([list(float(x) for x in wp) for wp in wps[1:]] if len(wps) > 1 else [])
+            for arm, wps in arm_waypoints_q.items()
+        }
+        start_ee = self.read_proprio()["end_effectors"]
+        hold_q: dict[str, list[float]] = {
+            arm: (
+                [float(x) for x in arm_waypoints_q[arm][0]]
+                if arm_waypoints_q[arm]
+                else [float(x) for x in start_ee[arm]["joints_rad"]]
+            )
+            for arm in arms
+        }
+        total_motion_ticks = max((len(v) for v in exec_wps.values()), default=0)
+        peak_eff = {arm: 0.0 for arm in arms}
+        max_dev = {arm: 0.0 for arm in arms}
+        arm_ticks = {arm: 0 for arm in arms}
+        arm_stop: dict[str, str] = {arm: ("noop" if not exec_wps[arm] else "completed_trajectory") for arm in arms}
+        rescreen_stop: dict[str, str] = {}
+        eff_inter_min = min_inter_arm_clearance_m
+        eff_inter_pair = closest_inter_arm_pair
+        stalled_arms: set[str] = set()
+        latched_q: dict[str, list[float]] = {}
+        stall_streak = {arm: 0 for arm in arms}
+        prev_q = {arm: [float(x) for x in start_ee[arm]["joints_rad"]] for arm in arms}
+        ticks = 0
+        stop_reason: Any = "completed_trajectory" if total_motion_ticks > 0 else "noop"
+        coupled_abort = False
+
+        def _issue_latched_holds(hold_count: int = 1) -> None:
+            nonlocal ticks
+            ep_rem = (
+                max(0, int(self._cfg.task_time_limit_ticks) - int(self._env.take_action_cnt[0]))
+                if self._cfg.task_time_limit_ticks is not None
+                else hold_count
+            )
+            n_send = min(hold_count, ep_rem)
+            if n_send <= 0:
+                return
+            hold_cmd = {
+                arm_keys[a]: {"position": (latched_q[a] if a in latched_q else (exec_wps[a][-1] if exec_wps[a] else hold_q[a]))}
+                for a in arms
+            }
+            for _ in range(n_send):
+                self._step_control_tick(hold_cmd)
+                ticks += 1
+                ee_h = self.read_proprio()["end_effectors"]
+                for a in arms:
+                    peak_eff[a] = max(peak_eff[a], self._measured_peak(a, ee_h[a]))
+                    prev_q[a] = [float(x) for x in ee_h[a]["joints_rad"]]
+                    if line_starts_xyz and line_ends_xyz and a in line_starts_xyz and a in line_ends_xyz:
+                        max_dev[a] = max(max_dev[a], self._segment_deviation_m(ee_h[a]["pose_xyz_xyzw"][:3], line_starts_xyz[a], line_ends_xyz[a]))
+                self._maybe_video_frame(force=False)
+
+        if total_motion_ticks > 0:
+            limit_ticks = int(max_ticks)
+            if self._cfg.task_time_limit_ticks is not None:
+                rem = max(0, int(self._cfg.task_time_limit_ticks) - int(self._env.take_action_cnt[0]))
+                if rem == 0:
+                    limit_ticks = 0
+                    stop_reason = "tick_budget"
+                else:
+                    limit_ticks = min(limit_ticks, rem)
+
+            self._maybe_video_frame(force=True)
+            tick_idx = 0
+            while tick_idx < total_motion_ticks and ticks < limit_ticks:
+                cmd: dict[str, Any] = {}
+                cmd_q_by_arm: dict[str, list[float]] = {}
+                for arm in arms:
+                    if arm in latched_q:
+                        q_t = latched_q[arm]
+                    elif tick_idx < len(exec_wps[arm]):
+                        q_t = exec_wps[arm][tick_idx]
+                        arm_ticks[arm] += 1
+                    else:
+                        q_t = exec_wps[arm][-1] if exec_wps[arm] else hold_q[arm]
+                    cmd_q_by_arm[arm] = q_t
+                    cmd[arm_keys[arm]] = {"position": q_t}
+
+                self._step_control_tick(cmd)
+                ticks += 1
+                cur_ee = self.read_proprio()["end_effectors"]
+                newly_stalled: list[str] = []
+                for arm in arms:
+                    peak_eff[arm] = max(peak_eff[arm], self._measured_peak(arm, cur_ee[arm]))
+                    q_now = [float(x) for x in cur_ee[arm]["joints_rad"]]
+                    if line_starts_xyz and line_ends_xyz and arm in line_starts_xyz and arm in line_ends_xyz:
+                        dev = self._segment_deviation_m(cur_ee[arm]["pose_xyz_xyzw"][:3], line_starts_xyz[arm], line_ends_xyz[arm])
+                        max_dev[arm] = max(max_dev[arm], dev)
+                    if arm not in stalled_arms and tick_idx < len(exec_wps[arm]):
+                        cmd_err = max((abs(a - b) for a, b in zip(cmd_q_by_arm[arm], q_now)), default=0.0)
+                        step_dq = max((abs(a - b) for a, b in zip(q_now, prev_q[arm])), default=0.0)
+                        if tick_idx >= 4 and cmd_err > 0.04 and step_dq < 4e-4:
+                            stall_streak[arm] += 1
+                            if stall_streak[arm] >= 6:
+                                newly_stalled.append(arm)
+                        else:
+                            stall_streak[arm] = 0
+                    prev_q[arm] = q_now
+                self._maybe_video_frame(force=False)
+
+                if newly_stalled:
+                    for arm in newly_stalled:
+                        stalled_arms.add(arm)
+                        latched_q[arm] = list(prev_q[arm])
+                        arm_stop[arm] = "stalled"
+                    if stop_policy == "coupled_stop":
+                        for other in arms:
+                            if other not in latched_q:
+                                latched_q[other] = list(prev_q[other])
+                                if tick_idx + 1 < len(exec_wps[other]):
+                                    arm_stop[other] = "stopped_with_partner"
+                        _issue_latched_holds(1)
+                        stop_reason = "stalled"
+                        coupled_abort = True
+                        break
+
+                    # independent_latch: re-screen remaining waypoints of moving arms against stalled latched_q.
+                    if kinematics is not None and len(arms) == 2 and hasattr(kinematics, "clearance"):
+                        from .kinematics import _EscapeGuard
+
+                        other_arms = [a for a in arms if a not in latched_q and tick_idx + 1 < len(exec_wps[a])]
+                        if other_arms:
+                            f_by_arm = {
+                                a: list(cur_ee[a].get("finger_positions_m") or [0.05, 0.05])[:2]
+                                for a in arms
+                            }
+                            ql_cur = np.asarray(latched_q.get("left", prev_q["left"]), dtype=np.float64)
+                            qr_cur = np.asarray(latched_q.get("right", prev_q["right"]), dtype=np.float64)
+                            c0 = kinematics.clearance(
+                                kinematics.pack_arm_q(ql_cur, f_by_arm["left"]),
+                                kinematics.pack_arm_q(qr_cur, f_by_arm["right"]),
+                                table_top_z_m=table_top_z_m,
+                            )
+                            ig = _EscapeGuard(
+                                float(inter_arm_min_m), float(c0["inter_arm_m"]),
+                                np.concatenate([ql_cur, qr_cur]), start_mono=float(c0.get("inter_sphere_m", c0["inter_arm_m"])),
+                            )
+                            ql_prev_rs, qr_prev_rs = ql_cur, qr_cur
+                            max_rem = max(len(exec_wps[a]) for a in other_arms)
+                            trunc_at: int | None = None
+                            for k_rem in range(tick_idx + 1, max_rem):
+                                ql_k = np.asarray(
+                                    latched_q["left"] if "left" in latched_q else (
+                                        exec_wps["left"][k_rem] if k_rem < len(exec_wps["left"]) else (exec_wps["left"][-1] if exec_wps["left"] else prev_q["left"])
+                                    ),
+                                    dtype=np.float64,
+                                )
+                                qr_k = np.asarray(
+                                    latched_q["right"] if "right" in latched_q else (
+                                        exec_wps["right"][k_rem] if k_rem < len(exec_wps["right"]) else (exec_wps["right"][-1] if exec_wps["right"] else prev_q["right"])
+                                    ),
+                                    dtype=np.float64,
+                                )
+                                dq_rs = max(float(np.max(np.abs(ql_k - ql_prev_rs))), float(np.max(np.abs(qr_k - qr_prev_rs))))
+                                rs_samples = ((0.5 * (ql_prev_rs + ql_k), 0.5 * (qr_prev_rs + qr_k)), (ql_k, qr_k)) if dq_rs > 0.06 else ((ql_k, qr_k),)
+                                blocked_rs = False
+                                for qla, qra in rs_samples:
+                                    clr_rs = kinematics.clearance(
+                                        kinematics.pack_arm_q(qla, f_by_arm["left"]),
+                                        kinematics.pack_arm_q(qra, f_by_arm["right"]),
+                                        table_top_z_m=table_top_z_m,
+                                    )
+                                    iv_rs = float(clr_rs["inter_arm_m"])
+                                    im_rs = float(clr_rs.get("inter_sphere_m", iv_rs))
+                                    if eff_inter_min is None or iv_rs < eff_inter_min:
+                                        eff_inter_min = iv_rs
+                                        eff_inter_pair = tuple(clr_rs["inter_pair"])
+                                    if not ig.check(iv_rs, np.concatenate([qla, qra]), mono_val=im_rs):
+                                        trunc_at = k_rem
+                                        blocked_rs = True
+                                        break
+                                if blocked_rs:
+                                    break
+                                ql_prev_rs, qr_prev_rs = ql_k, qr_k
+                            if trunc_at is not None:
+                                for oa in other_arms:
+                                    if trunc_at < len(exec_wps[oa]):
+                                        exec_wps[oa] = exec_wps[oa][:trunc_at]
+                                        rescreen_stop[oa] = "inter_arm_guard"
+                                        if trunc_at == tick_idx + 1:
+                                            latched_q[oa] = list(prev_q[oa])
+                                total_motion_ticks = max((len(v) for v in exec_wps.values()), default=0)
+                    # If no further motion ticks exist after latching/re-screening, immediately latch actuator targets to measured prev_q.
+                    if tick_idx + 1 >= total_motion_ticks or ticks >= limit_ticks:
+                        _issue_latched_holds(1)
+                tick_idx += 1
+
+            if not coupled_abort:
+                if tick_idx < total_motion_ticks and ticks >= limit_ticks:
+                    stop_reason = "tick_budget"
+                    for arm in arms:
+                        if arm not in stalled_arms and arm not in rescreen_stop and tick_idx < len(exec_wps[arm]):
+                            arm_stop[arm] = "tick_budget"
+
+            active_arms = [a for a in arms if a not in stalled_arms and a not in rescreen_stop and exec_wps[a]]
+            if stop_reason == "completed_trajectory" and ticks > 0 and active_arms:
+                max_settle_rem = max(0, limit_ticks - ticks)
+                if self._cfg.task_time_limit_ticks is not None:
+                    ep_rem = max(0, int(self._cfg.task_time_limit_ticks) - int(self._env.take_action_cnt[0]))
+                    max_settle_rem = min(max_settle_rem, ep_rem)
+                still_ticks = {a: 0 for a in active_arms}
+                for _ in range(min(10, max_settle_rem)):
+                    settle_cmd = {
+                        arm_keys[arm]: {"position": (latched_q[arm] if arm in latched_q else (exec_wps[arm][-1] if exec_wps[arm] else hold_q[arm]))}
+                        for arm in arms
+                    }
+                    self._step_control_tick(settle_cmd)
+                    ticks += 1
+                    cur_ee = self.read_proprio()["end_effectors"]
+                    all_settled = True
+                    settle_stalled: list[str] = []
+                    for arm in active_arms:
+                        peak_eff[arm] = max(peak_eff[arm], self._measured_peak(arm, cur_ee[arm]))
+                        q_now = [float(x) for x in cur_ee[arm]["joints_rad"]]
+                        cur_pose = cur_ee[arm]["pose_xyz_xyzw"]
+                        if line_starts_xyz and line_ends_xyz and arm in line_starts_xyz and arm in line_ends_xyz:
+                            max_dev[arm] = max(max_dev[arm], self._segment_deviation_m(cur_pose[:3], line_starts_xyz[arm], line_ends_xyz[arm]))
+                        max_dq = max((abs(a - b) for a, b in zip(q_now, prev_q[arm])), default=0.0)
+                        still_ticks[arm] = (still_ticks[arm] + 1) if max_dq < 5e-4 else 0
+                        prev_q[arm] = q_now
+                        final_cmd_err = max((abs(a - b) for a, b in zip(exec_wps[arm][-1], q_now)), default=0.0)
+                        if still_ticks[arm] >= 2 and final_cmd_err > 0.04:
+                            settle_stalled.append(arm)
+                            continue
+                        settled_pose = False
+                        tgt_p = (target_poses_xyz_xyzw or {}).get(arm)
+                        if tgt_p is not None and max_dq < 5e-4 and final_cmd_err <= 0.04:
+                            tp_xyz = np.asarray(tgt_p[:3], dtype=np.float64)
+                            settled_pose = float(np.linalg.norm(tp_xyz - np.asarray(cur_pose[:3], dtype=np.float64))) <= 0.0005
+                        if not (settled_pose or (tgt_p is None and still_ticks[arm] >= 2 and final_cmd_err <= 0.04)):
+                            all_settled = False
+                    self._maybe_video_frame(force=False)
+                    if settle_stalled:
+                        for arm in settle_stalled:
+                            stalled_arms.add(arm)
+                            latched_q[arm] = list(prev_q[arm])
+                            arm_stop[arm] = "stalled"
+                        if stop_policy == "coupled_stop":
+                            for other in arms:
+                                if other not in latched_q:
+                                    latched_q[other] = list(prev_q[other])
+                                    if exec_wps[other] and other not in stalled_arms:
+                                        arm_stop[other] = "stopped_with_partner"
+                        _issue_latched_holds(1)
+                        break
+                    if all_settled:
+                        break
+            for oa, r_stop in rescreen_stop.items():
+                arm_stop[oa] = r_stop
+            if stalled_arms and stop_reason == "completed_trajectory":
+                stop_reason = "stalled"
+            elif rescreen_stop and stop_reason == "completed_trajectory":
+                stop_reason = next(iter(rescreen_stop.values()))
+            self._finish_video_frame()
+
+        p1 = int(self._env.sim.sim.current_time_step_index)
+        final_ee = self.read_proprio()["end_effectors"]
+        per_arm: dict[str, dict[str, Any]] = {}
+        for arm in arms:
+            meas = final_ee[arm]
+            tgt_p = (target_poses_xyz_xyzw or {}).get(arm)
+            pos_err, ori_err = self._pose_errors(tgt_p, meas["pose_xyz_xyzw"])
+            has_line = bool(line_starts_xyz and line_ends_xyz and arm in line_starts_xyz and arm in line_ends_xyz)
+            per_arm[arm] = {
+                "arm": arm,
+                "planned_path_kind": (planned_path_kinds or {}).get(arm, "cartesian_line"),
+                "stop_reason": arm_stop[arm],
+                "ticks_executed": arm_ticks[arm],
+                "position_error_m": pos_err,
+                "max_line_deviation_m": (max_dev[arm] if has_line else None),
+                "orientation_error_rad": ori_err,
+                "finger_gap_m": meas["finger_gap_m"],
+                "min_self_clearance_m": (min_self_clearance_m or {}).get(arm),
+                "closest_link_pair": (list(closest_link_pairs[arm]) if (closest_link_pairs and arm in closest_link_pairs) else None),
+                "peak_joint_effort_nm": peak_eff[arm],
+                "measured_pose_xyz_xyzw": meas["pose_xyz_xyzw"],
+                "measured_joints_rad": meas["joints_rad"],
+            }
+
+        arm_ref = arms[0] if len(arms) == 1 else "both"
+        only = per_arm[arms[0]] if len(arms) == 1 else None
+        all_kinds = {(planned_path_kinds or {}).get(a, "cartesian_line") for a in arms}
+        top_kind: Any = next(iter(all_kinds)) if len(all_kinds) == 1 else "joint_interpolation"
+        self_clrs = [v["min_self_clearance_m"] for v in per_arm.values() if v["min_self_clearance_m"] is not None]
+        return ActionReceipt(
+            action_id=aid, tool="stream_multi_joint_paths", arm=arm_ref, stop_reason=stop_reason,
+            planned_path_kind=top_kind, ticks_executed=ticks,
+            sim_seconds=(p1 - p0) * PHYSICS_STEP_S, physics_step_start=p0, physics_step_end=p1,
+            position_error_m=None if only is None else only["position_error_m"],
+            max_line_deviation_m=None if only is None else only["max_line_deviation_m"],
+            orientation_error_rad=None if only is None else only["orientation_error_rad"],
+            finger_gap_m=None if only is None else only["finger_gap_m"],
+            min_self_clearance_m=min(self_clrs) if self_clrs else None,
+            closest_link_pair=(tuple(only["closest_link_pair"]) if (only and only["closest_link_pair"]) else None),
+            min_inter_arm_clearance_m=eff_inter_min,
+            closest_inter_arm_pair=eff_inter_pair,
+            clearance_source=("urdf_bvh_and_sphere_estimate" if (self_clrs or eff_inter_min is not None) else None),
+            peak_joint_effort_nm=max(peak_eff.values()) if peak_eff else 0.0,
+            measured_pose_xyz_xyzw=None if only is None else only["measured_pose_xyz_xyzw"],
+            measured_joints_rad=None if only is None else only["measured_joints_rad"],
+            measurement_source="simulator_link_pose_and_joint_encoders",
+            stop_policy=stop_policy,
+            per_arm=per_arm,
         )
 
     @action_scope
@@ -944,7 +1426,7 @@ class SimRobodojoBackend:
         p0 = int(self._env.sim.sim.current_time_step_index)
         rm = self._env.robot_manager
         cmd: dict[str, Any] = {}
-        target_sum = 0.0
+        target_sums: dict[str, float] = {}
         arms = sorted(targets_width_m)
         for arm in arms:
             robot = self._robots[arm]
@@ -952,36 +1434,78 @@ class SimRobodojoBackend:
             per_finger = float(np.clip(float(targets_width_m[arm]) * 0.5, lo, hi))
             mimic = per_finger * float(robot.gripper_move["mimic"][1]) + float(robot.gripper_move["mimic"][2])
             cmd[rm.process_name(robot.gripper_name)] = {"position": [per_finger, mimic]}
-            target_sum = per_finger + mimic
+            target_sums[arm] = float(per_finger + mimic)
+
+        limit_ticks = int(max_ticks)
+        hit_task_budget = False
+        if self._cfg.task_time_limit_ticks is not None:
+            rem = max(0, int(self._cfg.task_time_limit_ticks) - int(self._env.take_action_cnt[0]))
+            if rem == 0:
+                limit_ticks = 0
+                hit_task_budget = True
+            elif rem < limit_ticks:
+                limit_ticks = rem
+                hit_task_budget = True
 
         ticks = 0
-        still_count = 0
-        prev_gap: float | None = None
-        stop_reason: Any = "completed_trajectory"
+        still_count: dict[str, int] = {a: 0 for a in arms}
+        prev_gap: dict[str, float | None] = {a: None for a in arms}
+        arm_stop: dict[str, str | None] = {a: None for a in arms}
         self._maybe_video_frame(force=True)
-        for _ in range(int(max_ticks)):
+        for _ in range(limit_ticks):
             self._step_control_tick(cmd)
             ticks += 1
             self._maybe_video_frame(force=False)
             cur_ee = self.read_proprio()["end_effectors"]
-            cur_gap = float(np.mean([cur_ee[a]["finger_gap_m"] for a in arms]))
-            if abs(cur_gap - target_sum) <= 0.0015:
+            for a in arms:
+                if arm_stop[a] is not None:
+                    continue
+                g = float(cur_ee[a]["finger_gap_m"])
+                if abs(g - target_sums[a]) <= 0.0015:
+                    arm_stop[a] = "completed_trajectory"
+                    continue
+                still_count[a] = (still_count[a] + 1) if (prev_gap[a] is not None and abs(g - prev_gap[a]) < 0.0005) else 0
+                prev_gap[a] = g
+                if ticks >= 4 and still_count[a] >= 3:
+                    arm_stop[a] = "fingers_stopped_before_target"
+            if all(arm_stop[a] is not None for a in arms):
                 break
-            still_count = (still_count + 1) if (prev_gap is not None and abs(cur_gap - prev_gap) < 0.0005) else 0
-            prev_gap = cur_gap
-            if ticks >= 4 and still_count >= 3:
-                stop_reason = "stalled"
-                break
-        self._maybe_video_frame(force=True)
+        self._finish_video_frame()
         p1 = int(self._env.sim.sim.current_time_step_index)
+        final_ee = self.read_proprio()["end_effectors"]
+        per_arm: dict[str, dict[str, Any]] = {}
+        for a in arms:
+            st = arm_stop[a]
+            if st is None:
+                st = "tick_budget" if hit_task_budget else "completed_trajectory"
+            fgap = float(final_ee[a]["finger_gap_m"])
+            ftgt = target_sums[a]
+            per_arm[a] = {
+                "finger_gap_m": round(fgap, 6),
+                "finger_target_sum_m": round(ftgt, 6),
+                "finger_excess_over_target_m": round(fgap - ftgt, 6),
+                "finger_positions_m": list(final_ee[a]["finger_positions_m"]),
+                "stop_reason": st,
+            }
+        if any(v["stop_reason"] == "tick_budget" for v in per_arm.values()):
+            top_stop: Any = "tick_budget"
+        elif any(v["stop_reason"] == "fingers_stopped_before_target" for v in per_arm.values()):
+            top_stop = "fingers_stopped_before_target"
+        else:
+            top_stop = "completed_trajectory"
         arm_ref = arms[0] if len(arms) == 1 else "both"
-        meas = self.read_proprio()["end_effectors"][arms[0]]
+        single = per_arm[arms[0]] if len(arms) == 1 else None
+        meas_single = final_ee[arms[0]] if len(arms) == 1 else None
         return ActionReceipt(
-            action_id=aid, tool="drive_gripper", arm=arm_ref, stop_reason=stop_reason,
+            action_id=aid, tool="drive_gripper", arm=arm_ref, stop_reason=top_stop,
             planned_path_kind="gripper", ticks_executed=ticks, sim_seconds=(p1 - p0) * PHYSICS_STEP_S,
-            physics_step_start=p0, physics_step_end=p1, finger_gap_m=meas["finger_gap_m"],
-            finger_target_sum_m=target_sum, finger_excess_over_target_m=meas["finger_gap_m"] - target_sum,
-            measured_pose_xyz_xyzw=meas["pose_xyz_xyzw"], measured_joints_rad=meas["joints_rad"],
+            physics_step_start=p0, physics_step_end=p1,
+            finger_gap_m=None if single is None else single["finger_gap_m"],
+            finger_target_sum_m=None if single is None else single["finger_target_sum_m"],
+            finger_excess_over_target_m=None if single is None else single["finger_excess_over_target_m"],
+            per_arm_gripper=per_arm,
+            measured_pose_xyz_xyzw=None if meas_single is None else meas_single["pose_xyz_xyzw"],
+            measured_joints_rad=None if meas_single is None else meas_single["joints_rad"],
             measurement_source="simulator_link_pose_and_joint_encoders",
         )
 
@@ -994,7 +1518,7 @@ class SimRobodojoBackend:
         for _ in range(int(ticks)):
             self._step_control_tick({})
             self._maybe_video_frame(force=False)
-        self._maybe_video_frame(force=True)
+        self._finish_video_frame()
         p1 = int(self._env.sim.sim.current_time_step_index)
         return ActionReceipt(
             action_id=aid, tool="hold_steps", arm="both", stop_reason="completed_trajectory",
@@ -1017,7 +1541,7 @@ class SimRobodojoBackend:
             self._step_control_tick({})
             ticks += 1
             self._maybe_video_frame(force=False)
-        self._maybe_video_frame(force=True)
+        self._finish_video_frame()
         p1 = int(self._env.sim.sim.current_time_step_index)
         return ActionReceipt(
             action_id=aid, tool="step_opponent_turn", arm="opponent",
@@ -1194,6 +1718,7 @@ def create_sim_session(config: RunConfig, run_dir: Path, db: RunDB) -> tuple[Rob
         f"--/crashreporter/url= --/crashreporter/enabled=true --/crashreporter/preserveDump=true "
         f"--/privacy/performance=false --/privacy/usage=false --/privacy/personalization=false "
         f"--/telemetry/enableAnonymousData=false --/app/uploadDumpsOnStartup=false "
+        f"--/log/sources/omni.physx.plugin/level=error --/log/channels/omni.physx.plugin=error --/log/flushStandardStreamOutput=false "
         f"--/structuredLog/privacySettingsFile={privacy_file} --/log/file={startup_log} --portable-root {rt_dir / 'kit'}"
     )
     with _ipc_lock(KIT_LOCK_PATH):
@@ -1209,6 +1734,53 @@ def create_sim_session(config: RunConfig, run_dir: Path, db: RunDB) -> tuple[Rob
         raise
 
 
+def _verify_scene_sanity(env: Any) -> dict[str, Any]:
+    """Read-only post-reset verification of live PhysX view, RigidObject colliders, and finite poses."""
+    from isaacsim.core.simulation_manager import SimulationManager
+
+    sim_view = SimulationManager.get_physics_sim_view()
+    if sim_view is None or not getattr(sim_view, "is_valid", True):
+        raise RuntimeError("scene_sanity_failed: live PhysX simulation view is missing or invalidated")
+
+    lm = env.scene_manager.layout_manager
+    rigid_grp = lm.object_records_by_type.get("Rigid") or lm.object_records_by_type.get("rigid")
+    rows = rigid_grp.layout_records_by_env[0] if rigid_grp is not None else []
+    checked: list[dict[str, Any]] = []
+    failures: list[str] = []
+    for row in rows:
+        lbl = row.get("label")
+        prim_path = row.get("prim_path")
+        if not lbl or str(lbl).startswith("_") or str(lbl).lower() in ("ground", "table") or not prim_path:
+            continue
+        inst = lm.get_instance_name(0, lbl)
+        if str(lm.instance_type_by_env[0].get(inst) or "").lower() != "rigid":
+            continue
+        try:
+            view = sim_view.create_rigid_body_view(str(prim_path))
+            v_count = int(view.count) if view is not None else 0
+            v_shapes = int(view.max_shapes) if (view is not None and hasattr(view, "max_shapes")) else None
+        except Exception as exc:
+            failures.append(f"{lbl}: rigid_body_view error ({type(exc).__name__}: {exc})")
+            continue
+        if v_count != 1 or (v_shapes is not None and v_shapes < 1):
+            failures.append(f"{lbl}: invalid RigidBodyView count={v_count}, max_shapes={v_shapes}")
+            continue
+        try:
+            pos, _ = lm.get_instance_pose(0, label=lbl)
+            p = _to_np(pos).reshape(3)
+        except Exception as exc:
+            failures.append(f"{lbl}: pose read error ({type(exc).__name__}: {exc})")
+            continue
+        if not np.all(np.isfinite(p)) or float(p[2]) <= -0.5:
+            failures.append(f"{lbl}: non-finite or fallen pose z={float(p[2]):.4f}m")
+            continue
+        checked.append({"label": lbl, "prim_path": str(prim_path), "z_m": round(float(p[2]), 4), "max_shapes": v_shapes})
+    summary = {"passed": not failures, "checked_rigid_count": len(checked), "checked": checked, "failures": failures}
+    if failures:
+        raise RuntimeError("scene_sanity_failed: " + "; ".join(failures))
+    return summary
+
+
 def _startup_settle(cfg: RunConfig, env: Any, db: RunDB) -> dict[str, Any]:
     if cfg.direct_start:
         # TaskEnv.reset and apply_saved_poses already loaded the scene and sensors.
@@ -1222,6 +1794,29 @@ def _startup_settle(cfg: RunConfig, env: Any, db: RunDB) -> dict[str, Any]:
         return diag
     return run_settle_precheck(env, steps=500, task=cfg.task, eval_seed=cfg.eval_seed,
                                layout_id=cfg.layout_id, db=db)
+
+
+def _silence_physx_warnings(settings: Any) -> None:
+    """Silence high-frequency omni.physx.plugin warning floods while preserving errors and other plugins' logs."""
+    settings.set_string("/log/sources/omni.physx.plugin/level", "Error")
+    settings.set_string("/log/channels/omni.physx.plugin", "error")
+    settings.set_bool("/log/flushStandardStreamOutput", False)
+    try:
+        import carb.logging
+
+        lg = carb.logging.acquire_logging()
+        lg.set_level_threshold_for_source(
+            "omni.physx.plugin", carb.logging.LogSettingBehavior.OVERRIDE, carb.logging.LEVEL_ERROR
+        )
+    except Exception:
+        pass
+    try:
+        import omni.log
+
+        olg = omni.log.get_log()
+        olg.set_channel_level("omni.physx.plugin", omni.log.Level.ERROR, omni.log.SettingBehavior.OVERRIDE)
+    except Exception:
+        pass
 
 
 def _init_live_session(
@@ -1240,12 +1835,19 @@ def _init_live_session(
     for cat in ("performance", "personalization", "usage"):
         settings.set_bool(f"/privacy/{cat}", False)
     # Silence PhysX warning floods (e.g. fasten_screws 20.25 GiB warning spam).
-    settings.set_string("/log/channels/omni.physx.plugin/level", "Error")
-    settings.set_string("/log/level", "Error")
-    settings.set_bool("/log/flushStandardStreamOutput", False)
+    _silence_physx_warnings(settings)
     settings.set_bool("/app/hangDetector/enabled", False)
     settings.set_bool("/physics/disableContactProcessing", False)
     settings.set_bool("/isaaclab/render/rtx_sensors", True)
+    from omni.physx.bindings import _physx as physx_bindings
+    ujitso_before = settings.get(physx_bindings.SETTING_UJITSO_COLLISION_COOKING)
+    settings.set(physx_bindings.SETTING_UJITSO_COLLISION_COOKING, False)
+    ujitso_after = settings.get(physx_bindings.SETTING_UJITSO_COLLISION_COOKING)
+    cooking_meta = {
+        "setting": physx_bindings.SETTING_UJITSO_COLLISION_COOKING,
+        "ujitso_before": ujitso_before,
+        "ujitso_after": ujitso_after,
+    }
 
     _install_curobo_stub()
     from omegaconf import OmegaConf
@@ -1268,8 +1870,9 @@ def _init_live_session(
     for _, cam_src in CAMERAS:
         if cfg.depth_enabled:
             composed.camera.annotator[cam_src].distance_to_image_plane_capture = {"type": "distance_to_image_plane", "device": "cpu"}
+    b601_collision_overrides: list[dict[str, Any]] = []
     if cfg.robot == "b601":
-        _register_b601_robot(composed)
+        _register_b601_robot(composed, override_log=b601_collision_overrides)
 
     task_cls = getattr(importlib.import_module(f"task.RoboDojo.tasks.{cfg.task}"), cfg.task)
     extra_bases: list[type] = []
@@ -1293,7 +1896,6 @@ def _init_live_session(
     env.task_name = cfg.task
     env.success, env.end_flag, env.take_action_cnt = [True], [False], [0]
     env.obs_manager = ObsManager(obs_config=deepcopy(composed.eval_cfg.observation), num_envs=1, dt=env.dt, task_name=cfg.task, description_cfg={"seen": 1}, seeds_per_env=env.env_seed_list)
-    env.obs_manager.initialize(env)
     env.scene_manager.layout_manager.replay = True
     env.seed_manager = SeedManager(composed.eval_cfg); env.seed_manager.init_eval()
     patch_summary = install_asset_patches(env, config=cfg, run_dir=run_dir, db=db)
@@ -1316,15 +1918,20 @@ def _init_live_session(
             root = omni.usd.get_context().get_stage().GetPrimAtPath(str(prim_path))
             if root and root.IsValid():
                 applied = False
-                if phys_type in ("rigid", "dynamic") or root.HasAPI(UsdPhysics.RigidBodyAPI):
+                if phys_type == "rigid" or root.HasAPI(UsdPhysics.RigidBodyAPI):
                     api = PhysxSchema.PhysxContactReportAPI.Apply(root)
                     api.CreateThresholdAttr().Set(0.)
                     applied = True
-                for child in Usd.PrimRange(root):
-                    if child.HasAPI(UsdPhysics.RigidBodyAPI):
-                        api = PhysxSchema.PhysxContactReportAPI.Apply(child)
-                        api.CreateThresholdAttr().Set(0.)
-                        applied = True
+                else:
+                    # Multi-body objects (articulation / dynamic) have link RigidBodyAPIs under a non-rigid root.
+                    # Prune descendants below each matched link so nested RigidBodyAPI artifacts are never mutated.
+                    it = iter(Usd.PrimRange(root))
+                    for child in it:
+                        if child != root and child.HasAPI(UsdPhysics.RigidBodyAPI):
+                            api = PhysxSchema.PhysxContactReportAPI.Apply(child)
+                            api.CreateThresholdAttr().Set(0.)
+                            applied = True
+                            it.PruneChildren()
                 if applied:
                     contact_roots[name] = str(prim_path)
         return obj
@@ -1337,6 +1944,7 @@ def _init_live_session(
         instrument_native_settle(env, run_dir)
     env.reset(seed=[cfg.layout_id])
     env.scene_manager.apply_saved_poses(env_idx_list=[0])
+    env.obs_manager.initialize(env)
     env.robot_manager.set_origin_endpose()
     env.robot_manager.set_robot_init_state()
     if cfg.physics_device.startswith("cuda"):
@@ -1407,12 +2015,18 @@ def _init_live_session(
             sc.Set(Gf.Vec3d(1, 1, 1)); xf.SetXformOpOrder([tr, ori, sc], resetXformStack=True)
             rigs.append((robot, cam, rig, tr, ori))
 
+    step_io = bind_step_io(env, cfg)
+
     def _sync_wrists() -> None:
         for robot, cam, rig, tr, ori in rigs:
-            val = _to_np(env.robot_manager.get_real_endpose(robot, env_idx_list=[0], is_relative=False)[0]).reshape(7)
+            if step_io is not None:
+                val = step_io.arms[id(robot)].pose().astype(np.float64)
+            else:
+                val = _to_np(env.robot_manager.get_real_endpose(robot, env_idx_list=[0], is_relative=False)[0]).reshape(7)
             world = np.eye(4)
-            world[:3, :3] = Rotation.from_quat([val[4], val[5], val[6], val[3]]).as_matrix() @ MOUNT_ROT_MAT
-            world[:3, 3] = val[:3] + Rotation.from_quat([val[4], val[5], val[6], val[3]]).as_matrix() @ MOUNT_POS_M
+            rotation = Rotation.from_quat([val[4], val[5], val[6], val[3]]).as_matrix()
+            world[:3, :3] = rotation @ MOUNT_ROT_MAT
+            world[:3, 3] = val[:3] + rotation @ MOUNT_POS_M
             q = Rotation.from_matrix(world[:3, :3]).as_quat()
             tr.Set(Gf.Vec3d(*world[:3, 3]))
             qcls = Gf.Quatf if ori.GetAttr().GetTypeName() == "quatf" else Gf.Quatd
@@ -1434,9 +2048,11 @@ def _init_live_session(
     targets, dynamic_targets, paths = discover_task_actors(
         cfg.task, records, getattr(lm, "instance_type_by_env", [{}])[0],
     )
+    pose_plan = tuple(_pose_plan(lm, obj_labels, targets))
     arm_paths = {arm: f"/World/envs/env_0/robot{env.robot_manager.robot_list.index(r)}" for arm, r in robots.items()}
     tracker = TaskContacts(cfg.task, paths, arm_paths, targets=targets, dynamic_targets=dynamic_targets)
     # Isaac Lab resets this switch while constructing SimulationContext; read it back after reset.
+    _silence_physx_warnings(settings)
     setting_key = "/physics/disableContactProcessing"
     prior_disabled = settings.get_as_bool(setting_key)
     settings.set_bool(setting_key, False)
@@ -1653,7 +2269,10 @@ def _init_live_session(
         for arm in ARMS:
             try:
                 robot = robots[arm]
-                fingers = _to_np(env.robot_manager.get_end_effector_real_val(robot, env_idx_list=[0])[0]).reshape(-1)
+                if step_io is not None:
+                    fingers = step_io.arms[id(robot)].fingers()
+                else:
+                    fingers = _to_np(env.robot_manager.get_end_effector_real_val(robot, env_idx_list=[0])[0]).reshape(-1)
                 finger_openings = [_gripper_norm(robot, float(val)) for val in fingers[:2]]
                 opens.append(min(finger_openings))
                 if cfg.egg_events_only:
@@ -1663,7 +2282,10 @@ def _init_live_session(
                 mean_openings.append(np.nan)
             try:
                 # Both TCPs and object roots are measured relative to the environment origin.
-                pt = _to_np(env.robot_manager.get_real_endpose(robots[arm], env_idx_list=[0], is_relative=True)[0]).reshape(7)[:3]
+                if step_io is not None:
+                    pt = step_io.arms[id(robots[arm])].pose(env.robot_manager.scene.env_origins)[:3]
+                else:
+                    pt = _to_np(env.robot_manager.get_real_endpose(robots[arm], env_idx_list=[0], is_relative=True)[0]).reshape(7)[:3]
                 tcp.extend(pt)
             except Exception:
                 tcp.extend([np.nan]*3)
@@ -1674,15 +2296,7 @@ def _init_live_session(
                             read_step=step_idx, available=False, action_phase=action_phase,
                             missing_reason=tracker.error, headers=[]))
         row = [float(step_idx), step_idx * PHYSICS_STEP_S, *opens, contact_peak[0] if callback_ok else np.nan]
-        quaternions = {}
-        for lbl in obj_labels:
-            try:
-                pos, quat = lm.get_instance_pose(0,label=lbl)
-                p = _to_np(pos).reshape(3)
-                quaternions[lbl] = _to_np(quat).reshape(4)
-                row.extend(p)
-            except Exception:
-                row.extend([np.nan]*3)
+        quaternions = _append_object_poses(row, lm, pose_plan)
         row.append(action_phase)
         for lbl in targets:
             row.extend(quaternions.get(lbl,[np.nan]*4))
@@ -1700,6 +2314,8 @@ def _init_live_session(
     env.sim_step = _instrumented_sim_step
 
     settle_diag = _startup_settle(cfg, env, db)
+    scene_sanity = _verify_scene_sanity(env)
+    db.set_meta("scene_sanity", scene_sanity)
     if cfg.mode == "acceptance" and startup_contact_fixture(cfg.task, cfg.eval_seed, cfg.layout_id, cfg.robot, cfg.physics_device):
         db.set_meta("task_contact_precheck", check_startup_contacts(*ring.tail()))
     action_phase = 1
@@ -1736,6 +2352,7 @@ def _init_live_session(
         ring=ring, video=video, sync_wrist_fn=_sync_wrists, sim_step_contact_peak=contact_peak, lock_handle=KIT_LOCK_PATH,
     )
     backend._raw_contacts = raw
+    backend._step_io = step_io
     backend._egg_recorder = egg_recorder
     if egg_recorder is not None:
         def evaluate_eggs():
@@ -1748,7 +2365,10 @@ def _init_live_session(
         video.cache_still_frames(backend._read_raw_camera_rgb(), source_sim_s=backend.clock()["sim_seconds"])
     inspector = RobodojoSimInspector(env=env, config=cfg, evaluator=evaluator, backend=backend)
     meta = {
+        "step_io": "cpu_b601_single_env" if step_io is not None else "robodojo",
         "vulkan": vk_binding, "asset_patches": patch_summary, "settle_diagnostic": settle_diag,
+        "scene_sanity": scene_sanity, "ujitso_collision_cooking": cooking_meta,
+        "b601_collision_overrides": b601_collision_overrides,
         "original_step_lim": env._original_step_lim, "task_instruction": backend.task_instruction(),
     }
     db.set_meta("sim_startup", meta)

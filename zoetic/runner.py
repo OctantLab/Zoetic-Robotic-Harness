@@ -21,6 +21,7 @@ from zoetic.protocol import (
     SimInspector,
     verify_pairwise_suite,
 )
+from zoetic import network_timing
 from zoetic.storage import (
     DATA_MOUNT,
     IPC_ROOT,
@@ -196,9 +197,17 @@ def _summarize_execution(tool_calls: list[dict[str, Any]], tool_results: list[di
                 f"{name}:{receipt.get('stop_reason')}(ticks={receipt.get('ticks_executed')},sim_s={receipt.get('sim_seconds')})"
             )
         elif tr.get("ok") is False:
-            outcomes.append(f"{name}:failed({tr.get('error') or tr.get('result', {}).get('error') or 'incomplete'})")
+            outcomes.append(f"{name}:failed({tr.get('error') or (tr.get('result') or {}).get('error') or 'error'})")
         elif tr.get("error"):
             outcomes.append(f"{name}:error({tr.get('error')})")
+        elif isinstance(tr.get("result"), dict) and isinstance(tr["result"].get("action_receipts"), list):
+            rcpts = tr["result"]["action_receipts"]
+            if rcpts:
+                stops = ",".join(str(r.get("stop_reason") or "ok") for r in rcpts[:6])
+                suffix = ",..." if len(rcpts) > 6 else ""
+                outcomes.append(f"{name}:ok({len(rcpts)} actions: {stops}{suffix})")
+            else:
+                outcomes.append(f"{name}:ok")
         else:
             outcomes.append(f"{name}:ok")
     return (
@@ -418,6 +427,9 @@ def _run_model_loop(
     rounds_executed = 0
     stop_reason = "max_rounds_reached"
     final_self_check: dict[str, Any] | None = None
+    consecutive_driver_errors = 0
+    round_driver_errors: list[dict[str, Any]] = []
+    max_consecutive_driver_errors = 3
 
     for turn in range(cfg.max_rounds):
         if cfg.policy_time_limit_s is not None and cumulative_model_own_s >= cfg.policy_time_limit_s:
@@ -461,27 +473,53 @@ def _run_model_loop(
                                       image_paths=images, rebuild_on_restart=lambda: inputs(True))
         except Exception as exc:
             elapsed = max(0.0, time.monotonic() - attempt_start)
-            if isinstance(exc, PolicyDriverError):
+            is_driver_err = isinstance(exc, PolicyDriverError)
+            if is_driver_err:
                 own_s, wait_s, reason = exc.model_own_s, exc.reply_wait_s, exc.reason
             else:
                 own_s, wait_s, reason = elapsed, elapsed, type(exc).__name__
             cumulative_model_own_s += own_s
+            consecutive_driver_errors += 1
+            round_driver_errors.append({"round_idx": turn, "reason": reason, "model_own_s": round(own_s, 3)})
+            db.set_meta("policy_round_errors", round_driver_errors)
+            err_feedback = [{"tool": "<round_driver>", "ok": False, "error": reason}]
             db.record_round(round_idx=turn, started_unix_s=started_s, finished_unix_s=time.time(),
                             model_own_s=own_s, reply_wait_s=wait_s, obs_id=obs_id,
-                            report={"driver_error": reason}, tool_calls=[], tool_results=[])
-            db.set_meta("policy_error", {"reason": reason, "round_idx": turn})
-            stop_reason = "policy_driver_failed"
-            break
+                            report={"driver_error": reason}, tool_calls=[], tool_results=err_feedback)
+            history.append({
+                "round_idx": turn,
+                "tools": "<round_driver>",
+                "outcomes": f"<round_driver>:failed({reason})",
+                "goal": "",
+            })
+            write_json_atomic(run_dir / "public/history" / f"round-{turn:03d}.json", {
+                "round": turn, "obs_id": obs_id, "report": {"driver_error": reason}, "tool_calls": [],
+                "tool_results": err_feedback,
+            })
+            previous_feedback = err_feedback
+            unrecoverable = reason == "minimax_quota_2056" or (not is_driver_err) or any(m in reason for m in ("binary_unavailable", "upstream_delivery_unknown", "upstream_model_mismatch", "minimax_key_unavailable"))
+            if unrecoverable or consecutive_driver_errors >= max_consecutive_driver_errors:
+                db.set_meta("policy_error", {"reason": reason, "round_idx": turn})
+                stop_reason = "policy_driver_failed"
+                break
+            if cfg.policy_time_limit_s is not None and cumulative_model_own_s >= cfg.policy_time_limit_s:
+                stop_reason = "policy_time_limit"
+                break
+            continue
 
+        consecutive_driver_errors = 0
         report = result.output.get("report", {})
-        if result.output.get("error"):
-            report = {"driver_error": result.output["error"], "detail": result.output.get("detail")}
+        reply_error = result.output.get("error")
+        if reply_error:
+            report = {"driver_error": reply_error, "detail": result.output.get("detail")}
         raw_calls = result.output.get("tool_calls", [])
         model_own_s, reply_wait_s = result.model_own_s, result.reply_wait_s
         cumulative_model_own_s += model_own_s
 
         tool_results: list[dict[str, Any]] = []
-        had_prior_exception = False
+        if reply_error:
+            tool_results.append({"tool": "<reply>", "ok": False, "error": reply_error, "detail": result.output.get("detail")})
+        had_prior_exception = bool(reply_error)
         out_of_time = cfg.policy_time_limit_s is not None and cumulative_model_own_s >= cfg.policy_time_limit_s
         for call_index, raw_call in enumerate(raw_calls):
             if out_of_time:
@@ -506,15 +544,9 @@ def _run_model_loop(
                 continue
             try:
                 res = tools.invoke(name, parsed_args, round_idx=turn)
-                receipt = _extract_receipt(res)
-                receipts = [receipt] if receipt else (res.get("action_receipts", []) if isinstance(res, dict) else [])
-                partial = any(item.get("stop_reason") not in ("completed_trajectory", "opponent_finished", "noop") for item in receipts)
-                ok = not (isinstance(res, dict) and res.get("ok") is False) and not partial
+                ok = not (isinstance(res, dict) and res.get("ok") is False)
                 had_prior_exception |= not ok
-                feedback = {"tool": name, "ok": ok, "result": res}
-                if receipts:
-                    feedback["action_status"] = "incomplete" if partial else "completed"
-                tool_results.append(feedback)
+                tool_results.append({"tool": name, "ok": ok, "result": res})
             except Exception as exc:
                 had_prior_exception = True
                 tool_results.append({"tool": name, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
@@ -593,19 +625,19 @@ def execute_run(
         db.set_meta("zrh_version", ZRH_VERSION)
         db.set_meta("run_id", run_id)
         db.set_meta("config", cfg.as_dict())
-        db.set_meta("git_commit", _current_git_commit())
+        from zoetic.admission import _working_tree_provenance, qualify, require_qualification, stage_robot
+        start_provenance = _working_tree_provenance(Path(__file__).resolve().parents[1])
+        db.set_meta("source_provenance", start_provenance)
+        db.set_meta("git_commit", start_provenance["git_commit"] or _current_git_commit())
+        db.set_meta("source_clean", not start_provenance["dirty"])
         if backend_factory is None and cfg.mode != "qualification":
             from zoetic.benchmark import layout_digest
             db.set_meta("layout_sha256", layout_digest(cfg.task, cfg.eval_seed, cfg.layout_id))
-            repo = Path(__file__).resolve().parents[1]
-            status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True)
-            db.set_meta("source_clean", status.returncode == 0 and not status.stdout)
         db.set_meta("storage_verification", storage_info)
         cards_manifest = _collect_experience_cards_manifest(cfg.experience_cards_dir)
         if cards_manifest is not None:
             db.set_meta("experience_cards_manifest", cards_manifest)
 
-        from zoetic.admission import qualify, require_qualification, stage_robot
         if cfg.mode == "qualification":
             summary = qualify(cfg, run_dir, db)
             write_json_atomic(run_dir / "summary.json", summary)
@@ -617,7 +649,8 @@ def execute_run(
             from zoetic.collection_v1 import start, VERSIONS
             collection_ticket = start(run_dir, DATA_MOUNT, version=VERSIONS[1], mode=cfg.mode,
                                       direct_scene_start=(cfg.mode == "formal"),
-                                      commit=db.get_meta("git_commit"), clean=db.get_meta("source_clean"))
+                                      commit=db.get_meta("git_commit"), clean=db.get_meta("source_clean"),
+                                      register_batch=bool(cfg.collection_batch), batch_id=cfg.collection_batch)
         if backend_factory is None:
             db.set_meta("robot_public_design", stage_robot(cfg.robot, run_dir / "public/robot"))
 
@@ -679,13 +712,18 @@ def execute_run(
             )
             db.set_meta("flush_recordings", flush_info)
             db.set_meta("eval_readout", eval_readout.as_dict())
+            model_timing = network_timing.summarize(db)
             db.set_meta("run_outcome", {
                 "stop_reason": stop_reason,
                 "rounds_executed": rounds_executed,
                 "cumulative_model_own_s": round(cumulative_model_own_s, 3),
+                **model_timing,
                 "clock": backend.clock(),
             })
 
+            arm_activity = viewer.summarize_arm_activity([json.loads(r[0]) for r in db.conn.execute("SELECT receipt_json FROM actions ORDER BY seq ASC").fetchall()])
+            arm_activity_summary = {k: v for k, v in arm_activity.items() if k != "timeline"}
+            db.set_meta("arm_activity", arm_activity_summary)
             viewer_paths = viewer.generate_run_report(run_dir, db)
             summary: dict[str, Any] = {
                 "run_id": run_id,
@@ -695,6 +733,8 @@ def execute_run(
                 "stop_reason": stop_reason,
                 "rounds_executed": rounds_executed,
                 "cumulative_model_own_s": round(cumulative_model_own_s, 3),
+                **model_timing,
+                "arm_activity": arm_activity_summary,
                 "token_summary": db.token_summary(),
                 "request_context": db.request_context(),
                 "zrh_version": ZRH_VERSION,
@@ -716,10 +756,14 @@ def execute_run(
             except Exception:
                 pass
         if collection_ticket:
-            status = subprocess.run(["git", "-C", str(Path(__file__).resolve().parents[1]), "status", "--porcelain"],
-                                    capture_output=True)
-            db.set_meta("source_unchanged_at_end", status.returncode == 0 and not status.stdout and
-                        collection_ticket["commit"] == _current_git_commit())
+            from zoetic.admission import _working_tree_provenance
+            end_prov = _working_tree_provenance(Path(__file__).resolve().parents[1])
+            db.set_meta("source_provenance_end", end_prov)
+            db.set_meta(
+                "source_unchanged_at_end",
+                end_prov["git_commit"] == collection_ticket["commit"]
+                and end_prov["working_tree_sha256"] == start_provenance["working_tree_sha256"],
+            )
         db.close()
         if collection_ticket:
             from zoetic.collection_run import finish

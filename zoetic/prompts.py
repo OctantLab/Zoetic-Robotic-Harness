@@ -164,11 +164,23 @@ def build_system_prompt(config: RunConfig, task_instruction: str, *, offered_too
         f"TASK: {task_instruction.strip()}",
         "Observation pointer `/public/observations/latest.json` gives `obs_id` and `packet_path` (`/public/observations/<obs_id>/packet.json`), which indexes `head`, `left_wrist`, and `right_wrist` native 640x480 RGB JPEG quality 75 (`rgb.jpg`) and `calibration.json` (the full `packet.json` is also supplied as `latest_observation` in each round prompt). " + depth_line,
         "Robot URDF and link meshes are read-only in `/public/robot`. Write your own scripts or derived data in `/work` and notes in `/memory`.",
-        "Transparent, readable Python helper functions are provided in `/lib/skills.py` inside the sandbox; you may inspect `/lib/skills.py`, copy and modify helpers in `/work`, or write new methods directly.",
+    ]
+    if config.include_skills_lib:
+        lines.append("Transparent, readable Python helper functions are provided in `/lib/skills.py` inside the sandbox; you may inspect `/lib/skills.py`, copy and modify helpers in `/work`, or write new methods directly.")
+    lines += [
         f"Physics advances only during executed robot actions (1 control tick = {CONTROL_PERIOD_S} s) and pauses while waiting for your reply. "
         f"No new round starts after {config.max_rounds} rounds. Inside one round you have at most {req_limit} model requests; robot tools are requested only via `tool_calls` in your final JSON reply.",
-        "Every action returns a flat numeric receipt reporting measured or estimated physical quantities and their source without hidden pass/fail tolerances. `finish_episode` records your completion declaration only.",
     ]
+    if config.dual_arm_tools:
+        lines.append(
+            "Each arm can be commanded individually (non-commanded arm holds its active target), or left/right arms can move on shared control ticks via `move_line_dual`, `move_joints_dual`, and `run_sync` (with `sync_arrival=true` scaling shorter paths to finish together, and `stop_policy='independent_latch'` default vs `'coupled_stop'` stopping both arms together on planning truncation, guard, or stall); `kinematics_check_dual` pre-checks synchronized trajectories, and `gripper` (`targets_width_m`) drives both grippers together (do not mix `gripper` with arm motion inside one `run_sync` call)."
+        )
+    receipt_line = (
+        "Every action returns a numeric receipt (with `per_arm` breakdown for multi-arm calls) reporting measured or estimated physical quantities and their source without hidden pass/fail tolerances. `finish_episode` records your completion declaration only."
+        if config.dual_arm_tools
+        else "Every action returns a flat numeric receipt reporting measured or estimated physical quantities and their source without hidden pass/fail tolerances. `finish_episode` records your completion declaration only."
+    )
+    lines.append(receipt_line)
     if not config.clean_mode:
         lines.append("Verify physical object motion, grasp stability, and placement stability from post-action camera observations and measured receipts rather than command submission alone.")
     if config.info_mode == "full_feasibility":

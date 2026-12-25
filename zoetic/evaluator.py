@@ -368,8 +368,13 @@ def collect_scene_visible_meshes(env: Any, *, missing: dict[str, str] | None = N
             live_links = dict(zip(map(str, view.link_paths[0]), poses, strict=True))
             if not live_links:
                 raise ValueError(f"empty live articulation link poses for {lbl}")
-        else:
-            nested = [x for x in Usd.PrimRange(root) if x != root and x.HasAPI(UsdPhysics.RigidBodyAPI)]
+        elif not root.HasAPI(UsdPhysics.RigidBodyAPI):
+            nested = []
+            it = iter(Usd.PrimRange(root))
+            for x in it:
+                if x != root and x.HasAPI(UsdPhysics.RigidBodyAPI):
+                    nested.append(x)
+                    it.PruneChildren()
             if nested:
                 from isaacsim.core.simulation_manager import SimulationManager
                 simulation = SimulationManager.get_physics_sim_view()

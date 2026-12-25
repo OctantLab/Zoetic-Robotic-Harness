@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from zoetic.storage import RunDB, write_atomic
 
@@ -158,6 +158,174 @@ def _render_four_way_markdown(ev: dict[str, Any]) -> list[str]:
     return lines
 
 
+def summarize_arm_activity(actions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Compute per-arm and simultaneous dual-arm motion/gripper tick telemetry from ActionReceipts."""
+    left_motion = 0
+    right_motion = 0
+    dual_motion = 0
+    total_motion = 0
+    active_union = 0
+    left_grip = 0
+    right_grip = 0
+    dual_grip = 0
+    timeline: list[dict[str, Any]] = []
+
+    for item in actions:
+        rcpt = item.get("receipt", item) if isinstance(item, Mapping) else {}
+        tool = str(rcpt.get("tool") or "")
+        arm = str(rcpt.get("arm") or "")
+        ticks = int(rcpt.get("ticks_executed") or 0)
+        p0 = int(rcpt.get("physics_step_start") or 0)
+        p1 = int(rcpt.get("physics_step_end") or p0)
+
+        per_arm = rcpt.get("per_arm") if isinstance(rcpt.get("per_arm"), Mapping) else None
+        per_grip = rcpt.get("per_arm_gripper") if isinstance(rcpt.get("per_arm_gripper"), Mapping) else None
+
+        if per_arm is not None and ticks > 0:
+            lt = max(0, int((per_arm.get("left") or {}).get("ticks_executed") or 0))
+            rt = max(0, int((per_arm.get("right") or {}).get("ticks_executed") or 0))
+            left_motion += lt
+            right_motion += rt
+            union_t = max(lt, rt)
+            if lt > 0 or rt > 0:
+                total_motion += ticks
+                active_union += min(ticks, union_t)
+            if lt > 0 and rt > 0:
+                dual_motion += min(lt, rt)
+
+            sub_segs: list[tuple[str, str, int]] = []
+            common_t = min(lt, rt)
+            if common_t > 0:
+                sub_segs.append(("Moving", "Moving", common_t))
+            if lt > rt:
+                sub_segs.append(("Moving", "Hold/Idle", lt - rt))
+            elif rt > lt:
+                sub_segs.append(("Hold/Idle", "Moving", rt - lt))
+            rem_t = max(0, ticks - min(ticks, union_t))
+            if rem_t > 0:
+                sub_segs.append(("Settle/Hold", "Settle/Hold", rem_t))
+            cur_step = p0
+            span_per_tick = (p1 - p0) / ticks if ticks > 0 else 0.0
+            tick_acc = 0
+            for ls, rs, st_ticks in sub_segs:
+                nxt_acc = tick_acc + st_ticks
+                seg_p0 = p0 + int(round(tick_acc * span_per_tick))
+                seg_p1 = p0 + int(round(nxt_acc * span_per_tick))
+                timeline.append({
+                    "action_id": str(rcpt.get("action_id") or ""),
+                    "tool": tool,
+                    "arm": arm,
+                    "physics_step_start": seg_p0,
+                    "physics_step_end": seg_p1,
+                    "ticks": st_ticks,
+                    "left_state": ls,
+                    "right_state": rs,
+                })
+                tick_acc = nxt_acc
+                cur_step = seg_p1
+        elif tool in ("move_line", "move_joints", "rotate_ee", "stream_joint_path") and ticks > 0:
+            l_state, r_state = "Hold/Idle", "Hold/Idle"
+            total_motion += ticks
+            active_union += ticks
+            if arm == "left":
+                l_state = "Moving"
+                left_motion += ticks
+            elif arm == "right":
+                r_state = "Moving"
+                right_motion += ticks
+            elif arm == "both":
+                l_state = "Moving"
+                r_state = "Moving"
+                left_motion += ticks
+                right_motion += ticks
+                dual_motion += ticks
+            timeline.append({
+                "action_id": str(rcpt.get("action_id") or ""),
+                "tool": tool,
+                "arm": arm,
+                "physics_step_start": p0,
+                "physics_step_end": p1,
+                "ticks": ticks,
+                "left_state": l_state,
+                "right_state": r_state,
+            })
+        elif (per_grip is not None or tool in ("gripper", "drive_gripper")) and ticks > 0:
+            l_state, r_state = "Hold/Idle", "Hold/Idle"
+            g_arms = set(per_grip.keys()) if per_grip else ({"left", "right"} if arm == "both" else ({arm} if arm in ("left", "right") else set()))
+            if "left" in g_arms:
+                l_state = "Gripper"
+                left_grip += ticks
+            if "right" in g_arms:
+                r_state = "Gripper"
+                right_grip += ticks
+            if "left" in g_arms and "right" in g_arms:
+                dual_grip += ticks
+            timeline.append({
+                "action_id": str(rcpt.get("action_id") or ""),
+                "tool": tool,
+                "arm": arm,
+                "physics_step_start": p0,
+                "physics_step_end": p1,
+                "ticks": ticks,
+                "left_state": l_state,
+                "right_state": r_state,
+            })
+        elif ticks > 0:
+            timeline.append({
+                "action_id": str(rcpt.get("action_id") or ""),
+                "tool": tool,
+                "arm": arm,
+                "physics_step_start": p0,
+                "physics_step_end": p1,
+                "ticks": ticks,
+                "left_state": "Hold/Idle",
+                "right_state": "Hold/Idle",
+            })
+
+    return {
+        "left_motion_ticks": left_motion,
+        "right_motion_ticks": right_motion,
+        "dual_arm_motion_ticks": dual_motion,
+        "total_motion_ticks": total_motion,
+        "active_union_motion_ticks": active_union,
+        "dual_arm_overlap_ratio": round(dual_motion / total_motion, 4) if total_motion > 0 else 0.0,
+        "active_dual_arm_overlap_ratio": round(dual_motion / active_union, 4) if active_union > 0 else 0.0,
+        "left_gripper_ticks": left_grip,
+        "right_gripper_ticks": right_grip,
+        "dual_arm_gripper_ticks": dual_grip,
+        "timeline": timeline,
+    }
+
+
+def _render_arm_timeline_svg(activity: Mapping[str, Any]) -> str:
+    segs = activity.get("timeline") or []
+    if not segs:
+        return '<p class="muted">No executed motion or gripper ticks recorded.</p>'
+    total_ticks = max(1, sum(int(s.get("ticks") or 0) for s in segs))
+    colors = {"Moving": "#3b82f6", "Gripper": "#10b981", "Settle/Hold": "#64748b", "Hold/Idle": "#334155"}
+    w, pad_l = 960, 110
+    draw_w = w - pad_l - 20
+    bars = []
+    for row_idx, (arm_label, key) in enumerate((("Left Arm", "left_state"), ("Right Arm", "right_state"))):
+        y = 32 + row_idx * 34
+        bars.append(f'<text x="10" y="{y + 16}" fill="#e2e8f0" font-size="12" font-family="monospace">{arm_label}</text>')
+        x_acc = 0
+        for s in segs:
+            t = int(s.get("ticks") or 0)
+            st = str(s.get(key) or "Hold/Idle")
+            rx = pad_l + (x_acc / total_ticks) * draw_w
+            rw = max(1.0, (t / total_ticks) * draw_w)
+            tip = _esc(f"{s['action_id']} {s['tool']} ({st}, {t} ticks, step {s['physics_step_start']}..{s['physics_step_end']})")
+            bars.append(f'<rect x="{rx:.2f}" y="{y}" width="{rw:.2f}" height="22" fill="{colors.get(st, "#334155")}"><title>{tip}</title></rect>')
+            x_acc += t
+    return (
+        f'<svg viewBox="0 0 {w} 112" style="width:100%;max-width:{w}px;background:#020617;border-radius:6px;border:1px solid #334155;">'
+        f'<text x="{pad_l}" y="18" fill="#94a3b8" font-size="11" font-family="sans-serif">Dual-Arm Activity Timeline | Moving (blue) | Gripper (green) | Settle/Hold (gray) | Idle (slate) | active_overlap={activity["active_dual_arm_overlap_ratio"]:.4f} total_overlap={activity["dual_arm_overlap_ratio"]:.4f}</text>'
+        + "".join(bars)
+        + "</svg>"
+    )
+
+
 def _build_report_markdown(run_dir: Path, snap: dict[str, Any]) -> str:
     meta = snap["meta"]
     cfg = meta.get("config") or {}
@@ -180,8 +348,10 @@ def _build_report_markdown(run_dir: Path, snap: dict[str, Any]) -> str:
         f"- **机器人**: `{cfg.get('robot', '未知')}` | **信息模式**: `{info_label}` (`{cfg.get('info_mode', '')}`) | **无操作建议模式**: `{clean_label}`",
         f"- **模型**: `{cfg.get('model', '未知')}` (`{cfg.get('policy_kind', '未知')}`) | **seed/layout**: `{cfg.get('eval_seed')}` / `{cfg.get('layout_id')}`",
         f"- **终止原因**: `{outcome.get('stop_reason', '未知')}` | **执行轮数 (一轮分析执行)**: `{outcome.get('rounds_executed', len(snap['rounds']))}`",
-        f"- **模型思考累计耗时**: `{outcome.get('cumulative_model_own_s', '未知')} s` | **Git Commit**: `{meta.get('git_commit') or '未知'}`",
+        f"- **模型累计净耗时**: `{outcome.get('cumulative_model_own_s', '未知')} s` | **Git Commit**: `{meta.get('git_commit') or '未知'}`",
         "",
+        *([f"- M02 模型接入累计等待 {outcome['reply_wait_s']:.3f} 秒，已扣除 {outcome['credited_wait_s']:.3f} 秒。单一请求的 HTTP 耗时保留原始读数。", ""]
+          if outcome.get("reply_wait_s") is not None and outcome.get("credited_wait_s") is not None else []),
         "## 一次单一请求与 Token 统计",
         "",
         "| 一次单一请求数 | 输入 Token | 缓存输入 Token | 输出 Token | 推理 Token | 含未知 Token | HTTP 累计耗时 (s) |",
@@ -230,6 +400,15 @@ def _build_report_markdown(run_dir: Path, snap: dict[str, Any]) -> str:
             "",
         ])
 
+    activity = summarize_arm_activity(snap["actions"])
+    lines.extend([
+        "## 双臂活跃与同步度统计 (M11/M14)",
+        "",
+        f"- **左臂主动运动 ticks**: `{activity['left_motion_ticks']}` | **右臂主动运动 ticks**: `{activity['right_motion_ticks']}` | **双臂同步运动重叠 ticks**: `{activity['dual_arm_motion_ticks']}` / 主动并集 `{activity['active_union_motion_ticks']}` (`active_overlap_ratio={activity['active_dual_arm_overlap_ratio']:.4f}`) / 含稳定 `{activity['total_motion_ticks']}` (`overlap_ratio={activity['dual_arm_overlap_ratio']:.4f}`)",
+        f"- **夹爪 ticks**: left=`{activity['left_gripper_ticks']}`, right=`{activity['right_gripper_ticks']}`, dual=`{activity['dual_arm_gripper_ticks']}`",
+        "",
+    ])
+
     videos = _find_videos(run_dir)
     if videos:
         lines.append("## 审阅视频")
@@ -251,7 +430,7 @@ def _build_report_markdown(run_dir: Path, snap: dict[str, Any]) -> str:
         ridx = rnd["round_idx"]
         lines.append(f"### 一轮分析执行 #{ridx} (obs_id: `{rnd.get('obs_id') or '无'}`)")
         lines.append("")
-        lines.append(f"- **模型思考耗时**: `{rnd['model_own_s']:.3f} s` | **回复等待**: `{rnd['reply_wait_s']:.3f} s`")
+        lines.append(f"- **模型净耗时**: `{rnd['model_own_s']:.3f} s` | **回复等待**: `{rnd['reply_wait_s']:.3f} s` | **已扣等待**: `{max(0., rnd['reply_wait_s'] - rnd['model_own_s']):.3f} s`")
         lines.append(f"- **模型报告**: `{json.dumps(rnd['report'], ensure_ascii=False)}`")
         lines.append(f"- **工具调用**: `{json.dumps(rnd['tool_calls'], ensure_ascii=False)}`")
         lines.append(f"- **工具返回**: `{json.dumps(rnd['tool_results'], ensure_ascii=False)}`")
@@ -356,6 +535,7 @@ def _build_replay_html(run_dir: Path, snap: dict[str, Any]) -> str:
     findings_list = "".join(f"<li>{_esc(item)}</li>" for item in (ev.get("physical_findings") or [])) or "<li>无</li>"
     unmet_orig = _fmt_list(ev.get("unmet_original_conditions"))
     unmet_no_home = _fmt_list(ev.get("without_arms_home_unmet"))
+    arm_act = summarize_arm_activity(snap["actions"])
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -391,7 +571,7 @@ def _build_replay_html(run_dir: Path, snap: dict[str, Any]) -> str:
     <strong>信息模式</strong>: {_esc(info_label)} |
     <strong>模型</strong>: <code>{_esc(cfg.get('model'))}</code> |
     <strong>终止</strong>: <code>{_esc(outcome.get('stop_reason'))}</code> |
-    <strong>思考总耗时</strong>: {_esc(outcome.get('cumulative_model_own_s'))} s |
+    <strong>模型累计净耗时</strong>: {_esc(outcome.get('cumulative_model_own_s'))} s |
     <strong>一次单一请求</strong>: {_esc(tokens.get('single_requests'))} (input={_esc(_fmt_num(tokens.get('input_tokens')))}, output={_esc(_fmt_num(tokens.get('output_tokens')))})
   </div>
 
@@ -432,6 +612,12 @@ def _build_replay_html(run_dir: Path, snap: dict[str, Any]) -> str:
   <div class="card">
     <h2>宿主物理分项读数</h2>
     <pre>{_esc(json.dumps(ev.get('physical_evidence'), ensure_ascii=False, indent=2)) if ev.get('physical_evidence') else '此档案无分项读数'}</pre>
+  </div>
+
+  <div class="card">
+    <h2>双臂活动时间轨 (M11/M14)</h2>
+    <p class="muted">左/右臂主动运动 ticks: {_esc(arm_act['left_motion_ticks'])} / {_esc(arm_act['right_motion_ticks'])} | 双臂重叠运动: {_esc(arm_act['dual_arm_motion_ticks'])} / 主动并集 {_esc(arm_act['active_union_motion_ticks'])} (active_overlap_ratio={arm_act['active_dual_arm_overlap_ratio']:.4f}) / 含稳定 {_esc(arm_act['total_motion_ticks'])} (overlap_ratio={arm_act['dual_arm_overlap_ratio']:.4f})</p>
+    {_render_arm_timeline_svg(arm_act)}
   </div>
 
   <div class="card">

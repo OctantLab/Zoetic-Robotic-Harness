@@ -458,6 +458,7 @@ def test_p2_7_admission_fingerprint_and_treatment_arm_qualification(tmp_path, mo
         depth_enabled=False,
         spatial_guidance="pointer",
         single_run_memory=False,
+        admission_mode="strict",
         qualification_proof=str(proof_file),
     ).validated()
     res = admission.require_qualification(treatment_cfg)
@@ -470,13 +471,19 @@ def test_p2_7_admission_fingerprint_and_treatment_arm_qualification(tmp_path, mo
     with pytest.raises(ValueError, match="experience mount"):
         admission.require_qualification(replace(treatment_cfg, experience_cards_dir=str(cards)))
 
-    # Mismatched robot or model MUST be rejected
+    # Strict mode rejects mismatched robot or model or dirty tree
     with pytest.raises(ValueError, match="fingerprint"):
         admission.require_qualification(replace(treatment_cfg, robot="arx_x5"))
     with pytest.raises(ValueError, match="fingerprint"):
         admission.require_qualification(replace(treatment_cfg, model="gpt-6.1-terra"))
 
-    # Dirty working tree MUST be rejected
+    # Boundary mode reuses the same boundary proof across robots, models, and dirty non-boundary edits
+    b_res = admission.require_qualification(replace(treatment_cfg, admission_mode="boundary", robot="arx_x5", model="gpt-6.1-terra"))
+    assert b_res["status"] == "boundary_verified" and b_res["advisory"]["robot_matched"] is False
+
+    # Dirty working tree MUST be rejected in strict mode, allowed in open/boundary modes
     monkeypatch.setattr(admission, "fingerprint", lambda c: {**clean_fp(c), "dirty": True})
     with pytest.raises(ValueError, match="fingerprint"):
         admission.require_qualification(treatment_cfg)
+    assert admission.require_qualification(replace(treatment_cfg, admission_mode="open", robot="arx_x5"))["status"] == "advisory_attached"
+    assert admission.require_qualification(replace(treatment_cfg, admission_mode="boundary", robot="arx_x5"))["status"] == "boundary_verified"

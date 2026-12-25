@@ -234,7 +234,7 @@ def finish(run, mount):
         common = rec.ref("collection-runtime.json")
         config["launch_config_ref"] = common
         source = rec.ref("run.db", fmt="zoetic-sqlite-v2")
-        rec.observations_from_packets()
+        rec.observations_from_packets(wall_times=meta.get("observation_wall_times"))
         requests = _bind_requests(db, rec)
         rounds = {r["round_idx"]: r for r in db.execute("SELECT * FROM rounds ORDER BY round_idx")}
         actions = {row["action_id"]: row for row in db.execute("SELECT * FROM actions ORDER BY seq")}
@@ -292,14 +292,18 @@ def finish(run, mount):
             parent = _action(rec, row, parent, [source], row["round_idx"])
     out = meta.get("run_outcome", {})
     evaluation = meta.get("eval_readout", {})
+    qual_meta = meta.get("qualification") or {}
+    qual_missing = (
+        cfg["mode"] in ("formal", "smoke")
+        and (not qual_meta or qual_meta.get("status") == "not_provided")
+    )
     if (
         meta.get("git_commit") != ticket["commit"]
         or not ticket["clean"]
         or meta.get("source_unchanged_at_end") is not True
-        or cfg["mode"] in ("formal", "smoke")
-        and not meta.get("qualification")
+        or qual_missing
     ):
-        rec.gap("source", "缺少一致的源码或策略准入证明", hold=True)
+        rec.gap("source", "源码非干净提交、中途变更或缺少全量准入证明（保留审计来源，仅不计入严格合集批次）", hold=True)
     if cfg["mode"] in ("formal", "smoke") and not rec.usage:
         rec.gap("request_input", "没有可核验的实际模型输入", hold=True)
     why = out.get("stop_reason")
