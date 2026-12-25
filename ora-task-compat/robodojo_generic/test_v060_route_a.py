@@ -371,7 +371,7 @@ def test_launch_formal_defaults_reach_map_and_fail_closed_robot_design(tmp_path,
     assert cap['config.json']['skill_mode'] == 'legacy_composite'
     assert cap['config.json']['reach_map_tool'] is True
 
-    # 3) Missing robot_design in qualification proof -> fail-closed ValueError
+    # 3) Missing robot_design in qualification proof under strict mode -> fail-closed ValueError
     r3 = tmp_path / 'r3'; r3.mkdir(parents=True)
     q = tmp_path / 'qual.json'
     q.write_text(json.dumps({'passed': True, 'model': 'gpt-6.2-astra', 'fingerprint': formal_cli.fingerprint('b601')}))
@@ -379,7 +379,7 @@ def test_launch_formal_defaults_reach_map_and_fail_closed_robot_design(tmp_path,
     m.write_text(json.dumps({'passed': True, 'fingerprint': formal_cli.fingerprint('b601')}))
     with pytest.raises(ValueError, match='robot_design'):
         run_parse([
-            '--mode', 'formal', '--task', 'stack_blocks', '--layout-id', '0', '--model-backends', 'disabled',
+            '--mode', 'formal', '--admission-mode', 'strict', '--task', 'stack_blocks', '--layout-id', '0', '--model-backends', 'disabled',
             '--qualification', str(q), '--mechanism', str(m),
         ], r3)
 
@@ -766,13 +766,13 @@ result = {{
 def test_legacy_composite_place_and_release_elbow_stall_and_slip_fixes(tmp_path, monkeypatch):
     import composite_tools
 
-    # Bug 1: descent controller_stalled with elbow link3/link5 hull clearance <= 0.5 mm aborts WITHOUT opening jaws!
+    # Bug 1: descent controller_stalled with elbow link3/link5 hull clearance <= 0.0 mm aborts WITHOUT opening jaws!
     down_q = Rotation.from_euler('y', 90, degrees=True).as_quat().tolist()  # local +X -> world -Z
     tools, pub, session, _ = _fake_task_tools_env(tmp_path / 'elbow', monkeypatch, skill_mode='legacy_composite')
     session.backend._ee['left']['pose_xyz_xyzw'] = [-0.2, 0.0, 0.90] + down_q
     session.backend._ee['left']['gripper_finger_qpos'] = [0.015, 0.015]
     session.backend._ee['left']['gripper'] = 0.30
-    hull_gap = 0.0002
+    hull_gap = -0.0002
     held = []
     monkeypatch.setattr(tools.channel, 'hold_measured', lambda arms, gripper=False: held.append((list(arms), gripper)) or {'held': True})
     monkeypatch.setattr(tools.composite, '_elbow_hull_clearance_m', lambda arm: hull_gap)

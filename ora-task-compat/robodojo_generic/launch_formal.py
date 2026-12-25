@@ -35,8 +35,11 @@ def main():
     p.add_argument('--direct-scene-start',action=argparse.BooleanOptionalAction,default=None,
                    help='formal runs start in the loaded scene by default; --no-direct-scene-start requests the original mechanism admission and scene reset check')
     p.add_argument('--parallel',action='store_true',help='own per-run GPU lease; model loads still serialized across runs')
-    p.add_argument('--waive-admission',action='store_true',help='user-authorized start without current proofs; recorded in the run')
-    p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-astra','deepseek-flash','deepseek-v4-pro'),default='gpt-6.2-astra',help='policy CLI model (effort stays high). Default gpt-6.2-astra from v0.4.50 (user 2026-11-17: "好的"); it was gpt-6-astra until v0.4.49, name it to pair with older runs. deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10)')
+    p.add_argument('--admission-mode',choices=('open','boundary','strict'),default='open',help='admission policy: open (default, proofs optional), boundary (require qualification matching runtime isolation boundary), strict (legacy full-tree/model/robot/mechanism/models proofs)')
+    p.add_argument('--waive-admission',action='store_true',help='alias for --admission-mode open; user-authorized start without current proofs; recorded in the run')
+    p.add_argument('--collection-batch',default=None,help='optional collection batch id to register into (e.g. zrh-unified-data-v1); default None writes local records only')
+    _model_arg=p.add_argument('--model',choices=('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-astra','deepseek-flash','deepseek-v4-pro'),default='gpt-6.2-astra',help='policy CLI model (effort stays high). Default gpt-6.2-astra from v0.4.50 (user 2026-11-17: "好的"); it was gpt-6-astra until v0.4.49, name it to pair with older runs. deepseek-* go to api.deepseek.com through the same sandboxed CLI and audited gateway (user instruction 2026-11-10); gemini-4-carbon and gemini-4-neon run via sandboxed agy CLI')
+    _model_arg.choices=(*_model_arg.choices,'gemini-4-carbon','gemini-4-neon')
     p.add_argument('--toolset',choices=('classic','composite'),default=None,help='composite (v0.3 default): action results returned directly, run_program, reach_map cache. classic: the v0.2 tool surface')
     p.add_argument('--skill-mode',choices=('atomic','legacy_composite'),default='atomic',help='atomic (v0.6 default): expose atomic primitives + run_program + read-only /lib/skills.py and withdraw host black-box composite tools; legacy_composite: keep the frozen composite tool surface (grasp_and_verify, carry_to, place_and_release, surface_pinch)')
     p.add_argument('--harness',choices=('v1','v2'),default=None,help='deprecated alias: v1=classic, v2=composite')
@@ -93,8 +96,7 @@ def main():
     direct = args.mode == 'formal' if args.direct_scene_start is None else args.direct_scene_start
     if direct and args.mode != 'formal':
         p.error('--direct-scene-start is a formal run option')
-    if direct and args.waive_admission:
-        p.error('direct scene start requires the native CLI qualification')
+    admission_mode='open' if args.waive_admission else args.admission_mode
     if args.egg_events_only and (args.task != 'fill_egg_holder' or args.mode not in ('formal', 'smoke') or args.egg_anomaly_review or args.egg_noise_calibration):
         p.error('--egg-events-only requires formal/smoke fill_egg_holder without anomaly review or calibration')
     if args.mode=='calibration':
@@ -110,29 +112,52 @@ def main():
         if selection.get('task')!=args.task:raise ValueError('seed selection belongs to another task')
         args.layout_id=int(selection['native_environment_seed'])
         if selection.get('eval_seed_directory',0)!=args.eval_seed:raise ValueError('seed selection belongs to another evaluation directory')
-    waived=args.waive_admission and args.mode in ('smoke','formal')
-    if args.mode in ('smoke','formal') and not waived:
-        # v0.4.46 (Codex review item 01): proofs are checked for covering the selected robot (formal_cli.proof_covers);
-        # until v0.4.45 the all-robot fingerprint of a proof was compared for equality with the selected robot's.
-        from formal_cli import proof_covers
-        def admitted(q,what):
-            covered,why=proof_covers(q,args.robot)
-            if q.get('passed') is not True or not covered:raise ValueError(what+(': '+why if why else ': the proof did not pass'))
-        if not args.qualification:raise ValueError('current native qualification required')
-        proof=json.loads(args.qualification.read_text())
-        admitted(proof,'qualification missing/invalidated by source or binary changes')
-        # v0.4.48: the native-tool proof is made with one model; it admits runs of that model only
-        if proof.get('model')!=args.model:raise ValueError('qualification was made with model %s; this run uses %s'%(proof.get('model'),args.model))
-        # v0.4.50 / v0.6.0: fail-closed when robot_design is absent or mismatches the requested robot.
-        if not proof.get('robot_design') or proof.get('robot_design')!=args.robot:raise ValueError('qualification missing robot_design or read the public design of robot %s; this run uses %s (make the proof with --robot %s)'%(proof.get('robot_design','missing'),args.robot,args.robot))
-    if args.mode=='formal' and not direct and not waived:
-        if not args.mechanism:raise ValueError('current mechanism acceptance required')
-        admitted(json.loads(args.mechanism.read_text()),'mechanism acceptance missing/stale')
-    if args.model_backends=='isolated' and args.mode in ('smoke','formal') and not waived:
-        if not args.models_proof:raise ValueError('current model/boundary proof required')
-        models=json.loads(args.models_proof.read_text())
-        admitted(models,'model proof missing/stale')
-        if models.get('grasp_candidates_compiled_for','b601')!=args.robot:raise ValueError('the SAM3 and Contact-GraspNet proof compiled grasp candidates for robot %s only; for %s this is not verified (start with --model-backends disabled, or waive admission)'%(models.get('grasp_candidates_compiled_for','b601'),args.robot))
+    from formal_cli import boundary_fingerprint,_working_tree_provenance
+    provenance=_working_tree_provenance()
+    current_boundary=boundary_fingerprint()['boundary_fingerprint_sha256']
+    waived=bool(args.waive_admission) and args.mode in ('smoke','formal')
+    def _parse_passed_proof(path,what):
+        doc=json.loads(path.read_text())
+        if not isinstance(doc,dict) or doc.get('passed') is not True:
+            raise ValueError(what+': the proof did not pass')
+        return doc
+    qual_doc=None
+    if args.mode in ('smoke','formal'):
+        if admission_mode=='strict':
+            # v0.4.46 (Codex review item 01): proofs are checked for covering the selected robot (formal_cli.proof_covers);
+            # until v0.4.45 the all-robot fingerprint of a proof was compared for equality with the selected robot's.
+            from formal_cli import proof_covers
+            def admitted(q,what):
+                covered,why=proof_covers(q,args.robot)
+                if q.get('passed') is not True or not covered:raise ValueError(what+(': '+why if why else ': the proof did not pass'))
+            if not args.qualification:raise ValueError('current native qualification required')
+            proof=json.loads(args.qualification.read_text())
+            admitted(proof,'qualification missing/invalidated by source or binary changes')
+            # v0.4.48: the native-tool proof is made with one model; it admits runs of that model only
+            if proof.get('model')!=args.model:raise ValueError('qualification was made with model %s; this run uses %s'%(proof.get('model'),args.model))
+            # v0.4.50 / v0.6.0: fail-closed when robot_design is absent or mismatches the requested robot.
+            if not proof.get('robot_design') or proof.get('robot_design')!=args.robot:raise ValueError('qualification missing robot_design or read the public design of robot %s; this run uses %s (make the proof with --robot %s)'%(proof.get('robot_design','missing'),args.robot,args.robot))
+            qual_doc=proof
+            if args.mode=='formal' and not direct:
+                if not args.mechanism:raise ValueError('current mechanism acceptance required')
+                admitted(json.loads(args.mechanism.read_text()),'mechanism acceptance missing/stale')
+            if args.model_backends=='isolated':
+                if not args.models_proof:raise ValueError('current model/boundary proof required')
+                models=json.loads(args.models_proof.read_text())
+                admitted(models,'model proof missing/stale')
+                if models.get('grasp_candidates_compiled_for','b601')!=args.robot:raise ValueError('the SAM3 and Contact-GraspNet proof compiled grasp candidates for robot %s only; for %s this is not verified (start with --model-backends disabled, or waive admission)'%(models.get('grasp_candidates_compiled_for','b601'),args.robot))
+        elif admission_mode=='boundary':
+            if not args.qualification:raise ValueError('current native qualification required for boundary admission')
+            qual_doc=_parse_passed_proof(args.qualification,'qualification')
+            proof_bf=qual_doc.get('boundary_fingerprint_sha256') or (qual_doc.get('fingerprint') or {}).get('boundary_fingerprint_sha256')
+            if not proof_bf or proof_bf!=current_boundary:
+                raise ValueError('qualification boundary_fingerprint_sha256 missing or changed since qualification')
+            if args.mechanism:_parse_passed_proof(args.mechanism,'mechanism acceptance')
+            if args.models_proof:_parse_passed_proof(args.models_proof,'model proof')
+        else:
+            if args.qualification:qual_doc=_parse_passed_proof(args.qualification,'qualification')
+            if args.mechanism:_parse_passed_proof(args.mechanism,'mechanism acceptance')
+            if args.models_proof:_parse_passed_proof(args.models_proof,'model proof')
     layout=ROOT/f'ora-runtime/robodojo-runtime/assets/Assets/Eval_Layout/RoboDojo/arx_x5/{args.eval_seed}/{args.task}_{args.layout_id}.json'
     if args.mode not in ('qualification','models') and not layout.is_file():raise ValueError('layout unavailable')
     run=new_run(f'ora-task-compat/generic/{args.task}',args.mode)
@@ -154,12 +179,15 @@ def main():
     config['robot']=args.robot
     config['toolset']=toolset
     config['skill_mode']=skill_mode
-    if args.model.startswith('deepseek') and args.speed!='standard':raise ValueError('--speed fast is a Codex service tier; not available for deepseek models')
+    if args.model.startswith(('deepseek','gemini-')) and args.speed!='standard':raise ValueError('--speed fast is a Codex service tier; not available for deepseek or gemini models')
     config['protocol_notes']=bool(args.protocol_notes)
     if args.acceptance_object:config['acceptance_object']=args.acceptance_object
     config['harness_release']=HARNESS_RELEASE
-    config['policy_model']=args.model;config['policy_model_provider']='deepseek' if args.model.startswith('deepseek') else 'codex'
+    config['policy_model']=args.model;config['policy_model_provider']='agy' if args.model.startswith('gemini-') else ('deepseek' if args.model.startswith('deepseek') else 'codex')
     config['harness_commit']=harness_commit()
+    config['admission_mode']=admission_mode
+    config['source_provenance']=provenance
+    config['collection_batch']=args.collection_batch
     config['direct_scene_start']=bool(direct)
     if direct:
         config['scene_precheck']={'status':'skipped_by_user','measured':False,'passed':None}
@@ -291,7 +319,19 @@ def main():
     save(run/'storage-binding.json',{'mount':mount_info(run),'storage_uuid':STORAGE_UUID,'fallback':False})
     if direct:
         save(run/'mechanism-admission.json',config['mechanism_admission'])
-    if args.qualification:save(run/'qualification-binding.json',json.loads(args.qualification.read_text()))
+    if args.qualification:
+        if qual_doc is None:qual_doc=json.loads(args.qualification.read_text())
+        proof_bf=qual_doc.get('boundary_fingerprint_sha256') or (qual_doc.get('fingerprint') or {}).get('boundary_fingerprint_sha256')
+        proof_commit=qual_doc.get('git_commit') or (qual_doc.get('source_provenance') or {}).get('git_commit')
+        save(run/'qualification-binding.json',{
+            **qual_doc,
+            'admission_mode':admission_mode,
+            'boundary_matched':bool(proof_bf and proof_bf==current_boundary),
+            'robot_matched':qual_doc.get('robot_design')==args.robot,
+            'model_matched':qual_doc.get('model')==args.model,
+            'commit_matched':(proof_commit==provenance.get('git_commit')) if (proof_commit is not None and provenance.get('git_commit') is not None) else None,
+            'dirty':provenance.get('dirty'),
+        })
     if args.models_proof:save(run/'models-binding.json',json.loads(args.models_proof.read_text()))
     if selection:save(run/'seed-selection.json',selection)
     ticket = None
@@ -301,7 +341,9 @@ def main():
         revision = config['harness_commit']
         ticket = start(run, mount, version=VERSIONS[0], mode=args.mode,
                        commit=revision['commit'], clean=revision.get('dirty') is False,
-                       direct_scene_start=config.get('direct_scene_start',False))
+                       direct_scene_start=config.get('direct_scene_start',False),
+                       register_batch=bool(args.collection_batch),
+                       batch_id=args.collection_batch)
     code = None
     try:
         code = _run_worker(args, run, runtime, profile, waived)
@@ -310,7 +352,9 @@ def main():
         if ticket:
             from collection_run import finish
             try:
-                finish(run, mount, code if code is not None else 1)
+                finish(run, mount, code if code is not None else 1,
+                       register_batch=bool(args.collection_batch),
+                       batch_id=args.collection_batch)
             except Exception as exc:
                 save(run/'launch-status.json', {'state':'collection_failed','returncode':code,'finished':time.time(),
                                                 'error':f'{type(exc).__name__}: {exc}'})

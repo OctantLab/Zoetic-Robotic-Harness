@@ -36,3 +36,80 @@ def test_unchecked_candidates_are_not_counted_as_self_collisions():
     out = lm._block({'ik_selection': {'outcome': 'self_collision_path'}, 'candidates': rows, 'joint_names': None, 'joint_limits': None}, np.zeros(6), .06)
     assert out['candidate_rejections'] == {'self_collision_path': 2, 'not_screened': 20}
     assert out['collision_pair'] == ['link3', 'link5'] and out['min_clearance_m'] == -.0002 and out['reason'] == 'self_collision_path'
+
+
+def _b601_model():
+    import yaml
+    if str(GUARD.parent) not in sys.path:
+        sys.path.insert(0, str(GUARD.parent))
+    if str(HERE.parents[2] / 'ORA') not in sys.path:
+        sys.path.insert(0, str(HERE.parents[2] / 'ORA'))
+    from self_collision_guard import B601SelfCollisionModel
+    urdf_text = (GUARD.parent / 'robot/robot.urdf').read_text()
+    kin = yaml.safe_load((GUARD.parent / 'robot/curobo.yml').read_text())['robot_cfg']['kinematics']
+    return B601SelfCollisionModel.from_solver_kinematics(
+        kin, urdf_text=urdf_text, active_joint_names=[f'joint{i}' for i in range(1, 7)]
+    ).configure_source_mesh_guard(urdf_text)
+
+
+def test_bvh_model_admits_clear_link3_link5_and_link2_link5_poses_and_rejects_collisions():
+    import pytest
+    pytest.importorskip('hppfcl')
+    model = _b601_model()
+
+    # Clear link3-link5 poses: home (0,0), Band A (-0.05,-0.20), Band B (+1.50,-0.20),
+    # rgb32 rejected pose (+1.364,-0.064), and narrowest point (+0.174,+1.215).
+    for j4, j5 in [(0.0, 0.0), (-0.05, -0.20), (1.50, -0.20), (1.364, -0.064), (0.174, 1.215)]:
+        q = [0.0, -1.0, -1.2, j4, j5, 0.0]
+        gap_35 = model._mesh_gap(tuple(q))
+        assert 0.0018 < gap_35 < 0.017, (j4, j5, gap_35)
+        total_gap, _ = model.clearance(q)
+        assert total_gap > 0.0, (j4, j5, total_gap)
+
+    # rgb32 sphere-false-rejected pose (spheres gave -18.2 mm on link2-link5; exact STL is ~+19.7 mm).
+    q_false_rej = [-0.081, -0.25, -0.038, -0.229, 0.026, 0.012]
+    total_gap, pair = model.clearance(q_false_rej)
+    assert total_gap > 0.004, (total_gap, pair)
+    assert model._bvh_pair_gap(model._link_frames(q_false_rej), 'link2', 'link5') > 0.018
+
+    # Real self-collision poses stay rejected (< 0).
+    for q_col in ([0.0, -1.5, -0.296, 1.668, 0.0, 0.0], [0.0, -2.8, -0.2, 0.0, 0.0, 0.0]):
+        col_gap, col_pair = model.clearance(q_col)
+        assert col_gap < 0.0, (q_col, col_gap, col_pair)
+    assert model._bvh_pair_gap(model._link_frames([0.0, -1.5, -0.296, 1.668, 0.0, 0.0]), 'link2', 'link4') < 0.0
+
+
+def test_ascii_stl_loader_and_missing_hppfcl_fallback(tmp_path, monkeypatch):
+    import builtins
+    if str(GUARD.parent) not in sys.path:
+        sys.path.insert(0, str(GUARD.parent))
+    import self_collision_guard as scg
+
+    ascii_stl = tmp_path / 'tri.stl'
+    ascii_stl.write_text(
+        'solid test\n'
+        '  facet normal 0 0 1\n'
+        '    outer loop\n'
+        '      vertex 0 0 0\n'
+        '      vertex 1 0 0\n'
+        '      vertex 0 1 0\n'
+        '    endloop\n'
+        '  endfacet\n'
+        'endsolid test\n'
+    )
+    tris = scg._load_stl_triangles(ascii_stl)
+    assert tris.shape == (1, 3, 3)
+    assert np.allclose(tris[0], [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+
+    # Stripped environment without hppfcl falls back cleanly to convex hull face-axis guard.
+    orig_import = builtins.__import__
+    def no_hppfcl(name, *args, **kwargs):
+        if name == 'hppfcl':
+            raise ImportError('no hppfcl')
+        return orig_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', no_hppfcl)
+    model = _b601_model()
+    assert model._b601_fcl is None and model._b601_exact_hulls is None
+    gap, pair = model.clearance([0.0, -1.0, -1.2, 0.0, 0.0, 0.0])
+    assert gap > 0.0 and pair == ('link3', 'link5')

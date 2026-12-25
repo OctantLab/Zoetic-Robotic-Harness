@@ -125,7 +125,7 @@ def format_source_signature(commit):
         return None
 
 
-def start(run, mount, *, version, mode, commit, clean, direct_scene_start=False):
+def start(run, mount, *, version, mode, commit, clean, direct_scene_start=False, register_batch=False, batch_id=None):
     """Only called on a fresh allocation, before starting the simulator or policy."""
     run = Path(run).resolve(strict=True)
     mount = Path(mount).resolve(strict=True)
@@ -135,6 +135,8 @@ def start(run, mount, *, version, mode, commit, clean, direct_scene_start=False)
         or not re.fullmatch("[a-f0-9]{40}", commit or "")
     ):
         raise ValueError("invalid collection run binding")
+    if register_batch and batch_id not in (None, BATCH):
+        raise ValueError(f"unknown collection batch {batch_id}")
     ticket_path = run / "collection-start.json"
     existing = any(
         (run / item).exists()
@@ -155,11 +157,14 @@ def start(run, mount, *, version, mode, commit, clean, direct_scene_start=False)
         "mode": mode,
         "commit": commit,
         "clean": clean is True,
+        "register_batch": bool(register_batch),
+        "batch_id": (batch_id or BATCH) if register_batch else None,
+        "batch_registration": "registered" if register_batch else "local_only",
         "started_unix_s": time.time(),
         "directory": str(run.relative_to(mount)),
         "schema_sha256": digest(SCHEMA),
     }
-    if mode == "formal":
+    if register_batch and mode == "formal":
         with locked_registry(mount) as state:
             accepted = state.get("format_receipts", {}).get(version, {})
             if (
@@ -534,7 +539,7 @@ class Record:
 
 
 def register_outcome(mount, ticket, verification):
-    if ticket["mode"] != "formal":
+    if ticket.get("register_batch") is not True or ticket["mode"] != "formal":
         return
     rid = ticket["run_id"]
     with locked_registry(mount) as state:

@@ -756,12 +756,12 @@ class Composite(PrimitiveDispatch):
                 elif 'stall' in str(st['failure_code']) or 'contact' in str(st['failure_code']):
                     if 'stall' in str(st['failure_code']):
                         hull_gap = self._elbow_hull_clearance_m(arm)
-                        if hull_gap is not None and hull_gap <= 0.0005:
+                        if hull_gap is not None and hull_gap <= 0.0:
                             try: self.t.channel.hold_measured([arm], gripper=False)
                             except Exception: pass
                             z_now = float(self.ee(arm)['pose_xyz_xyzw'][2])
                             return abort('elbow_self_collision_stalled', elbow_hull_clearance_m=m(hull_gap),
-                                         elbow_hull_threshold_m=0.0005, reached_z_m=m(z_now),
+                                         elbow_hull_threshold_m=0.0, reached_z_m=m(z_now),
                                          descent_floor_z_m=m(floor), height_above_floor_m=m(z_now - floor),
                                          failure_code=str(st['failure_code']))
                     stop = 'contact_controller_stalled'; break

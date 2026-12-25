@@ -1,8 +1,10 @@
 """Direct audited native CLI, pinned to one public run root and astra/high."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -21,8 +23,116 @@ def _cached_sha(path):
 
 
 def initialize_imports():
-    runtime=str(ROOT/'work/ora-codex-cli/runtime')
-    if runtime not in sys.path:sys.path.insert(0,runtime)
+    for folder in ('work/ora-codex-cli/runtime', 'work/ora-agy-cli/runtime'):
+        runtime = str(ROOT / folder)
+        if runtime not in sys.path:
+            sys.path.insert(0, runtime)
+
+
+def _working_tree_provenance():
+    """Git commit, branch, dirty status, bounded porcelain list, and working-tree content SHA-256 under work/."""
+    work_dir = ROOT / 'work'
+    try:
+        commit = subprocess.run(['git', '-C', str(work_dir), 'rev-parse', 'HEAD'], capture_output=True, text=True, timeout=20, check=True).stdout.strip()
+        branch = subprocess.run(['git', '-C', str(work_dir), 'branch', '--show-current'], capture_output=True, text=True, timeout=20, check=True).stdout.strip()
+        status_raw = subprocess.run(['git', '-C', str(work_dir), 'status', '--porcelain'], capture_output=True, text=True, timeout=20, check=True).stdout
+        status_lines = [line for line in status_raw.splitlines() if line]
+        diff_bytes = subprocess.run(['git', '-C', str(work_dir), 'diff', '--binary', 'HEAD'], capture_output=True, timeout=20, check=True).stdout
+        untracked_raw = subprocess.run(['git', '-C', str(work_dir), 'ls-files', '--others', '--exclude-standard'], capture_output=True, text=True, timeout=20, check=True).stdout
+        h = hashlib.sha256()
+        h.update(b'DIFF\0')
+        h.update(diff_bytes)
+        for rel in sorted(line for line in untracked_raw.splitlines() if line):
+            h.update(b'UNTRACKED\0' + rel.encode('utf-8') + b'\0')
+            fp = work_dir / rel
+            if fp.is_symlink():
+                h.update(b'LINK\0' + os.readlink(fp).encode('utf-8', 'replace') + b'\0')
+            elif fp.is_file():
+                h.update(_cached_sha(fp).encode('ascii') + b'\0')
+        return {
+            'git_commit': commit or None,
+            'git_branch': branch or None,
+            'dirty': bool(status_lines),
+            'git_status_porcelain': status_lines[:200],
+            'working_tree_sha256': h.hexdigest(),
+        }
+    except Exception:
+        return {
+            'git_commit': None,
+            'git_branch': None,
+            'dirty': None,
+            'git_status_porcelain': [],
+            'working_tree_sha256': None,
+        }
+
+
+def boundary_fingerprint(model=None):
+    """Hash ONLY the runtime isolation surface (not robot/scene/kinematics/physics)."""
+    paths = [HERE / 'program_tools.py', HERE / 'observation_reads.py',
+             ROOT / 'work/ora-codex-cli/runtime/model_catalog.json', Path('/usr/bin/bwrap')]
+    is_agy = model is not None and str(model).startswith('gemini-')
+    if model is None or not is_agy:
+        paths.extend((ROOT / 'work/ora-codex-cli/runtime').glob('*.py'))
+        paths.append(Path('/usr/lib/chatgpt/resources/codex'))
+    if model is None or is_agy:
+        paths.extend((ROOT / 'work/ora-agy-cli/runtime').glob('*.py'))
+        paths.append((Path.home() / '.local/bin/agy'))
+    files = {str(p): _cached_sha(p) for p in sorted(set(paths)) if p.is_file()}
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+    return {'boundary_fingerprint_sha256': digest, 'files': files}
+
+
+def _robot_profile_asset_paths(robot_id, ET):
+    """Collect URDF, mesh, and descriptor paths from robot_profile.load(robot_id) when available."""
+    import robot_profile
+    try:
+        prof = robot_profile.load(robot_id)
+    except Exception:
+        return []
+    paths = []
+    desc = prof.get('ora_descriptor')
+    if desc:
+        p = Path(desc) if Path(desc).is_absolute() else (ROOT / desc)
+        if p.is_file():
+            paths.append(p)
+    pd = prof.get('public_design') or {}
+    mesh_root = pd.get('mesh_root')
+    mesh_root_dir = (Path(mesh_root) if Path(mesh_root).is_absolute() else (ROOT / mesh_root)) if mesh_root else None
+    def add_urdf(urdf_file):
+        if not urdf_file.is_file():
+            return
+        paths.append(urdf_file)
+        for m in ET.parse(urdf_file).findall('.//mesh'):
+            fn = m.attrib.get('filename')
+            if not fn:
+                continue
+            cand = Path(fn)
+            if cand.is_absolute():
+                resolved = cand.resolve()
+                if resolved.is_file():
+                    paths.append(resolved)
+                continue
+            for base in (urdf_file.parent, mesh_root_dir, ROOT):
+                if base is None:
+                    continue
+                resolved = (base / cand).resolve()
+                if resolved.is_file():
+                    paths.append(resolved)
+                    break
+    if pd.get('urdf'):
+        urdf_p = Path(pd['urdf'])
+        add_urdf(urdf_p if urdf_p.is_absolute() else (ROOT / urdf_p))
+    if pd.get('root'):
+        rdir = Path(pd['root'])
+        if not rdir.is_absolute():
+            rdir = ROOT / rdir
+        if rdir.is_dir():
+            for name in ('robot_config.yml', 'curobo.yml'):
+                if (rdir / name).is_file():
+                    paths.append(rdir / name)
+            for urdf_file in sorted(rdir.glob('*.urdf')):
+                add_urdf(urdf_file)
+    return paths
 
 
 def fingerprint(robot=None):
@@ -30,7 +140,7 @@ def fingerprint(robot=None):
     a robot id leaves out the other robots' asset bundles so their edits do not invalidate it."""
     import xml.etree.ElementTree as ET
     paths=list(HERE.glob('*.py'))+list(HERE.glob('*.txt'))+list((HERE/'robots').glob('*.json'))+[HERE/'robot_refined/finger-spheres.json',HERE/'robot_refined/link-spheres.json']
-    for folder in ('work/ora-codex-cli/runtime','work/ora-b601-pickup'):
+    for folder in ('work/ora-codex-cli/runtime','work/ora-agy-cli/runtime','work/ora-b601-pickup'):
         paths.extend((ROOT/folder).glob('*.py'))
     paths.extend((ROOT/'ORA/ora').rglob('*.py'))
     paths.extend(p for p in (ROOT/'ORA/ora/policy/tool_surfaces').rglob('*') if p.is_file())
@@ -47,10 +157,22 @@ def fingerprint(robot=None):
         paths.append(ROOT/'ORA/ora/policy/embodiments/arx-x5/descriptor-public-geometry-v5.json')
         paths.extend((x5/m.attrib['filename']).resolve() for m in ET.parse(x5/'X5A.urdf').findall('.//mesh'))
         paths += [x5/n for n in ('X5A.urdf','robot_config.yml','curobo.yml')]
+    if robot is None:
+        import robot_profile
+        for other in robot_profile.available():
+            if other not in ('b601', 'arx_x5'):
+                paths.extend(_robot_profile_asset_paths(other, ET))
+    elif robot not in ('b601', 'arx_x5'):
+        paths.extend(_robot_profile_asset_paths(robot, ET))
     if Path('/usr/bin/strace').is_file():paths.append(Path('/usr/bin/strace'))
     paths += [Path('/usr/lib/chatgpt/resources/codex'),Path('/usr/bin/bwrap'),
               ROOT/'work/ora-codex-cli/runtime/model_catalog.json']
-    return {str(p):_cached_sha(p) for p in sorted(set(paths))}
+    if (Path.home() / '.local/bin/agy').is_file():
+        paths.append((Path.home() / '.local/bin/agy'))
+    out = {str(p):_cached_sha(p) for p in sorted(set(paths))}
+    out['working_tree_sha256'] = _working_tree_provenance().get('working_tree_sha256') or ''
+    out['boundary_fingerprint_sha256'] = boundary_fingerprint()['boundary_fingerprint_sha256']
+    return out
 
 
 FINGERPRINT_FORMAT=2
@@ -99,35 +221,46 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
     req=run/'request.json'
     request=json.loads(req.read_text()) if req.is_file() else {}
     model=request.get('model','gpt-6-astra')
-    if model not in ('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-astra','deepseek-flash','deepseek-v4-pro'):raise ValueError(f'unsupported policy model {model}')
+    if model not in ('gpt-6-astra','gpt-6.1-terra','gpt-6.1-sol','gpt-6.2-astra','deepseek-flash','deepseek-v4-pro','gemini-4-carbon','gemini-4-neon'):raise ValueError(f'unsupported policy model {model}')
+    is_agy = model in ('gemini-4-carbon','gemini-4-neon')
     job={'model':model,'reasoning_effort':'high',
         'system':system or 'Execute the requested setup checks using your real native CLI tools. Do not guess results.',
         'prompt':prompt,'images':[{'mime_type':'image/jpeg' if p.suffix=='.jpg' else 'image/png',
                                   'data_b64':base64.b64encode(p.read_bytes()).decode(),'label':p.name} for p in images],
         'episode_id':uuid.uuid4().hex,'context':None}
     if schema:job['output_schema']=schema
-    if request.get('speed')=='fast':job['service_tier']='fast'
+    if request.get('speed')=='fast' and not is_agy:job['service_tier']='fast'
     # Provider capacity refusals ("model is at capacity") are retried with the
     # same model and effort; the model is never switched. Retries stay inside
     # this one policy call (no hard model-call timeout) and are audited.
     import json as _json,time as _time
     from native_codex import NativeError
     import native_codex as _nc
-    if not getattr(_nc,'_generic_rss_guard',False):
-        # Generic harness only (shared runtime default unchanged): the 4 GiB
-        # per-call CLI tree limit becomes 8 GiB, plus a host guard that stops
-        # the call if system MemAvailable drops below 4 GiB.
-        _orig_rss=_nc.process_tree_rss
+    if is_agy:
+        from native_agy import NativeAgySession, NativeError as AgyNativeError
+        import native_agy as _na
+    else:
+        NativeAgySession = None
+        AgyNativeError = NativeError
+        _na = None
+    def _install_rss_guard(mod):
+        if mod is None or getattr(mod,'_generic_rss_guard',False):return
+        _orig_rss=mod.process_tree_rss
         def _guarded_rss(pid,_orig=_orig_rss):
             rss=_orig(pid)
             try:avail=int(next(l for l in open('/proc/meminfo') if l.startswith('MemAvailable')).split()[1])*1024
             except Exception:avail=1<<62
             if avail<CLI_HOST_MIN_AVAILABLE or rss>CLI_RSS_LIMIT:return max(rss,4*1024**3+1)
             return min(rss,4*1024**3)
-        _nc.process_tree_rss=_guarded_rss;_nc._generic_rss_guard=True
-        guard=run/'cli-memory-guard.json'
-        if not guard.exists():save(guard,{'cli_tree_rss_limit_bytes':CLI_RSS_LIMIT,'host_min_available_bytes':CLI_HOST_MIN_AVAILABLE,
-            'previous_limit_bytes':4*1024**3,'changed':'2026-11-05 user decision A','scope':'generic harness only'})
+        mod.process_tree_rss=_guarded_rss;mod._generic_rss_guard=True
+    # Generic harness only (shared runtime default unchanged): the 4 GiB
+    # per-call CLI tree limit becomes 8 GiB, plus a host guard that stops
+    # the call if system MemAvailable drops below 4 GiB.
+    _install_rss_guard(_nc)
+    _install_rss_guard(_na)
+    guard=run/'cli-memory-guard.json'
+    if not guard.exists():save(guard,{'cli_tree_rss_limit_bytes':CLI_RSS_LIMIT,'host_min_available_bytes':CLI_HOST_MIN_AVAILABLE,
+        'previous_limit_bytes':4*1024**3,'changed':'2026-11-05 user decision A','scope':'generic harness only'})
     delays=(30,60,120,180,300,300,300,300)
     memory_retries=0;start_retries=0
     import budget,memory_modes
@@ -171,14 +304,15 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
                                  for i, p in enumerate(images)]
                 read_trace = ObservationReadTrace(run, round_index, 'native_cli_strace',
                                                   public_prefix='/observations', images=image_aliases)
-                try:result=NativeCodexSession(audit_dir,run_root=public,read_trace=read_trace).run(job)
+                session_cls = NativeAgySession if is_agy else NativeCodexSession
+                try:result=session_cls(audit_dir,run_root=public,read_trace=read_trace).run(job)
                 except BaseException:
                     ws_snapshot.restore()
                     if conversation is not None:conversation.restore()
                     raise
                 if conversation is not None:conversation.update(result.message,round_index);conversation.sanitize();conversation.checkpoint()
                 return {'output':result.output,'message':result.message}
-            except NativeError as exc:
+            except (NativeError, AgyNativeError) as exc:
                 # The CLI process-tree limit is kept; an over-limit analysis voids that call and rolls back /work and /memory,
                 # retrying up to 2 times without crediting back thinking time.
                 job,resent=resend_in_full(job)
@@ -196,7 +330,8 @@ def call(run,public,prompt,*,system=None,images=(),schema=None,conversation=None
                     continue
                 after_events=sorted(hist_dir.glob('native-*-cli-events.jsonl'),key=lambda p:p.stat().st_mtime) if hist_dir.is_dir() else []
                 new_events=[p for p in after_events if before_events.get(p)!=p.stat().st_mtime_ns]
-                cap_event=next((p for p in reversed(new_events) if 'at capacity' in p.read_text(errors='replace')[-4000:]),None)
+                cap_tokens=('at capacity','RESOURCE_EXHAUSTED','Error 429','Error 503','model_at_capacity','server_is_overloaded')
+                cap_event=next((p for p in reversed(new_events) if any(tok in p.read_text(errors='replace')[-4000:] for tok in cap_tokens)),None)
                 if cap_event is None:
                     exhausted=_attempt_budget_exhausted(before_audits,new_events,exc)
                     if start_retries>=1:raise

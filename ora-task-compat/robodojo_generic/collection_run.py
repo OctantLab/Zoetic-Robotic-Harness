@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 import time
-from collection_v1 import Record, VERSIONS, read, safe_file, egg_finding, previous_export
+from collection_v1 import BATCH, Record, VERSIONS, read, safe_file, egg_finding, previous_export
 
 
 def _json(run, name):
@@ -219,7 +219,9 @@ def _record_action(rec, item, path, rnd, parent, command_ref=None):
     )
 
 
-def finish(run, mount, code=None):
+def finish(run, mount, code=None, *, register_batch=False, batch_id=None):
+    if register_batch and batch_id not in (None, BATCH):
+        raise ValueError(f"unknown collection batch {batch_id}")
     run = Path(run).resolve()
     sealed = previous_export(run, mount)
     if sealed is not None:

@@ -71,12 +71,14 @@ def test_closed_registry_and_old_run_cannot_be_registered(tmp_path):
     run, cfg = fixture(tmp_path, c.VERSIONS[0], "formal")
     with pytest.raises(RuntimeError, match="verified format"):
         c.start(
-            run, tmp_path, version=c.VERSIONS[0], mode="formal", commit=cfg["source_commit"], clean=True
+            run, tmp_path, version=c.VERSIONS[0], mode="formal", commit=cfg["source_commit"], clean=True,
+            register_batch=True, batch_id=c.BATCH,
         )
     assert not (run / "collection-start.json").exists()
     c.publish(run / "trial-report.json", {})
     with pytest.raises(ValueError, match="fresh run"):
-        c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True)
+        c.start(run, tmp_path, version=c.VERSIONS[0], mode="smoke", commit=cfg["source_commit"], clean=True,
+                register_batch=True, batch_id=c.BATCH)
 
 
 def test_interface_success_and_physical_task_failure_have_different_goals(tmp_path):
@@ -105,13 +107,49 @@ def test_failed_task_admitted_only_if_input_is_verifiable(tmp_path):
             collection_status="open",
             format_receipts={c.VERSIONS[1]: {"commit": cfg["source_commit"]}},
         )
-    c.start(run, tmp_path, version=c.VERSIONS[1], mode="formal", commit=cfg["source_commit"], clean=True)
+    c.start(run, tmp_path, version=c.VERSIONS[1], mode="formal", commit=cfg["source_commit"], clean=True,
+            register_batch=True, batch_id=c.BATCH)
     r = c.Record(run, cfg)
     cfg["launch_config_ref"] = r.ref("config.json")
     r.gap("request_input", "无法确认送达", hold=True)
     r.write(tmp_path)
     state = c.read(c.registry_path(tmp_path))
     assert state["registered_run_ids"] == [run.name] and state["eligible_run_ids"] == []
+
+
+def test_local_only_default_exports_without_admission_registry_and_allows_dirty(tmp_path):
+    import collection_run as exporter
+
+    run = tmp_path / "formal-local"
+    run.mkdir()
+    c.publish(run / "config.json", {
+        "task": "stack_blocks", "layout_id": 1, "eval_seed": 0, "robot": "b601",
+        "physics_device": "cpu", "depth_camera": True, "policy_model": "gpt-6.2-astra",
+    })
+    # No admission.json at all, and clean=False (dirty working tree).
+    ticket = c.start(run, tmp_path, version=c.VERSIONS[0], mode="formal", commit="b" * 40, clean=False)
+    assert ticket["register_batch"] is False
+    assert ticket["batch_registration"] == "local_only"
+    assert ticket["clean"] is False
+    assert not c.registry_path(tmp_path).exists()
+
+    c.publish(run / "trial-report.json", {"termination": "policy_declaration", "passed": True})
+    verification = exporter.finish(run, tmp_path, 0)
+    assert verification["verified"] is True
+    assert (run / "record.json").is_file()
+    assert (run / c.REPORT).is_file()
+    assert (run / "collection-verification.json").is_file()
+    assert not c.registry_path(tmp_path).exists()
+
+    # Even if an admission.json exists, local_only runs must NOT mutate it.
+    run2, cfg2 = fixture(tmp_path, c.VERSIONS[0], "formal")
+    before = c.registry_path(tmp_path).read_bytes()
+    t2 = c.start(run2, tmp_path, version=c.VERSIONS[0], mode="formal", commit=cfg2["source_commit"], clean=False)
+    assert t2["batch_registration"] == "local_only"
+    rec = c.Record(run2, cfg2)
+    cfg2["launch_config_ref"] = rec.ref("config.json")
+    rec.write(tmp_path)
+    assert c.registry_path(tmp_path).read_bytes() == before
 
 
 def test_smoke_requires_one_camera_set_and_a_connected_action(tmp_path):

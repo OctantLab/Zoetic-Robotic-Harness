@@ -35,3 +35,5 @@ def test_the_proof_records_the_model_it_was_made_with_and_the_launcher_compares_
     assert "'model':'gpt-6-astra','effort'" not in qualify
     launch = (HERE / 'launch_formal.py').read_text()
     assert "if proof.get('model')!=args.model:raise ValueError('qualification was made with model %s; this run uses %s'%(proof.get('model'),args.model))" in launch
+    assert "--admission-mode',choices=('open','boundary','strict'),default='open'" in launch
+    assert "--collection-batch',default=None" in launch

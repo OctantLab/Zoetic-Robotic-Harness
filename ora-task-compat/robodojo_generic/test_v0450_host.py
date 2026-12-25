@@ -66,3 +66,25 @@ def test_an_index_entry_whose_member_is_not_in_the_archive_is_not_a_find(tmp_pat
 def test_the_default_policy_model_is_gpt_6_2_astra_and_the_old_one_can_still_be_named():
     launch = (HERE / 'launch_formal.py').read_text()
     assert "'deepseek-v4-pro'),default='gpt-6.2-astra'" in launch and "choices=('gpt-6-astra'," in launch
+
+
+def test_fingerprint_generalizes_to_arbitrary_robot_profiles(tmp_path, monkeypatch):
+    import formal_cli
+    import robot_profile
+
+    mesh = tmp_path / 'custom.stl'
+    mesh.write_bytes(b'custom-stl')
+    urdf = tmp_path / 'custom.urdf'
+    urdf.write_text(f'<robot name="c"><link name="base"><collision><geometry><mesh filename="{mesh}"/></geometry></collision></link></robot>')
+    desc = tmp_path / 'desc.json'
+    desc.write_text('{}')
+
+    monkeypatch.setattr(robot_profile, 'available', lambda: ['b601', 'arx_x5', 'custom_bot'])
+    monkeypatch.setattr(robot_profile, 'load', lambda rid: {
+        'id': rid,
+        'ora_descriptor': str(desc),
+        'public_design': {'kind': 'custom', 'urdf': str(urdf)},
+    })
+    fp = formal_cli.fingerprint('custom_bot')
+    assert str(urdf) in fp and str(mesh.resolve()) in fp and str(desc) in fp
+    assert 'working_tree_sha256' in fp and 'boundary_fingerprint_sha256' in fp

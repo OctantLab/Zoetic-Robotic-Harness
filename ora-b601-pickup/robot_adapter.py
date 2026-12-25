@@ -19,19 +19,62 @@ def arm_drive_gains():
  return ({f'joint{i}':4800. if i in (2,3) else 1200. for i in range(1,7)},
          {f'joint{i}':120. if i in (2,3) else 60. for i in range(1,7)})
 
+def _apply_convex_decomp_collision(col_prim, UsdPhysics, PhysxSchema):
+ UsdPhysics.MeshCollisionAPI.Apply(col_prim).CreateApproximationAttr().Set('convexDecomposition')
+ decomp=PhysxSchema.PhysxConvexDecompositionCollisionAPI.Apply(col_prim)
+ decomp.CreateShrinkWrapAttr().Set(True)
+ decomp.CreateErrorPercentageAttr().Set(1.0)
+ decomp.CreateMaxConvexHullsAttr().Set(64)
+ decomp.CreateVoxelResolutionAttr().Set(200000)
+ decomp.CreateMinThicknessAttr().Set(0.0002)
+ PhysxSchema.PhysxCollisionAPI.Apply(col_prim).CreateRestOffsetAttr().Set(0.0)
+
 def spawn_with_private_contact_reports(prim_path,cfg,**kwargs):
  # This source USD has rigid links nested below rigid links. IsaacLab's
  # generic helper stops traversing at the first rigid body, so it misses
- # descendants here. Add reporting APIs on every rigid body before PhysX
- # initialization; no shape, collision filter, drive or gravity modification.
+ # descendants here. Add reporting APIs on every rigid body, configure
+ # convexDecomposition on link2..link5 guide meshes, and filter link3/link5
+ # pairs before PhysX initialization (without touching link2-link4 or link1-link3).
  import isaaclab.sim as su
  from pxr import Usd,UsdPhysics,PhysxSchema
  prim=su.spawn_from_usd(prim_path,cfg,**kwargs)
- for child in Usd.PrimRange(prim):
+ target_links=('link2','link3','link4','link5')
+ arm_rbs={}
+ instance_parents=[]
+ direct_col_meshes=[]
+ for child in list(Usd.PrimRange(prim)):
   if child.HasAPI(UsdPhysics.RigidBodyAPI):
    PhysxSchema.PhysxRigidBodyAPI.Apply(child).CreateDisableGravityAttr().Set(False)
    report=PhysxSchema.PhysxContactReportAPI.Apply(child)
    report.CreateThresholdAttr().Set(0.)
+   name=child.GetName()
+   if name in ('link3','link5'):
+    prefix=str(child.GetPath()).rsplit('/',1)[0]
+    arm_rbs.setdefault(prefix,{})[name]=child
+  path_str=str(child.GetPath())
+  for link in target_links:
+   if path_str.endswith(f'/Geometry/{link}/{link}'):
+    instance_parents.append((link,child))
+   elif path_str.endswith(f'/Geometry/{link}/{link}/{link}') and child.HasAPI(UsdPhysics.CollisionAPI):
+    direct_col_meshes.append(child)
+ configured=set()
+ for link,parent in instance_parents:
+  if parent.IsInstance():
+   parent.SetInstanceable(False)
+  suffix=f'/Geometry/{link}/{link}/{link}'
+  for desc in Usd.PrimRange(parent):
+   pstr=str(desc.GetPath())
+   if pstr.endswith(suffix) and desc.HasAPI(UsdPhysics.CollisionAPI) and pstr not in configured:
+    _apply_convex_decomp_collision(desc,UsdPhysics,PhysxSchema)
+    configured.add(pstr)
+ for col in direct_col_meshes:
+  pstr=str(col.GetPath())
+  if pstr not in configured:
+   _apply_convex_decomp_collision(col,UsdPhysics,PhysxSchema)
+   configured.add(pstr)
+ for _,pair in sorted(arm_rbs.items()):
+  if 'link3' in pair and 'link5' in pair:
+   UsdPhysics.FilteredPairsAPI.Apply(pair['link3']).CreateFilteredPairsRel().AddTarget(pair['link5'].GetPath())
  return prim
 
 def install(composed):

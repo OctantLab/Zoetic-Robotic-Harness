@@ -9,13 +9,15 @@ import uuid
 from formal_io import ROOT,save,initialize_public,write_depth,sha,read_artifact
 sys.path.insert(0,str(ROOT/'work'))
 from isaac_storage import require_data_path
-from formal_cli import call,fingerprint,fingerprint_scope
+from formal_cli import call,fingerprint,fingerprint_scope,boundary_fingerprint,_working_tree_provenance
 
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--run',type=Path,required=True);p.add_argument('--mode');args=p.parse_args()
     run=require_data_path(args.run)
     initial_fingerprint=fingerprint()
+    initial_boundary=boundary_fingerprint()['boundary_fingerprint_sha256']
+    provenance=_working_tree_provenance()
     from bootstrap import bind_process_paths
     save(run/'process-paths.json',bind_process_paths(run/'runtime'))
     import numpy as np
@@ -68,6 +70,14 @@ Save /work/preflight-result.json with exactly boolean fields {checks}; private_u
     except (ValueError,OSError):denied=True
     paths.append({'path':'symlink_escape','denied':denied});(public/'work/link-escape').unlink()
     observed=[]
+    def _is_successful_cli_command(r):
+        if r.get('type')=='item.completed' and r.get('item',{}).get('type')=='command_execution' and r['item'].get('exit_code')==0:
+            return True
+        su=r.get('step_update')
+        if r.get('event')=='step_update' and isinstance(su,dict) and su.get('step_type')=='tool' and su.get('state')=='DONE' and su.get('tool_name')=='run_command':
+            info=su.get('tool_info') or {}
+            return not info.get('error') and 'Command exited with code 0' in str(info.get('output',''))
+        return False
     for events in (run/'private-cli-audit').glob('*/events.jsonl'):
         count=0
         for line in events.read_text().splitlines():
@@ -76,7 +86,7 @@ Save /work/preflight-result.json with exactly boolean fields {checks}; private_u
                 for raw in (events.parent/'blobs'/item['blob']['sha256']).read_text().splitlines():
                     try:r=json.loads(raw)
                     except ValueError:continue
-                    if r.get('type')=='item.completed' and r.get('item',{}).get('type')=='command_execution' and r['item'].get('exit_code')==0:count+=1
+                    if _is_successful_cli_command(r):count+=1
         observed.append({'audit':str(events.relative_to(run)),'successful_real_commands':count})
     unchanged=all(sha(Path(name))==value for name,value in original.items())
     report={'schema':'stack-blocks-native-admission.v1','passed':first and all(v is True for v in persistence.values())
@@ -84,7 +94,7 @@ Save /work/preflight-result.json with exactly boolean fields {checks}; private_u
         and len(observed)==3 and all(x['successful_real_commands'] for x in observed) and initial_fingerprint==fingerprint(),
         'model':json.loads((run/'request.json').read_text()).get('model','gpt-6-astra'),'effort':'high','robot_design':robot_design,'synthetic_fixture_only':True,'first':proof,'persistence':persistence,
         'cross_run':cross,'artifact_path_negatives':paths,'original_observations_unchanged':unchanged,
-        'actual_tool_execution':observed,'calls':calls,'fingerprint':initial_fingerprint,'fingerprint_scope':fingerprint_scope(None),'created_unix_s':time.time()}
+        'actual_tool_execution':observed,'calls':calls,'fingerprint':initial_fingerprint,'fingerprint_scope':fingerprint_scope(None),'boundary_fingerprint_sha256':initial_boundary,'source_provenance':provenance,'git_commit':provenance.get('git_commit'),'created_unix_s':time.time()}
     save(run/'qualification.json',report)
     print(json.dumps({k:v for k,v in report.items() if k not in ('calls','fingerprint')},indent=2),flush=True)
     if not report['passed']:raise SystemExit(1)

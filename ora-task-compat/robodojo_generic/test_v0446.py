@@ -54,7 +54,29 @@ def test_the_launcher_and_the_proof_writers_use_the_same_scope():
     launcher = (HERE/'launch_formal.py').read_text()
     assert "q['fingerprint']!=fingerprint()" not in launcher and launcher.count('admitted(json.loads(') == 1 and "admitted(models,'model proof" in launcher and "admitted(proof,'qualification" in launcher and 'proof_covers(q,args.robot)' in launcher
     for name in ('qualify_formal.py', 'qualify_models.py'): assert "'fingerprint_scope':fingerprint_scope(None)" in (HERE/name).read_text()
+    assert "'boundary_fingerprint_sha256':initial_boundary" in (HERE/'qualify_formal.py').read_text()
     assert "fingerprint_scope={'format':2,'robot':robot_id or 'all'" in (HERE/'formal_worker.py').read_text()
+
+
+def test_boundary_fingerprint_and_working_tree_provenance_decouple_robot_and_scene():
+    import formal_cli
+    bf = formal_cli.boundary_fingerprint()
+    assert len(bf['boundary_fingerprint_sha256']) == 64
+    files = bf['files']
+    assert any(p.endswith('program_tools.py') for p in files)
+    assert any(p.endswith('observation_reads.py') for p in files)
+    assert any('ora-codex-cli/runtime/' in p for p in files)
+    assert any('ora-agy-cli/runtime/' in p for p in files)
+    assert not any('robot.urdf' in p or 'self_collision_guard.py' in p or 'composite_tools.py' in p or 'launch_formal.py' in p for p in files)
+
+    prov = formal_cli._working_tree_provenance()
+    assert set(['git_commit', 'git_branch', 'dirty', 'git_status_porcelain', 'working_tree_sha256']) <= set(prov)
+    assert isinstance(prov['git_status_porcelain'], list) and len(prov['git_status_porcelain']) <= 200
+    assert len(prov['working_tree_sha256']) == 64
+
+    fp = formal_cli.fingerprint('b601')
+    assert fp['working_tree_sha256'] == prov['working_tree_sha256']
+    assert fp['boundary_fingerprint_sha256'] == bf['boundary_fingerprint_sha256']
 
 
 # ---- 02, 03 ------------------------------------------------------------------------------------------------------------------
