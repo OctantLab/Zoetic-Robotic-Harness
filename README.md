@@ -1,46 +1,81 @@
 # Zoetic Robotic Harness (ZRH)
 
-ZRH 用于 RoboDojo 双臂机器人仿真。它将相机观测和机器人读数交给模型，接收工具调用，执行动作，并记录每次请求、动作回执和评估结果。
+**English** · [简体中文](README.zh-CN.md) · [Releases](https://github.com/OctantLab/Zoetic-Robotic-Harness/releases)
 
-## 版本与入口
+Zoetic Robotic Harness lets you run language models on dual-arm manipulation tasks in RoboDojo. A model receives camera images and robot readings, calls tools to move the arms and grippers, and gets a record of what the robot actually did.
 
-| 发布版 | 源码和文档 | M01 运行管理入口 |
+A gripper can finish closing while the object stays on the table. ZRH records the command, measured finger gap, camera observations, and the model’s own assessment so you can trace where the attempt went wrong.
+
+## Choose a version
+
+| Release | What it contains | M01 · Run management |
 | --- | --- | --- |
-| [v2.0.1](https://github.com/OctantLab/Zoetic-Robotic-Harness/releases/tag/v2.0.1) | [work/zoetic-v2](work/zoetic-v2/README.md) | [zoetic/__main__.py](work/zoetic-v2/zoetic/__main__.py) |
-| [v0.6.1](https://github.com/OctantLab/Zoetic-Robotic-Harness/releases/tag/v0.6.1) | [work](work/README.md) | [launch_formal.py](work/ora-task-compat/robodojo_generic/launch_formal.py) |
+| [v2.0.1](https://github.com/OctantLab/Zoetic-Robotic-Harness/releases/tag/v2.0.1) | The [Zoetic Python package](work/zoetic-v2/), shared workspace, and v0.6.1 source | [`python3 -m zoetic`](work/zoetic-v2/zoetic/__main__.py) from `work/zoetic-v2/` |
+| [v0.6.1](https://github.com/OctantLab/Zoetic-Robotic-Harness/releases/tag/v0.6.1) | The [original harness](work/README.md), robot adapters, and replay tools | [`launch_formal.py`](work/ora-task-compat/robodojo_generic/launch_formal.py) |
 
-主分支保留两版源码及相互依赖的目录结构。v2.0.1 仍使用 `work/` 下的存储工具、机器人几何资料和模型目录。建议检出整个仓库。
+Start with **v2.0.1** for new experiments. Keep the full directory tree. The v2 package uses storage utilities, robot geometry, and model adapters elsewhere in `work/`.
 
-在配置好 Python 环境后，从仓库根目录检查版本和入口。
+## Try a configuration without a simulator
+
+On Linux with Git and Python 3.11, you can validate a sensor-only configuration without a GPU, simulator, or model credentials.
 
 ```bash
-(cd work/zoetic-v2 && python -B -m zoetic --version)
-cat work/HARNESS_VERSION
-python -B work/ora-task-compat/robodojo_generic/launch_formal.py --help
+git clone https://github.com/OctantLab/Zoetic-Robotic-Harness.git
+cd Zoetic-Robotic-Harness
+(
+  cd work/zoetic-v2
+  python3 -B -m zoetic --version
+  python3 -B -m zoetic run --task deposit_coin --mode formal --info-mode sensor_only --dry-run
+)
 ```
 
-### M10 仿真后端与 M13 审计与存储
+Look for `ZRH v2.0.1` and a JSON object with `"dry_run": true`. Its `validated_config` field shows the resolved robot, layout, policy, and observation settings.
 
-正式任务还需要外部 ORA 源码、Isaac Sim、RoboDojo 运行环境与场景资产、机器人文件、模型授权和数据容器。实验盘由本地环境变量指定。迁移时请先核对 [存储说明](work/STORAGE_AND_REPORTING_GUIDE.md)，并重新生成相应的运行资格证明。模型凭据、运行缓存和实验数据容器均不随源码发布。
+You can also inspect the v0.6.1 launcher from the repository root.
 
-## M13 Git 历史与发布标签
+```bash
+cat work/HARNESS_VERSION
+python3 -B work/ora-task-compat/robodojo_generic/launch_formal.py --help
+```
 
-| 版本 | 原始分支前缀 | 工作区基点 | 保留的旧标签 |
-| --- | --- | --- | --- |
-| v2.0.1 | `v2/` | `1a368de` | `zoetic-v2.0.1` |
-| v0.6.1 | `v0/` | `ce11d06` | `harness-v0.6.1` |
+## Prepare for a simulation
 
-两个发布标签都包含基点之后的工作区修订。历史分支和旧标签保留原有分支关系和目录结构。使用 `git log --all --graph --oneline` 可以查看两条历史。v0.6.1 的发布标签对应第一版目录，v2.0.1 的发布标签对应合并后的完整工作区。
+The dry run checks configuration values only. Before running a task, set up the external dependencies below.
 
-## 来源与许可
+| Module | What to prepare |
+| --- | --- |
+| M10 · Simulation backend | Isaac Sim, RoboDojo, scene and robot assets, and an ORA checkout. See the [upstream revision and patches](work/ora-local/). |
+| M13 · Audit and storage | A writable experiment volume. Set `ZRH_STORAGE_UUID` and `ZRH_STORAGE_MOUNT` outside Git and follow the [storage guide](work/STORAGE_AND_REPORTING_GUIDE.md). |
+| M02 · Model access | A configured model driver and host credentials. The v2 [sandbox](work/zoetic-v2/zoetic/sandbox.py) expects Bubblewrap and the Python 3.11 environment under `ora-runtime/robodojo-runtime/`. |
 
-- v2.0.1 的 [LICENSE](work/zoetic-v2/LICENSE) 和 [NOTICE](work/zoetic-v2/NOTICE) 保留在原目录。
-- v0.6.1 的 [ORA 适配补丁及上游声明](work/ora-local/) 单独保存。外部依赖沿用各自的许可。
+The default DeepSeek and Gemini credential files are `~/.config/zrh/deepseek.md` and `~/.config/zrh/gemini.md`. Keep them outside the repository. For a v2 model run, use `--mode qualification` to generate a fresh record, then supply its path with `--qualification-proof` in `smoke` or `formal` mode.
 
-## M02 模型接入
+The [v2 examples](work/zoetic-v2/README.md) and [v0.6.1 guide](work/README.md) provide further details in Chinese.
 
-发布版的 DeepSeek 和 Gemini 默认凭据文件分别位于当前用户的 `~/.config/zrh/deepseek.md` 和 `~/.config/zrh/gemini.md`。凭据由宿主机在仓库外管理，勿提交到 Git。
+## Compare what the model can observe
 
-## M13 发布说明
+In v2, `--info-mode` controls the information available to the model.
 
-此发布副本已清理个人邮箱和本机路径，历史提交标识已更新。请重新克隆仓库，避免将早期本地副本中的旧记录推回远端。使用实验存储前，请在仓库外设置 `ZRH_STORAGE_UUID` 和 `ZRH_STORAGE_MOUNT`，详见[存储说明](work/STORAGE_AND_REPORTING_GUIDE.md)。
+| Mode | Available information |
+| --- | --- |
+| `sensor_only` (default) | Head and wrist cameras, calibration, robot readings, and action feedback. Depth can be disabled. |
+| `spatial_open` | Adds simulator queries for object poses and dimensions. |
+| `full_feasibility` | Adds scene data, task source, and success conditions for feasibility studies. |
+
+For a controlled comparison, keep the task, seed, layout, and model fixed and vary one setting. The [comparison checks](work/zoetic-v2/zoetic/protocol.py) help detect unintended differences between configurations.
+
+## Inspect a v2 run
+
+Open `replay.html` to follow the robot’s actions or `report.md` to read the findings. For comparisons across runs, use `summary.json`.
+
+| Question | Evidence |
+| --- | --- |
+| What did the model see? | M04 · Observation publishing and M13 · Audit and storage link individual requests in [`run.db`](work/zoetic-v2/zoetic/storage.py) to observation files. |
+| Did the arm reach its target? | M05 · Tools and M07 · Execution return an [action receipt](work/zoetic-v2/zoetic/protocol.py) with the stop reason, executed steps, and measured errors when available. |
+| Did the task succeed? | M11 · Host evaluation and M14 · Replay and reporting [compare](work/zoetic-v2/zoetic/viewer.py) the original score, the result without the return-to-home requirement, physical checks, and the model’s self-assessment. |
+
+## History and licensing
+
+Use the release tags `v2.0.1` and `v0.6.1` to reproduce the published source snapshots. Branches under `v2/` and `v0/` retain the original development histories. The earlier tags `zoetic-v2.0.1` and `harness-v0.6.1` predate the packaging changes. If you have a checkout from before the history rewrite, clone this repository afresh.
+
+The v2 package under `work/zoetic-v2/` includes its [Apache License 2.0](work/zoetic-v2/LICENSE) and [NOTICE](work/zoetic-v2/NOTICE). The v0.6.1 ORA patches are accompanied by the [upstream license](work/ora-local/UPSTREAM_LICENSE) and [upstream notice](work/ora-local/UPSTREAM_NOTICE). External dependencies retain their own licenses.
