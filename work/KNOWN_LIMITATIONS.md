@@ -1,32 +1,29 @@
-# 已知限制（记录在案，按用户决定暂不修改）
+# Known limitations
 
-## 实验设计
-- **每组每个 task/seed 只跑 1 次。** 单项差异含噪声，不能当作成功率。（用户 2026-11-09：记下，不改）
-- **①–⑦ 七组之间同时变了多个因素**（机器人、真值、抓取日志、Fast 档、并行数、harness 修正进度）。
-  ⑥ 同时换了机器人并开了真值；④⑤⑥ 多了抓取日志要求。（用户 2026-11-09：记下，不改）
-- **harness 是在同一批 22 个 task/seed 上调出来的**（工具、余量、手册都参考了这些运行的失败）。
-  这不是运行之间泄露数据：每个运行相互隔离，模型看不到别的运行。问题在于“出题人照着考卷改教材”，
-  所以在这 22 个上的分数偏乐观。新结论应在没用来调试过的任务和 seed 上验证。
+These historical observations describe the configurations tested at the time. They were recorded for interpretation of the results.
 
-## 评分
-- **独立评分由多个子代理按同一细则判读**，没有自动化，评审之间的一致性没有检验过；
-  部分里程碑属于判断（已在各任务说明中标注）。（用户 2026-11-09：记下，不改）
-- 部分目标位置（数字垫、T 形目标、木琴）在评分时是从布局文件或终态推断的。
+## Experimental design
 
-## v0.2 时期运行的可追溯性
-- 11-03 至 11-07 的七批运行来自没有版本管理的工作副本，期间代码多次改动（一次在批次中途）。
-  每个运行只有 `source-fingerprint.json` 和 `config.json` 可查。
-- v0.2 运行里模型不知道“结束时两臂要回到初始位置”（12 个任务中 11 个的原版判据），
-  所以 v0.2 的原版奖励不能和 v0.3 直接比较。
-- v0.2 的 scene_truth 不含固定物体，铰接部件的功能点坐标不随关节运动；真值组（⑤⑥）受此影响。
+- Each group ran each task and seed once. Individual outcomes are noisy and do not establish success rates.
+- Groups 1–7 changed multiple factors, including robot, simulator information, grasp journal, Fast mode, concurrency, and harness revision. Group 6 changed the robot and opened spatial coordinates together. Groups 4–6 required a grasp journal.
+- The tools, margins, and manual were tuned using failures on the same 22 task and seed combinations. The model could not access other runs, but the design process favored these examples. Test generalization on held-out tasks and seeds.
 
-## 系统
-- 模型思考时物理暂停，测不了需要实时反应的任务（传送带类）。
-- 每轮是一个新的 `codex exec --ephemeral`，只带当前三路图像（不重发历史图像）、整份手册、最新观测、上一轮完整结果和前几轮摘要。
-  轮内每条 shell 命令是一次模型请求，每次都重发本轮全部上下文；缓存只命中固定前缀（8–11k token），
-  例如 deposit_coin/formal-5aa2b348：77 次请求、291 万输入 token，未缓存 74.7%。（2026-11-11 核对；原写法"重发全部上下文、约 80%"不准确）
-- ARX 运行单个占 10–10.8 GiB 显存且运行中增长，只能两路并行。
-- B601 夹爪阈值、接触判定参数未标定（见 robots/b601.json）。
+## Scoring
+
+Several agents independently applied a common rubric. Some milestones required judgment. Inter-rater agreement was never measured. Some target positions for digit pads, T shapes, and xylophones were inferred from layout files or final states.
+
+## Traceability of v0.2 runs
+
+The seven batches from November 3–7 came from a changing, unversioned checkout. One change happened mid-batch. Each run retained only `source-fingerprint.json` and `config.json` for tracing the setup.
+
+The v0.2 policy lacked the return-to-home requirement used by 11 of 12 original tasks. Comparing raw rewards directly with v0.3 would conflate these conditions. In groups 5 and 6, `scene_truth` omitted fixed objects and did not update articulated feature points as joints moved.
+
+## System limitations in the early batches
+
+- Physics paused during deliberation, limiting evaluation of real-time reactions on conveyors.
+- A fresh `codex exec --ephemeral` process received three current images, the manual, current observation, complete previous result, and summaries of prior rounds. Each shell command involved a request with the round context. Only the fixed 8–11K-token prefix was cached in the reviewed setup. On November 11, `deposit_coin/formal-5aa2b348` recorded 77 requests, 2.91 million input tokens, and 74.7% uncached input.
+- ARX used 10–10.8 GiB of GPU memory per run and grew during execution. This limited concurrency to two runs on the test machine.
+- B601 gripper and contact thresholds lacked calibration. See `robots/b601.json`.
 
 ## From the B601 calibration (2026-11-09, simulation)
 - Contact detection by position lag never triggered: pressing a held 100 g test piece on the table changed the lag by 1-3 mm (threshold 4 mm). With the support estimated 2 cm too low, one arm released at the commanded height and the other aborted on a planning failure. Needs a dedicated test before the criterion is changed.

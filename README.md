@@ -50,7 +50,7 @@ The dry run checks configuration values only. Before running a task, set up the 
 
 The default DeepSeek and Gemini credential files are `~/.config/zrh/deepseek.md` and `~/.config/zrh/gemini.md`. Keep them outside the repository. For a v2 model run, use `--mode qualification` to generate a fresh record, then supply its path with `--qualification-proof` in `smoke` or `formal` mode.
 
-The [v2 examples](work/zoetic-v2/README.md) and [v0.6.1 guide](work/README.md) provide further details in Chinese.
+The [v2 examples](work/zoetic-v2/README.md) and [v0.6.1 guide](work/README.md) cover setup and command-line options.
 
 ## Compare what the model can observe
 

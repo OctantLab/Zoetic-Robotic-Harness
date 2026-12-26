@@ -1,54 +1,41 @@
-# 工作单元布局设计流程（新机械臂 / 新的机械臂组合）
+# Design a workcell for a new arm or arm pair
 
-用户 2026-11-10 要求：换机械臂或换组合时，不能直接沿用别的机器人的布局，要先做布局设计。本流程只用机器人自身的运动学和任务布局文件，不需要跑模型。
+Use robot kinematics and task layouts to choose base positions before changing robot combinations. This procedure requires no policy model.
 
-## M01 运行管理与 M10 仿真后端的正式开场
+## Why placement matters
 
-ZRH v0.6.1 的正式任务运行默认直接装载指定布局。M01 在新 run_id 下验证真实 CLI 资格、模型和机器人身份。M10 装载物体、相机和原生任务，发布本场实测首帧。布局稳定性试验、复位附加的 200 个物理步以及独立机制场景入场验收均跳过。配置写入 `direct_scene_start=true`，相应回执记录 `skipped_by_user`、`measured=false`、`passed=null`。首帧之后，模型自行观察运动中的物体。
+RoboDojo evaluation layouts assume ARX X5 bases at (±0.3, −0.45) m, level with the table, with objects 0.2–0.45 m ahead. In a B601-RS calibration on 2026-11-10 (`generic/deposit_coin/calibration-76b69318`), a vertical gripper reached 22 of 26 objects across six scenes. Only seven remained reachable after a 12 cm vertical lift and none after a 22 cm lift.
 
-如需重现以前的场景检查，正式入口 `launch_formal.py --no-direct-scene-start` 会检查当版机制凭据并执行原生场景复位流程。两条路径的 M11 结果均来自本场宿主原件。M13 可通过 `ISAAC_TEST_FREE_FLOOR_GIB=2` 指定数据容器的剩余容量门槛。未指定时保留 8 GiB。
+The B601 shoulder sits about 14.5 cm above the table. The wrist-to-tip distance is about 23 cm and J2/J3 travel from −π to 0. A vertical lift can put the wrist over 30 cm above the shoulder, folding link3 into link5. Tilting 20–35° improves coverage but can require a wrist rotation at placement. Relaxed self-collision checks and unrestricted simulated ARX J1–J5 travel can hide this constraint.
 
-## 为什么需要
+## M09 Robot integration and M08 Kinematics
 
-RoboDojo 的评测布局是给 ARX X5 设计的：两个基座在 (±0.3, −0.45)，与桌面同高，物体摆在基座前方 0.2–0.45 m。B601-RS 直接放在同样的位置时（2026-11-10 实测，`generic/deposit_coin/calibration-76b69318`）：
+1. Generate a reach grid for each placement, allowing about five minutes per arm. Each queue row specifies one candidate. The offset adds inward, forward, and upward distances in meters to the upstream base.
 
-- 六个场景的 26 个物体，夹爪竖直向下能够到 22 个，但保持竖直抬高 12 cm 的只剩 7 个，抬高 22 cm 的一个也没有。
-- 原因是 B601 肩部低（离桌面约 14.5 cm）、腕部到指尖长（约 23 cm）、J2/J3 只有 0 到 −π：竖直夹爪抬高时腕部要升到肩部上方 30 cm 以上，肘部折叠到 link3 与 link5 相碰。
-- 倾斜 20°–35° 的抓取姿态覆盖面大得多，所以模型被迫用倾斜姿态抓取、搬运，再在目标处转腕。
-
-ARX 在仿真里 J1–J5 没有限位、自碰撞放宽，这个问题被掩盖了。
-
-## 步骤
-
-1. **算可达性网格**（每个候选基座位置一次，约 5 分钟一条臂）：
-   ```bash
-   # 队列文件一行一个候选位置；--base-offset 是 "向内,向前,垫高"（米），加在上游基座位置上
+   ```text
    <task> <seed> --mode calibration --robot <id> --model-backends disabled --calibration-plans reach_grid --calibration-arms left --base-offset 0,0,0.15
    ```
-   产物是运行目录里的 `reach-grid-<arm>.json`：桌面上每 5 cm 一个点、指尖离桌面 2/12/22 cm 三个高度、8 个夹爪姿态族各自是否有解，以及离关节限位最近的余量。只查机器人自身（关节限位、自碰撞、另一条臂停在原位时的间隙）。
 
-2. **对照任务布局打分**：
+   Each `reach-grid-<arm>.json` covers a 5 cm tabletop grid at fingertip heights of 2, 12, and 22 cm. It records feasibility for eight grasp orientation families and the nearest joint-limit margin. Checks include self-collision and clearance with the other arm at home.
+
+2. Compare candidate grids against layouts. Replace the example paths with recorded grids and an output path on the experiment volume.
+
    ```bash
    ora-runtime/robodojo-runtime/env/bin/python work/ora-task-compat/tools/layout_fit.py \
-     --grid current=<run>/reach-grid-left.json --grid up15=<run2>/reach-grid-left.json \
-     --layout deposit_coin_33 --layout push_T_36 ... --margin 0.1 --out <报告.json>
+     --grid current="$RUN/reach-grid-left.json" --grid up15="$RAISED/reach-grid-left.json" \
+     --layout deposit_coin_33 --layout push_T_36 --margin 0.1 --out "$REPORT"
    ```
-   对每个布局里的每个物体，判断任意一条臂能否：到物体处抓取、同一姿态抬高 12 cm、抬高 22 cm；竖直夹爪单独再算一遍。同时给出整个工作区里满足条件的面积。
 
-3. **选位置的判据**（按顺序）：
-   - 所有物体都能抓取并同姿态抬高 22 cm（任意姿态）。
-   - 竖直抓取并抬高的物体数尽量多：插入、放置、堆叠类任务需要竖直姿态。
-   - 两条臂的可达区在桌面中线附近有重叠，交接类任务（扫方块）需要。
-   - 关节余量不低于 0.1 rad；余量小的位置实际运动时容易撞限位或自碰撞。
-   - 基座抬高要有实物支撑（底座），并核对腕部相机视野和头部相机是否被挡。
+   For each object, check whether either arm can grasp and lift it by 12 and 22 cm at constant orientation. Repeat for vertical grasps and compare total coverage.
 
-4. **写入机器人配置**：`robodojo_generic/robots/<id>.json` 的 `cell_layout.base_offset_inward_forward_up_m`，同时记录依据的运行号。启动器会把它写进每个运行的 `config.json` 和 `source-manifest.json`（`robot_base_placement`），作为偏离上游布局的声明。`--base-offset 0,0,0` 可以临时恢复上游位置做对照。
+3. Prioritize full 22 cm lift coverage, then vertical grasps for insertion, placement, and stacking. Look for overlap near the centerline for handoffs. Maintain at least 0.1 rad joint margin. Check physical support for raised bases and both head and wrist camera sight lines.
+4. Record the selected offset in `cell_layout.base_offset_inward_forward_up_m` in `robodojo_generic/robots/<id>.json` along with supporting run IDs. The launcher records `robot_base_placement` in `config.json` and `source-manifest.json`. Use `--base-offset 0,0,0` for an upstream comparison.
+5. Run the `line_motion` bench and `acceptance` checks. Confirm grasp, lift, placement, and return to the initial pose.
 
-5. **验收**：新位置下跑 `line_motion` 台架和 `acceptance`，确认抓取、抬升、放置和回原位都通过，再跑正式实验。
+Grid coverage excludes occlusion and carried-object collisions. Report all base changes as experimental differences. The return criterion stays relative to the initial pose. For physical installations, recompute coverage after measuring joint limits and speeds.
 
-## 需要注意的
+## M01 Run management and M10 Simulation
 
-- 网格只反映机器人自身运动学；桌上物体的遮挡、持物后的碰撞不在其中。
-- 改基座位置等于改了实验条件，和旧批次、和 ARX 的结果不再是同一布局下的比较，报告里要写明。
-- 原任务的"回原位"判据是相对初始姿态的，基座移动后仍然适用。
-- 真实机械臂搭建时，底座高度、两臂间距和到工作区的距离应先用本流程在仿真里选好，再用实测的关节限位和速度更新机器人配置后复算一次。
+Formal v0.6.1 runs load the selected layout directly. Under a fresh run ID, M01 checks CLI qualification and model and robot identities. M10 loads the objects, cameras, and native task and publishes the first measured frame. Objects may still move. Layout stability checks, the extra 200 reset steps, and separate mechanism admission are skipped. The configuration records `direct_scene_start=true` and the receipts record `skipped_by_user`, `measured=false`, and `passed=null`.
+
+Use `launch_formal.py --no-direct-scene-start` to require the earlier mechanism proof and native reset. M11 uses the current run’s host evidence in both cases. M13 reserves 8 GiB of free container space by default. For example, `ISAAC_TEST_FREE_FLOOR_GIB=2` sets the threshold to 2 GiB.

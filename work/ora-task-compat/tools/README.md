@@ -1,19 +1,29 @@
-# 运维工具（harness v0.3）
+# Harness operations tools
 
-状态文件（队列、日志）都放在数据容器的 `.isaac-test-data/work/ora-task-compat/_ops/`，不放 /tmp。
-先确认容器已挂载：`python3 work/isaac_storage.py`。下面命令都从仓库根目录执行，`PY=ora-runtime/robodojo-runtime/env/bin/python`。
+These commands document the v0.3 workflow. Run them from the repository root. Use `python3 work/isaac_storage.py` to check the mounted data container first. Keep queue state and logs under `.isaac-test-data/work/ora-task-compat/_ops/`.
 
-| 工具 | 用途 | 命令 |
-|---|---|---|
-| `queue_runner.py` | 实验队列。并行数和显存需求取自机器人档案；显存不够不启动；连续两个任务 5 分钟内夭折就自动停 | `$PY work/ora-task-compat/tools/queue_runner.py <名字>`，任务写在 `_ops/<名字>.queue.txt`，每行 `<task> <seed> [launch 参数]` |
-| `finalize_runs.sh` | 运行结束后的流水线：合成视频 → 校验 → 删原始动作帧 → 回放页 → 存储收尾 →（可选）精简 | `work/ora-task-compat/tools/finalize_runs.sh [--once] [--since '2026-11-09 00:00'] [--tier keep\|lean]` |
-| `render_review_video.py` | 三路 motion-only 视频（H.265，1× 仿真时间，25 fps） | `$PY .../render_review_video.py <run_dir>` |
-| `run_replay.py` | 单运行回放页 `replay.html`（视频 + 每轮判断 + 动作效果 + 高度曲线） | `$PY .../run_replay.py <run_dir> [--alt-video-dir H264副本目录]` |
-| `ora_viewer_export.py` | 把运行导出成 ORA 查看器能列出的格式 | 见 `README-viewer.md` |
-| `slim_run.py` | 压缩已结束的运行：`lossless`（无损）或 `lean`（只留报告、视频和文字记录，需用户明确授权） | `$PY .../slim_run.py [--tier lossless\|lean] [--apply] <run_dir>...` |
-| `delete_motion_frames.py` | 视频校验通过后删除原始动作帧（用户 2026-11-05 授权） | 由 `finalize_runs.sh` 调用 |
+```bash
+PY=ora-runtime/robodojo-runtime/env/bin/python
+TOOLS=work/ora-task-compat/tools
+```
 
-验收（不用 LLM）：`launch_formal.py --mode acceptance --task <t> --layout-id <n> --robot <id> --privileged-scene-info --model-backends disabled --reach-map --parallel --waive-admission`。
-单元测试：`$PY work/ora-task-compat/robodojo_generic/test_composite.py`。
+| Tool | Purpose and usage |
+| --- | --- |
+| `queue_runner.py` | Run `$PY "$TOOLS/queue_runner.py" NAME` with one `<task> <seed> [launcher options]` per line in `_ops/NAME.queue.txt`. Robot profiles determine concurrency and GPU memory. Insufficient memory blocks launch. Two consecutive early failures within five minutes stop the queue. |
+| `finalize_runs.sh` | Render and verify video, remove eligible motion frames, generate replay, finalize storage, and optionally slim records. Options include `--once`, `--since '2026-11-09 00:00'`, and `--tier keep` or `--tier lean`. |
+| `render_review_video.py` | Pass a run directory to render three motion-only H.265 views at 25 fps and 1× simulation speed. |
+| `run_replay.py` | Pass a run directory and optionally `--alt-video-dir DIR` for H.264 copies. Generates `replay.html` with video, decisions, action outcomes, and height plots. |
+| `ora_viewer_export.py` | [Export runs to the ORA viewer](README-viewer.md). |
+| `slim_run.py` | Pass one or more completed run directories. Choose `--tier lossless` or `--tier lean`. Review the plan before `--apply`. Lean mode retains reports, video, and text only and requires explicit approval. |
+| `delete_motion_frames.py` | Called by finalization to delete original motion frames after video checks. Review the [retention policy](../../STORAGE_AND_REPORTING_GUIDE.md) first. |
 
-`legacy-session-scripts/` 是 v0.2 时期只存在于会话临时目录里的脚本原样存档（报告、评分、打包等），路径写死在旧位置，仅供查阅和改写。
+## Historical acceptance and test commands
+
+The host-only acceptance example opens simulator coordinates and waives admission. Keep these results separate from policy evaluations.
+
+```bash
+"$PY" work/ora-task-compat/robodojo_generic/launch_formal.py --mode acceptance --task "$TASK" --layout-id "$LAYOUT" --robot "$ROBOT" --privileged-scene-info --model-backends disabled --reach-map --parallel --waive-admission
+"$PY" work/ora-task-compat/robodojo_generic/test_composite.py
+```
+
+Archived v0.2 `legacy-session-scripts/` use obsolete paths. Treat them as historical references.

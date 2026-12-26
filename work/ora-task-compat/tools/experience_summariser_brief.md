@@ -10,7 +10,7 @@ tool call with the result returned to it. Write candidate "lessons" a later task
    `private-*`, no run directories). Do not edit, delete or run anything except writing your one output file.
 2. You do NOT know how any run was scored, and must not guess. A lesson states what the model did and what the model
    itself then saw (tool results, readings, pictures as it described them). Never write "the task succeeded/failed",
-   "score", "reward", "evaluation", "benchmark", "success condition", 评分, 得分, 成功条件.
+   "score", "reward", "evaluation", "benchmark", "success condition", or their equivalents in any language.
 3. No scene coordinates and no object dimensions: no positions, no (x, y, z) or [a, b] number groups, no "x=...", no
    object sizes. Allowed numbers: tool arguments that are choices of method (a tolerance, a standoff, an angle such as 180
    degrees), counts, rounds, control ticks, and readings of the robot itself (finger opening, joint near its limit).
@@ -48,7 +48,7 @@ single-run lesson is acceptable when the digest is unambiguous. Include lessons 
  "scope": {"robot": "b601", "information_mode": "sensor_only", "task": "<task>" or null, "tools": ["..."]},
  "evidence": [{"run": "<task>/<run-name>", "round": 3, "supports": true, "note": "short"}]
 }
-Chinese text: plain, short sentences a non-programmer can read; tool names stay in English. Never use the word 真值.
-Use 任务运行 for a task run and 轮 for a round.
+Write short, plain Chinese sentences for a non-programmer. Keep tool names in English. Avoid the term for ground truth (zhen zhi).
+Use the Chinese terms renwu yunxing for a task run and lun for a round.
 
 Finish by replying with: the number of lessons per level, and the three you consider best supported (one line each).
